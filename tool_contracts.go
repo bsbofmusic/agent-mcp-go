@@ -79,8 +79,15 @@ func toolContractsMiddlewareForProfile(profileOf, modeOf, descriptionOf func() s
 				projected := projectToolList(listed.Tools, profile, descriptions)
 				for _, tool := range projected {
 					if profile != "legacy" {
-						if tool.Name == "read_file" || tool.Name == "brief" {
+						if tool.Name == "read_file" {
 							tool.OutputSchema = textContractSchema(nil)
+						}
+						if tool.Name == "brief" || tool.Name == "settings" {
+							// brief fans out to four handlers and settings to
+							// settings_update; none of them share one output
+							// shape, so advertising a single required-field
+							// schema would fail a strict host on a valid call.
+							tool.OutputSchema = nil
 						}
 						if tool.Name == "shell" {
 							tool.OutputSchema = shellContractSchema()
