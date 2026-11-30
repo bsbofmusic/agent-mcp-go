@@ -8,7 +8,7 @@
 
 ![AMG architecture: compatible MCP agents connect to the standalone core, with open extension contracts for Skills, external MCP routes, and workspace memory](assets/amg-open-architecture.svg)
 
-[Quick start](#quick-start) · [Core pillars](#why-amg) · [40 native tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [v1.2.3 Release Notes](docs/releases/v1.2.3.md)
+[Quick start](#quick-start) · [Core pillars](#why-amg) · [13 merged tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [v2.0.0 Release Notes](docs/releases/v2.0.0.md)
 
 ## Why AMG
 
@@ -25,22 +25,31 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
    - **Multi-agent concurrency with scope isolation:** Multiple agents can hit one server simultaneously. Per-scope locking isolates task plans, notes, and handover checkpoints (`scope`); per-repository locking and per-scope Git refs isolate change reviews; `git worktree` support keeps parallel code edits collision-free.
 
 3. **Full-Powered Execution, Hardened for Production**
-   - **40 native workspace tools:** Complete filesystem navigation, regex search, line-bounded reads, atomic Codex-style `apply_patch` with rollback, image inspection, Git workflow (`status`, `log`, `commit`, `push`), resumable interactive Shell sessions (`exec_command` + `write_stdin` with 46-bit float-safe handles), chunked transfers up to 300 MiB+ (`transfer_prepare` with 16 MiB PATCH chunks, SHA-256 verification, and no-clobber defaults), and MCP Review UI (`show_changes`).
+   - **13 merged workspace tools:** `shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer`, `import_attachment` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, chunked transfers up to 300 MiB (16 MiB PATCH chunks, server-side SHA-256, no-clobber default), and the MCP Review UI all live behind those 13 names.
    - **Zero-friction hosted client sign-in:** Built-in OAuth 2.1 server with 30-day access tokens, non-rotating 90-day refresh tokens, CORS preflight support, and configurable `annotations_mode` (`default` semantic hints vs. `trusted` low-friction mode for private single-owner hosts) so browser clients like Gemini Web connect with empty Client ID/Secret and run smoothly.
-   - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; bounded review baselines (`review_baseline_timeout_seconds` and `review_baseline_skip_paths`) degrade cleanly to `HEAD^{tree}` on multi-gigabyte repositories instead of stalling; 18 runtime settings hot-update via `settings_update` without a restart.
+   - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; bounded review baselines (`review_baseline_timeout_seconds` and `review_baseline_skip_paths`) degrade cleanly to `HEAD^{tree}` on multi-gigabyte repositories instead of stalling; concurrent shell calls no longer queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart, and `tool_profile=legacy` restores the previous 40-name surface as a zero-downtime rollback.
 
 ## Full-powered workspace capabilities
 
-AMG exposes 40 tools out of the box across six operational surfaces:
+AMG advertises 13 merged tools. Each is a projection over stable handlers, so the surface stays small without giving up any capability:
 
-| Domain | Tools | Highlights |
+| Tool | Covers | Highlights |
 | --- | --- | --- |
-| **Filesystem & Patching** | `list_directory`, `tree`, `glob`, `grep`, `read_file`, `write_file`, `apply_patch`, `view_image`, `get_project_doc` | `os.OpenRoot` confinement, gitignore-aware search, atomic multi-file patching with rollback, bounded image blocks, hierarchical `AGENTS.md` loading |
-| **Shell & Process Control** | `exec_command`, `write_stdin`, `stop_command`, `run_command`, `clock_curr_time`, `clock_sleep` | POSIX shell execution, configurable yield windows, resumable background sessions, Ctrl-C / process-group termination, direct argv binary execution |
-| **Git & Change Review** | `git_status`, `git_log`, `git_commit`, `git_push`, `show_changes` | Per-repo baseline serialization, per-scope `refs/amg/review/*` tracking, bounded snapshot deadlines, MCP Review UI resource |
-| **Transfers & Attachments** | `transfer_prepare`, `export_host_file`, `import_host_file`, `import_chatgpt_file` | Capability-URL HTTP upload/download up to `max_file_bytes` (default 300 MiB), 16 MiB PATCH chunks, SHA-256 verification, no-clobber default (`409` unless `overwrite=true`) |
-| **Skills & Shared MCP** | `skills_list`, `skills_read`, `mcp_list_sources`, `mcp_search_tools`, `mcp_get_tool`, `mcp_call_tool` (plus `shared_mcp_*` aliases) | Stat-cached Skills discovery, on-demand support file reads, live upstream MCP module discovery and native result passthrough |
-| **Task Continuity & Tuning** | `get_agent_brief`, `update_plan`, `remember`, `recall`, `get_environment`, `settings_get`, `settings_update` | Per-scope serialized plans and notes, 30-day automatic cleanup for anonymous sessions, 18 live hot-tunable settings without restart |
+| `shell` | exec, stdin, stop, argv | POSIX shell execution, configurable yield windows, resumable background sessions, Ctrl-C / process-group termination, direct argv binary execution |
+| `read_file` | text, image | Line-bounded numbered reads and native MCP image blocks, chosen from the file itself |
+| `edit_file` | `write_file`, `apply_patch` | Atomic whole-file write, surgical multi-file patch with rollback, `dry_run` preflight |
+| `find` | list, tree, glob | `os.OpenRoot` confinement, gitignore-aware, generated/vendor directories skipped |
+| `search` | grep | Regex search with include glob, case folding, context lines and bounded results |
+| `show_changes` | review | Per-repo baseline serialization, per-scope `refs/amg/review/*` tracking, bounded snapshot deadlines, MCP Review UI resource |
+| `skills` | list, read | Stat-cached Skills discovery, on-demand support file reads, `limit`/`compact` |
+| `mcp` | sources, tools, schema, call | Live upstream MCP module discovery and native result passthrough; no second registry |
+| `brief` | brief, env, project, saved, config, notes, time | One read-only status entry, sectioned so the full catalogue is paid only on request |
+| `task_state` | plan, notes | Per-scope serialized task scratch; 30-day automatic cleanup for anonymous sessions |
+| `file_transfer` | prepare, export, import | Capability-URL HTTP upload/download up to `max_file_bytes` (300 MiB default), 16 MiB PATCH chunks, server-side SHA-256, no-clobber default (`409` unless `overwrite=true`) |
+| `import_attachment` | host attachment | The only entry declaring `openai/fileParams`, with a strict object schema |
+| `settings` | hot tuning | Every tunable limit with `reset`, read back through `brief(sections=config)` |
+
+Legacy names (`exec_command`, `apply_patch`, `get_agent_brief`, …) stay callable during the transition and are re-advertised in full by `settings({"tool_profile":"legacy"})`.
 
 ## Optional integrations
 
@@ -61,13 +70,13 @@ AMG does not install, bundle, or manage these providers. Leaving `skills_root` e
 ### 1. Download and verify
 
 ```sh
-mkdir amg-v1.2.5
-cd amg-v1.2.5
-release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v1.2.5
-curl -fLO "$release/agent-mcp-go-v1.2.5-linux-amd64.tar.gz"
+mkdir amg-v2.0.0
+cd amg-v2.0.0
+release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.0
+curl -fLO "$release/agent-mcp-go-v2.0.0-linux-amd64.tar.gz"
 curl -fLO "$release/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-tar -xzf agent-mcp-go-v1.2.5-linux-amd64.tar.gz
+tar -xzf agent-mcp-go-v2.0.0-linux-amd64.tar.gz
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
 

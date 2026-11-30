@@ -8,7 +8,7 @@
 
 ![AMG 架构：兼容 MCP 的 Agent 接入独立执行核心，通过开放契约按需挂载 Skills、外部 MCP 路由与工作区记忆](assets/amg-open-architecture.svg)
 
-[快速开始](#快速开始) · [核心架构](#核心理念公版统综满血) · [40 个原生工具](#满血工具矩阵40-个原生工具) · [开放生态](#开放扩展与推荐生态) · [配置说明](docs/configuration.md) · [安全模型](docs/security.md) · [v1.2.3 发行说明](docs/releases/v1.2.3.md)
+[快速开始](#快速开始) · [核心架构](#核心理念公版统综满血) · [13 个合并工具](#满血工具矩阵13-个合并工具) · [开放生态](#开放扩展与推荐生态) · [配置说明](docs/configuration.md) · [安全模型](docs/security.md) · [v2.0.0 发行说明](docs/releases/v2.0.0.md)
 
 > 本页为英文 [README](README.md) 的简体中文版。配置字段与协议细节以对应原始文档为准；修改英文 README 时同步更新本页。
 
@@ -27,20 +27,29 @@
    - **多 Agent 并发与隔离：** 支持多个 Agent 并发连接同一台 AMG 实例。按 `scope` 划分的互斥锁隔离各自的任务计划、笔记和跨连接交接状态；按仓库加锁并结合按 scope 隔离的 Git 引用（`refs/amg/review/*`）隔离变更审查；配合 `git worktree` 可让多个并发 Agent 在同一仓库并行改代码而不互相覆盖。
 
 3. **满血执行，生产级稳态加固**
-   - **开箱即用 40 个原生工具：** 覆盖目录浏览、正则搜索、行号窗口读取、带原子回滚的 Codex 风格 `apply_patch`、图片查看、完整 Git 工作流（`status`、`log`、`commit`、`push`）、支持超时挂起与交互输入的后台 Shell 会话（`exec_command` + `write_stdin`，采用 46 位浮点安全句柄）、300 MiB+ 分块文件传输（`transfer_prepare`，16 MiB PATCH 分片、SHA-256 校验与默认防覆盖保护）以及 MCP 变更审查界面（`show_changes`）。
+   - **开箱即用 13 个合并工具：** `shell`、`read_file`、`edit_file`、`find`、`search`、`show_changes`、`skills`、`mcp`、`brief`、`task_state`、`file_transfer`、`import_attachment`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、带 `dry_run` 预检与回滚的原子补丁、300 MiB 分块传输（16 MiB PATCH 分片、服务端 SHA-256、默认防覆盖）、MCP 变更审查界面，全部收在这 13 个名字之下。
    - **网页端零门槛丝滑授权：** 内置 OAuth 2.1 授权服务器，默认签发 30 天 Access Token 与不轮换的 90 天 Refresh Token，完整支持浏览器 CORS 预检，并提供 `annotations_mode` 切换（标准风险语义 `default` 与私有单人部署免频繁弹窗的 `trusted` 模式）。Gemini 网页版等托管客户端无需预先填写 Client ID/Secret 即可零配置动态注册并流畅执行。
-   - **高负载下依然快、稳、有界：** `os.OpenRoot` 目录沙箱阻断符号链接越界；Skills 缓存通过 `(inode, size, mtime, ctime)` stat 快路径实现命中零文件打开；变更审查基线内置超时与大仓库跳过白名单（`review_baseline_timeout_seconds` 与 `review_baseline_skip_paths`），遇到数 GB 超大仓库时自动降级为 `HEAD^{tree}`，绝不拖死进程；18 项运行时参数全部支持 `settings_update` 热更新，无需重启。
+   - **高负载下依然快、稳、有界：** `os.OpenRoot` 目录沙箱阻断符号链接越界；Skills 缓存通过 `(inode, size, mtime, ctime)` stat 快路径实现命中零文件打开；变更审查基线内置超时与大仓库跳过白名单（`review_baseline_timeout_seconds` 与 `review_baseline_skip_paths`），遇到数 GB 超大仓库时自动降级为 `HEAD^{tree}`，绝不拖死进程；并发 Shell 不再互相排在对方的 yield 窗口后面；运行时参数通过 `settings` 热更新无需重启，`tool_profile=legacy` 可零停机切回原 40 个工具名。
 
-## 满血工具矩阵（40 个原生工具）
+## 满血工具矩阵（13 个合并工具）
 
-| 能力域 | 包含工具 | 核心特性 |
+| 工具 | 覆盖 | 核心特性 |
 | --- | --- | --- |
-| **文件系统与补丁** | `list_directory`、`tree`、`glob`、`grep`、`read_file`、`write_file`、`apply_patch`、`view_image`、`get_project_doc` | `os.OpenRoot` 路径越界防护、遵循 `.gitignore` 的检索、支持失败回滚的多文件原子补丁、有界图片读取、层级化 `AGENTS.md` 加载 |
-| **Shell 与进程控制** | `exec_command`、`write_stdin`、`stop_command`、`run_command`、`clock_curr_time`、`clock_sleep` | POSIX Shell 执行、动态可调等待窗口、后台长任务续接、Ctrl-C 与进程组终止、无 Shell 解析的直连二进制执行 |
-| **Git 与变更审查** | `git_status`、`git_log`、`git_commit`、`git_push`、`show_changes` | 按仓库串行化基线快照、按 `scope` 隔离的 `refs/amg/review/*` 追踪、有界快照超时保护、MCP Review UI 资源 |
-| **文件传输与附件** | `transfer_prepare`、`export_host_file`、`import_host_file`、`import_chatgpt_file` | 限时单用途 HTTP 上传/下载链接，支持 `max_file_bytes`（默认 300 MiB）、16 MiB PATCH 分片、SHA-256 校验与默认防覆盖（需显式 `overwrite=true` 才覆盖） |
-| **Skills 与共享 MCP** | `skills_list`、`skills_read`、`mcp_list_sources`、`mcp_search_tools`、`mcp_get_tool`、`mcp_call_tool`（及 3 个 `shared_mcp_*` 兼容别名） | stat 快路径缓存的 Skill 目录发现、按需读取附属文档、实时动态发现上游 MCP 模块并原样透传原生返回结构 |
-| **任务连续性与热调参** | `get_agent_brief`、`update_plan`、`remember`、`recall`、`get_environment`、`settings_get`、`settings_update` | 按 `scope` 隔离的计划与任务笔记、匿名会话 30 天自动清理、18 项运行参数不停机热更新 |
+| `shell` | 执行、stdin、停止、argv | POSIX Shell 执行、可调等待窗口、后台长任务续接、Ctrl-C 与进程组终止、无 Shell 解析的直连二进制执行 |
+| `read_file` | 文本、图片 | 带行号的窗口读取与原生 MCP 图片块，按文件本身判定 |
+| `edit_file` | 整写、补丁 | 原子整体写、带回滚的多文件手术级补丁、`dry_run` 预检 |
+| `find` | 列目录、树、glob | `os.OpenRoot` 越界防护、遵循 `.gitignore`、跳过生成/依赖目录 |
+| `search` | grep | 正则检索，支持 include、忽略大小写、上下文行与有界结果 |
+| `show_changes` | 变更审查 | 按仓库串行化基线、按 `scope` 隔离 `refs/amg/review/*`、有界快照超时、MCP Review UI 资源 |
+| `skills` | 列表、读取 | stat 快路径缓存、按需读取附属文档、`limit`/`compact` |
+| `mcp` | sources、tools、schema、call | 实时发现上游 MCP 模块并原样透传，无第二注册表 |
+| `brief` | 简报、环境、规则、存档、配置、笔记、时间 | 唯一只读状态入口，分段渲染，全量目录只在要时才付 |
+| `task_state` | 计划、笔记 | 按 `scope` 串行化的任务暂存，匿名会话 30 天自动清理 |
+| `file_transfer` | 准备、导出、导入 | 限时单用途 HTTP 上传/下载，`max_file_bytes`（默认 300 MiB）、16 MiB PATCH 分片、服务端 SHA-256、默认防覆盖（需显式 `overwrite=true`） |
+| `import_attachment` | 宿主附件 | 唯一声明 `openai/fileParams` 的入口，严格 object schema |
+| `settings` | 热调参 | 全部可调限额加 `reset`，用 `brief(sections=config)` 回读 |
+
+过渡期内旧名（`exec_command`、`apply_patch`、`get_agent_brief` 等）仍可直接调用；`settings({"tool_profile":"legacy"})` 会重新对外广告完整的 40 个旧名。
 
 ## 开放扩展与推荐生态
 
@@ -61,13 +70,13 @@ AMG 不负责安装、捆绑或托管这些外部组件。将 `skills_root` 或 
 ### 1. 下载并校验
 
 ```sh
-mkdir amg-v1.2.5
-cd amg-v1.2.5
-release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v1.2.5
-curl -fLO "$release/agent-mcp-go-v1.2.5-linux-amd64.tar.gz"
+mkdir amg-v2.0.0
+cd amg-v2.0.0
+release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.0
+curl -fLO "$release/agent-mcp-go-v2.0.0-linux-amd64.tar.gz"
 curl -fLO "$release/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-tar -xzf agent-mcp-go-v1.2.5-linux-amd64.tar.gz
+tar -xzf agent-mcp-go-v2.0.0-linux-amd64.tar.gz
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
 
@@ -178,7 +187,7 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 - [配置参考](docs/configuration.md)：全部配置字段、OAuth 2.1 参数、资源上限与 systemd 单元示例。
 - [客户端与生态接入](docs/integrations.md)：Gemini 网页版、Claude 网页版、ChatGPT、本地 Skills、共享 MCP CLI 契约与任务连续性。
 - [安全模型](docs/security.md)：系统账户隔离、令牌管理、临时传输链接与并发限制。
-- [变更日志](CHANGELOG.md) 与 [v1.2.3 发行说明](docs/releases/v1.2.3.md)。
+- [变更日志](CHANGELOG.md) 与 [v2.0.0 发行说明](docs/releases/v2.0.0.md)。
 
 ## 许可证与致谢
 
