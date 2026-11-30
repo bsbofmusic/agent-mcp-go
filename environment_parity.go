@@ -9,7 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Match the active Rust CodexFree's Bash execution when the platform has it;
+// Match a POSIX Bash execution environment when the platform has one;
 // retain /bin/sh as the portable fallback.
 func defaultExecShell() string {
 	if bash, err := exec.LookPath("bash"); err == nil {

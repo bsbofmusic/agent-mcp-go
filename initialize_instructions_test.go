@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +29,10 @@ func TestInitializeInstructionsTrimCatalogButBriefKeepsFullDescriptions(t *testi
 		t.Fatal(err)
 	}
 	longDescription := strings.Repeat("长", 300)
-	names := []string{"owner-00", "owner-01", "owner-02", "owner-03", "owner-04", "owner-05", "owner-06", "owner-07"}
+	names := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		names = append(names, fmt.Sprintf("owner-%02d", i))
+	}
 	for _, name := range names {
 		writeTestSkill(t, cfg.SkillsRoot, name, longDescription)
 	}
@@ -49,34 +53,38 @@ func TestInitializeInstructionsTrimCatalogButBriefKeepsFullDescriptions(t *testi
 	if strings.Contains(compact, longDescription) {
 		t.Fatal("initialization index kept a full long description")
 	}
-	// The compact section is capped, so only the leading entries survive there;
-	// the full brief must still carry every name and every full description.
 	if !strings.Contains(compact, "- "+names[0]+" (user)") {
 		t.Fatalf("initialization index lost its first skill %s", names[0])
+	}
+	// The section budget caps described entries, but the name-only spine keeps
+	// every Skill routable at cold start: that is the whole point of the tail.
+	for _, name := range names {
+		if !strings.Contains(compact, "- "+name) {
+			t.Fatalf("initialization index lost the name of %s", name)
+		}
+	}
+	if !strings.Contains(compact, "Names only (descriptions omitted for") {
+		t.Fatal("initialization index did not emit the name-only spine marker")
 	}
 	for _, name := range names {
 		if !strings.Contains(full, "- "+name+" (user) — "+longDescription+"\n") {
 			t.Fatalf("get_agent_brief context lost the full description of %s", name)
 		}
 	}
-	if !strings.Contains(compact, "[Skills index preview:") {
-		t.Fatal("initialization index did not apply skill_index_max_bytes")
-	}
 	if len(compact) >= len(full) {
 		t.Fatalf("initialization instructions (%d bytes) are not smaller than the full brief (%d bytes)", len(compact), len(full))
 	}
+	// Skills is now the last section, so the whole tail is the index.
 	indexStart := strings.Index(compact, "\n## Available Skills\n\n")
-	indexEnd := strings.Index(compact, "\n## Project instructions")
 	if indexStart < 0 {
 		t.Fatal("initialization index section is missing")
 	}
-	if indexEnd < 0 {
-		indexEnd = len(compact)
+	// Described entries stop at the section budget; the name-only spine is
+	// small fixed overhead on top.
+	if section := compact[indexStart:]; len(section) > maxBytes+2048 {
+		t.Fatalf("initialization Skills section = %d bytes, budget %d plus the name spine", len(section), maxBytes)
 	}
-	// The note is fixed overhead; the entries themselves stop at the budget.
-	if section := compact[indexStart:indexEnd]; len(section) > maxBytes+1024 {
-		t.Fatalf("initialization Skills section = %d bytes, budget %d plus the fixed note", len(section), maxBytes)
-	}
+
 }
 
 // Out-of-the-box initialize must describe an absent Skills integration as a

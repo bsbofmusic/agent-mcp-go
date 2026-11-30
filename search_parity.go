@@ -495,7 +495,7 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 }
 
 func (a *App) registerSearchParity(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{Name: "glob", Title: "Match files", Description: "Find project files matching CodexFree glob patterns, supporting ** directory segments, character classes and {a,b} alternates. Optional path scopes the search."},
+	mcp.AddTool(s, &mcp.Tool{Name: "glob", Title: "Match files", Description: "Find project files matching glob patterns, supporting ** directory segments, character classes and {a,b} alternates. Optional path scopes the search; .gitignore and generated directories are skipped."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in GlobInput) (*mcp.CallToolResult, TextOut, error) {
 			out, e := a.globFiles(ctx, in)
 			return nil, out, e

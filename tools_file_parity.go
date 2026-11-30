@@ -39,7 +39,7 @@ type ImportInput struct {
 }
 type ViewImageInput struct {
 	Path   string `json:"path"`
-	Detail string `json:"detail,omitempty" jsonschema:"Optional image detail hint (auto, low, high); accepted for CodexFree compatibility. The original image is always returned."`
+	Detail string `json:"detail,omitempty" jsonschema:"Optional image detail hint (auto, low, high); the original image is always returned unchanged."`
 }
 type ImportOutput struct {
 	Path   string `json:"path"`

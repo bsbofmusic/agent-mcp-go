@@ -93,9 +93,16 @@ func (a *App) reviewChanges(ctx context.Context, req *mcp.CallToolRequest, in Sh
 	if in.Advance != nil {
 		advance = *in.Advance
 	}
-	state, err := a.existingScopeStatePath(req, in.Scope, "last-review.json")
-	if err != nil && (advance || !errors.Is(err, errTaskScopeRequired)) {
+	state, err := a.existingScopeStatePathCtx(ctx, req, in.Scope, "last-review.json")
+	// A sessionless client and a caller that did not ask to advance have no
+	// checkpoint to read. Say so instead of comparing against an unrecorded
+	// baseline and returning an empty diff that looks like "no changes".
+	scopeMissing := errors.Is(err, errTaskScopeRequired)
+	if err != nil && !scopeMissing {
 		return ShowChangesOutput{}, reviewPayload{}, err
+	}
+	if scopeMissing && in.Advance != nil && *in.Advance {
+		return ShowChangesOutput{}, reviewPayload{}, errTaskScopeRequired
 	}
 	dir, err := resolveConfigPath(a.config.Get(), in.Directory)
 	if err != nil {
@@ -203,6 +210,9 @@ func (a *App) reviewChanges(ctx context.Context, req *mcp.CallToolRequest, in Sh
 		applyReviewStatuses(payload.Files, names.Output)
 	}
 	summary := fmt.Sprintf("%d files changed (+%d -%d, %d binary) since %s.\n", payload.Summary.Files, payload.Summary.Additions, payload.Summary.Deletions, payload.Summary.BinaryFiles, since)
+	if scopeMissing {
+		summary += "No task scope was resolved, so no last-review checkpoint exists: this diff uses the project baseline (HEAD at the first captured change) only. Pass an explicit scope to keep a checkpoint across reconnects.\n"
+	}
 	out := ShowChangesOutput{Output: summary}
 	if in.IncludePatch == nil || *in.IncludePatch {
 		diff, err := a.gitWithEnv(ctx, repo, env, append(append([]string{}, diffArgs...), "--binary", baseline, current, "--", pathspec)...)

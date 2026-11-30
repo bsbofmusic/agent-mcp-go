@@ -19,7 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "1.2.5"
+const version = "2.0.0"
 
 // versionString is the one-line build identity printed by --version. It reads
 // the same version constant the MCP serverInfo and startup log use, so a
@@ -199,7 +199,16 @@ func (a *App) verifyBearerToken(ctx context.Context, token string, _ *http.Reque
 }
 
 func (a *App) handler() http.Handler {
-	capabilities := &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
+	// The tool list is fixed at startup, so advertising tools.listChanged would
+	// be a false promise. A client that believes it can subscribe sends
+	// subscriptions/listen with toolsListChanged=true; under JSONResponse
+	// transport that request cannot stream and parks until the client times
+	// out (~125 s in production). Declaring the capability explicitly false
+	// makes allowedSubscriptions empty, so the call returns immediately.
+	capabilities := &mcp.ServerCapabilities{
+		Logging: &mcp.LoggingCapabilities{},
+		Tools:   &mcp.ToolCapabilities{ListChanged: false},
+	}
 	capabilities.AddExtension(reviewExtension, nil)
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-mcp-go", Version: version},
 		&mcp.ServerOptions{Instructions: a.buildAgentInstructions(), Capabilities: capabilities})
@@ -215,7 +224,10 @@ func (a *App) handler() http.Handler {
 	a.registerChatGPTImport(server)
 	a.registerExportResources(server)
 	a.registerReviewUI(server)
-	server.AddReceivingMiddleware(a.requestDiagnosticsMiddleware, a.refreshInstructionsMiddleware, a.reviewLifecycleMiddleware, requestDispatchMiddleware, a.toolContractsMiddleware)
+	// Order is outermost first. The v2 projection sits just inside diagnostics
+	// so a trace keeps the name the client actually called, while review and
+	// the handlers see the original tool and its real arguments.
+	server.AddReceivingMiddleware(a.requestDiagnosticsMiddleware, a.v2TranslationMiddleware, a.refreshInstructionsMiddleware, a.reviewLifecycleMiddleware, requestDispatchMiddleware, a.toolContractsMiddleware)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")

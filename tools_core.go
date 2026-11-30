@@ -31,6 +31,10 @@ type WriteInput struct {
 }
 type SkillFilter struct {
 	Search string `json:"search,omitempty"`
+	// Limit and Compact keep the default listing small: without them the full
+	// catalogue is about 63 KB of text (and 182 KB structured) on every call.
+	Limit   int  `json:"limit,omitempty" jsonschema:"Return at most this many Skills; 0 returns all."`
+	Compact bool `json:"compact,omitempty" jsonschema:"Return names only, without descriptions."`
 }
 type SkillReadInput struct {
 	Name     string `json:"name"`
@@ -73,6 +77,15 @@ type SettingsInput struct {
 	ReviewBaselineSkipPaths      *[]string `json:"review_baseline_skip_paths,omitempty"`
 	SkillIndexEntryBytes         *int      `json:"skill_index_entry_bytes,omitempty"`
 	SkillIndexMaxBytes           *int      `json:"skill_index_max_bytes,omitempty"`
+	InitializeMaxBytes           *int      `json:"initialize_max_bytes,omitempty"`
+	ToolProfile                  *string   `json:"tool_profile,omitempty"`
+	ToolDescriptionProfile       *string   `json:"tool_description_profile,omitempty"`
+	DebugRequestPhases           *bool     `json:"debug_request_phases,omitempty"`
+	ReviewBaselineEnabled        *bool     `json:"review_baseline_enabled,omitempty"`
+	// Reset restores every tunable field to its built-in default before the
+	// other supplied fields are applied, so an operator never needs a shell to
+	// undo a bad hot update.
+	Reset *bool `json:"reset,omitempty"`
 }
 
 func tuningText(c Config) string {
@@ -95,6 +108,10 @@ func tuningText(c Config) string {
 	fmt.Fprintf(&b, "annotations_mode=%s (default=default, allowed=default|trusted)\n", mode)
 	fmt.Fprintf(&b, "bootstrap_files=%d paths=%v (default=[], work_root-contained absolute paths)\n", len(c.BootstrapFiles), c.BootstrapFiles)
 	fmt.Fprintf(&b, "review_baseline_skip_paths=%d paths=%v (default=[], work_root-contained absolute prefixes)\n", len(c.ReviewBaselineSkipPaths), c.ReviewBaselineSkipPaths)
+	fmt.Fprintf(&b, "tool_profile=%s (default=v2, allowed=v2|legacy)\n", c.ToolProfile)
+	fmt.Fprintf(&b, "tool_description_profile=%s (default=full, allowed=full|compact)\n", c.ToolDescriptionProfile)
+	fmt.Fprintf(&b, "debug_request_phases=%t (default=true)\n", c.requestPhaseDebugOn())
+	fmt.Fprintf(&b, "review_baseline_enabled=%t (default=true)\n", c.reviewBaselineOn())
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
@@ -298,7 +315,7 @@ func (a *App) registerCore(s *mcp.Server) {
 			}
 			return nil, TextOut{fmt.Sprintf("written %d bytes to %s", len(in.Content), path)}, nil
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_directory", Title: "List directory", Description: "List filtered directory entries with CodexFree type, human-readable size and name."},
+	mcp.AddTool(s, &mcp.Tool{Name: "list_directory", Title: "List directory", Description: "List filtered directory entries with type, human-readable size and name; skips generated and vendor directories."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in PathInput) (*mcp.CallToolResult, TextOut, error) {
 			c := a.config.Get()
 			p, e := resolveConfigPath(c, in.Path)
@@ -373,7 +390,7 @@ func (a *App) registerCore(s *mcp.Server) {
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "skills_list", Title: "List skills", Description: "Dynamically list the canonical Skills Manager Skills with name, description, path and scope; optional case-insensitive literal search of names and catalog descriptions."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in SkillFilter) (*mcp.CallToolResult, SkillListOut, error) {
-			v, err := a.listCanonicalSkills(in.Search)
+			v, err := a.listCanonicalSkillsPage(in.Search, in.Limit, in.Compact)
 			if err != nil {
 				return nil, v, err
 			}

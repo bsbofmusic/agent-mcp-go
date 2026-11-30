@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,7 @@ import (
 var diagnosticSequence atomic.Uint64
 
 type requestTraceKey struct{}
+type requestPhaseVerboseKey struct{}
 
 type requestTrace struct {
 	logger   *log.Logger
@@ -29,6 +31,7 @@ type requestTrace struct {
 	finished bool
 	warned   bool
 	stage    string
+	verbose  bool
 }
 
 // All labels come from server-owned constants, never arguments, headers, error
@@ -75,8 +78,11 @@ func (a *App) traceRequest(ctx context.Context, prefix, method, tool string) (co
 	if trace, ok := ctx.Value(requestTraceKey{}).(*requestTrace); ok {
 		parent = trace.id
 	}
-	trace := &requestTrace{logger: a.requestLogger, id: fmt.Sprintf("%s-%d", prefix, diagnosticSequence.Add(1)), parent: parent, method: method, tool: tool, started: time.Now(), stage: "received"}
-	trace.emit("received", "")
+	verbose := a.config == nil || a.config.Get().requestPhaseDebugOn()
+	trace := &requestTrace{logger: a.requestLogger, id: fmt.Sprintf("%s-%d", prefix, diagnosticSequence.Add(1)), parent: parent, method: method, tool: tool, started: time.Now(), stage: "received", verbose: verbose}
+	if verbose {
+		trace.emit("received", "")
+	}
 	// Long-lived HTTP notification/SSE traffic is not a slow tool operation.
 	var slow *time.Timer
 	if prefix == "rpc" && method != "other" {
@@ -114,8 +120,12 @@ func logRequestPhase(ctx context.Context, phase string) {
 		trace.mu.Lock()
 		defer trace.mu.Unlock()
 		if !trace.finished {
+			// The stage is always tracked, because slow and finished lines
+			// report it. The per-phase line is the optional debug volume.
 			trace.stage = phase
-			trace.emit(phase, "")
+			if trace.verbose {
+				trace.emit(phase, "")
+			}
 		}
 	}
 }
@@ -136,13 +146,30 @@ func diagnosticOutcome(ctx context.Context, result mcp.Result, err error) string
 	return "ok"
 }
 
+// knownRPCMethod returns the request's own method name when it is a JSON-RPC
+// method this server can name, so the journal never collapses a real method
+// into "other". Unlisted text is replaced rather than echoed, because the
+// method string comes from the client and must not reach the log verbatim.
+func knownRPCMethod(method string) string {
+	switch method {
+	case "initialize", "server/discover", "ping", "tools/list", "tools/call",
+		"resources/list", "resources/read", "resources/templates/list",
+		"resources/subscribe", "resources/unsubscribe",
+		"prompts/list", "prompts/get",
+		"completion/complete", "logging/setLevel", "subscriptions/listen",
+		"notifications/initialized", "notifications/cancelled", "notifications/cancelled/",
+		"notifications/progress", "notifications/roots/list_changed":
+		return method
+	}
+	if strings.HasPrefix(method, "notifications/") || strings.HasPrefix(method, "sampling/") || strings.HasPrefix(method, "elicitation/") {
+		return method
+	}
+	return "other"
+}
+
 func (a *App) requestDiagnosticsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (result mcp.Result, err error) {
-		label := "other"
-		switch method {
-		case "initialize", "discover", "ping", "tools/list", "tools/call", "resources/list", "resources/read", "resources/templates/list":
-			label = method
-		}
+		label := knownRPCMethod(method)
 		tool := ""
 		if call, ok := req.(*mcp.CallToolRequest); method == "tools/call" && ok && call != nil && call.Params != nil {
 			tool = "other"

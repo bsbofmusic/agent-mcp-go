@@ -17,7 +17,10 @@ import (
 // scope; durable personal history lives in the configured long-term archive
 // when one exists, not in this brief.
 type AgentBriefInput struct {
-	Scope string `json:"scope,omitempty" jsonschema:"Existing task scope to restore plan/notes across reconnects; the current ChatGPT conversation or MCP session is used by default."`
+	Scope     string `json:"scope,omitempty" jsonschema:"Existing task scope to restore plan/notes across reconnects; the current ChatGPT conversation or MCP session is used by default. Stateless clients (Gemini Web) must pass an explicit scope."`
+	Sections  string `json:"sections,omitempty" jsonschema:"Comma-separated subset of identity,skills,project,bootstrap,saved. Omit for all. Default in the v2 brief tool is identity,project,saved (no 64 KB Skills catalogue)."`
+	MaxBytes  int    `json:"max_bytes,omitempty" jsonschema:"Optional byte budget for the Skills section; 0 keeps max_output_bytes."`
+	Directory string `json:"directory,omitempty" jsonschema:"Project directory whose AGENTS.md rules the project section should render; defaults to the workspace-wide rules."`
 }
 
 // taskHandover renders the bounded brief of the caller's scope. The plan and

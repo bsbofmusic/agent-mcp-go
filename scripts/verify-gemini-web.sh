@@ -16,6 +16,9 @@ else
 fi
 ORIGIN="https://gemini.google.com"
 DENIED_ORIGIN="https://evil.example"
+# The v2 surface merges 40 legacy tools into 13. Override to 40 when the
+# deployment is pinned to tool_profile=legacy.
+EXPECTED_TOOLS="${EXPECTED_TOOLS:-13}"
 
 usage() {
 	cat <<'EOF'
@@ -34,6 +37,10 @@ Options:
                          (default https://gemini.google.com)
   --denied-origin ORIGIN origin expected to be rejected
                          (default https://evil.example)
+
+Environment:
+  EXPECTED_TOOLS         advertised tool count to accept (default 13; set 40
+                         when the deployment uses tool_profile=legacy)
   -h, --help             show this help
 
 Examples:
@@ -334,7 +341,9 @@ else
 fi
 [ -n "$PROTO" ] || PROTO=2025-11-25
 
-# 7. tools/list inside the initialize session: 40 tools, full annotations,
+# 7. tools/list inside the initialize session: the v2 surface advertises 13
+# merged tools (set EXPECTED_TOOLS=40 with tool_profile=legacy), all titles and
+# all four annotation hints present.
 # full titles.
 if [ -z "$SESSION" ]; then
 	fail_check "tools/list not run: initialize returned no Mcp-Session-Id"
@@ -354,10 +363,10 @@ else
 		TOOL_COUNT=$1
 		ANNOTATION_COMPLETE=$2
 		MISSING_TITLE=$3
-		if [ "$TOOL_COUNT" = "40" ] && [ "$ANNOTATION_COMPLETE" = "40" ] && [ "$MISSING_TITLE" = "0" ]; then
+		if [ "$TOOL_COUNT" = "$EXPECTED_TOOLS" ] && [ "$ANNOTATION_COMPLETE" = "$EXPECTED_TOOLS" ] && [ "$MISSING_TITLE" = "0" ]; then
 			pass_check "tools/list tools=$TOOL_COUNT annotation_complete=$ANNOTATION_COMPLETE missing_title=$MISSING_TITLE"
 		else
-			fail_check "tools/list tools=$TOOL_COUNT annotation_complete=$ANNOTATION_COMPLETE missing_title=$MISSING_TITLE (expected 40/40/0)"
+			fail_check "tools/list tools=$TOOL_COUNT annotation_complete=$ANNOTATION_COMPLETE missing_title=$MISSING_TITLE (expected $EXPECTED_TOOLS/$EXPECTED_TOOLS/0)"
 		fi
 	else
 		fail_check "tools/list status=$STATUS but response invalid: $(cat "$TMP/py.err")"

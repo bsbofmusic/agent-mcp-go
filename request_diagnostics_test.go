@@ -201,7 +201,9 @@ func TestRequestDiagnosticsHTTPBothModesPreserveProtocolAndPrivacy(t *testing.T)
 				t.Fatal(err)
 			}
 			defer session.Close()
-			out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "write_file", Arguments: map[string]any{"path": "PRIVATE_FILENAME", "content": "PRIVATE_FILE_CONTENT"}})
+			// An explicit scope keeps the review-baseline path exercised: a
+			// stateless call with no scope now skips it by design.
+			out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "write_file", Arguments: map[string]any{"path": "PRIVATE_FILENAME", "content": "PRIVATE_FILE_CONTENT", "scope": "diag-scope"}})
 			if err != nil || out.IsError {
 				t.Fatalf("write failed: %v %v", out, err)
 			}

@@ -311,7 +311,7 @@ func (a *App) registerTransfer(s *mcp.Server) {
 			if base == "" {
 				base = "http://" + c.Listen
 			}
-			return nil, TransferOutput{Method: method, URL: base + "/transfer/" + id, MaxBytes: c.MaxFileBytes, ExpiresMinutes: 20, Note: "Treat ticket URL as a secret. For uploads over 16 MiB use sequential PATCH chunks with Upload-Offset, Upload-Length and Upload-Complete headers (each <=16 MiB); downloads support HTTP Range and bind to the prepared file identity, rejecting replacement while allowing in-place content changes. Use export_host_file for an immutable snapshot."}, nil
+			return nil, TransferOutput{Method: method, URL: base + "/transfer/" + id, MaxBytes: c.MaxFileBytes, ExpiresMinutes: 20, Note: "Treat the ticket URL as a secret. For uploads over 16 MiB use sequential PATCH chunks of at most 16 MiB with Upload-Offset and Upload-Length; a mismatch returns 409 with the authoritative offset. The server computes SHA-256 and returns it in the receipt (no client-supplied checksum is accepted). Downloads support HTTP Range, bind to the prepared file identity and reject replacement while allowing in-place content changes. Use action=export for an immutable snapshot."}, nil
 		})
 }
 func (t *TransferManager) handler(a *App) http.Handler {

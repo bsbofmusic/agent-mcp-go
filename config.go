@@ -49,9 +49,45 @@ type Config struct {
 	// whose repositories never get the expensive full snapshot.
 	ReviewBaselineSkipPaths []string `json:"review_baseline_skip_paths,omitempty"`
 	// SkillIndexEntryBytes and SkillIndexMaxBytes bound the initialize-only
-	// Skills index: per-entry description and the whole section.
+	// Skills index: per-entry description and the whole described section.
+	// Entry bytes are real bytes; the section may grow by a name-only tail so
+	// every Skill name stays visible without a second skills_list call.
 	SkillIndexEntryBytes int `json:"skill_index_entry_bytes,omitempty"`
 	SkillIndexMaxBytes   int `json:"skill_index_max_bytes,omitempty"`
+	// InitializeMaxBytes is the single hard ceiling for initialize instructions.
+	// It exists because AGENTS.md and bootstrap_files each had an independent
+	// max_output_bytes budget, so the worst case was about 1 MiB and a host
+	// truncation silently ate the tail. Truncation order is Skills, bootstrap,
+	// project rules; the fixed brief and environment never truncate.
+	InitializeMaxBytes int `json:"initialize_max_bytes,omitempty"`
+	// ToolProfile selects the advertised tool surface: "v2" projects 13 merged
+	// tools over the stable handlers, "legacy" advertises the original names.
+	// It is the zero-downtime rollback switch for the v2 surface.
+	ToolProfile string `json:"tool_profile,omitempty"`
+	// ToolDescriptionProfile is "full" or "compact"; compact keeps one short
+	// sentence per tool for weak hosts that mis-select on long descriptions.
+	ToolDescriptionProfile string `json:"tool_description_profile,omitempty"`
+	// DebugRequestPhases keeps the per-request phase trace lines. Disabling it
+	// keeps slow-call warnings and final outcomes while cutting about 41% of
+	// the journal volume.
+	// DebugRequestPhases keeps the per-request phase trace lines (default on).
+	// Nil means enabled: an existing config file keeps today's journal detail,
+	// and an operator opts into the quieter journal explicitly.
+	DebugRequestPhases *bool `json:"debug_request_phases,omitempty"`
+	// ReviewBaselineEnabled is the single on/off switch for review baseline
+	// capture; scope and skip_path rules still apply on top of it. Nil means
+	// enabled, so an existing config file keeps its behavior.
+	ReviewBaselineEnabled *bool `json:"review_baseline_enabled,omitempty"`
+}
+
+// requestPhaseDebugOn reports whether per-phase journal lines are kept.
+func (c Config) requestPhaseDebugOn() bool {
+	return c.DebugRequestPhases == nil || *c.DebugRequestPhases
+}
+
+// reviewBaselineOn reports whether review baseline capture is enabled.
+func (c Config) reviewBaselineOn() bool {
+	return c.ReviewBaselineEnabled == nil || *c.ReviewBaselineEnabled
 }
 
 type ConfigStore struct {
@@ -229,6 +265,21 @@ func (c *Config) normalizeAndValidateDynamicFields() error {
 	if mode != "default" && mode != "trusted" {
 		return fmt.Errorf("annotations_mode must be \"default\" or \"trusted\", got %q", mode)
 	}
+	profile := strings.ToLower(strings.TrimSpace(c.ToolProfile))
+	if profile == "" {
+		profile = "v2"
+	}
+	if profile != "v2" && profile != "legacy" {
+		return fmt.Errorf("tool_profile must be \"v2\" or \"legacy\", got %q", profile)
+	}
+	description := strings.ToLower(strings.TrimSpace(c.ToolDescriptionProfile))
+	if description == "" {
+		description = "full"
+	}
+	if description != "full" && description != "compact" {
+		return fmt.Errorf("tool_description_profile must be \"full\" or \"compact\", got %q", description)
+	}
+	c.ToolProfile, c.ToolDescriptionProfile = profile, description
 	c.BootstrapFiles = clean
 	c.ReviewBaselineSkipPaths = skipPaths
 	c.AnnotationsMode = mode
@@ -437,6 +488,15 @@ func (c Config) withTuningDefaults() Config {
 	if c.SkillIndexMaxBytes == 0 {
 		c.SkillIndexMaxBytes = 24000
 	}
+	if c.InitializeMaxBytes == 0 {
+		c.InitializeMaxBytes = 64 * 1024
+	}
+	if c.ToolProfile == "" {
+		c.ToolProfile = "v2"
+	}
+	if c.ToolDescriptionProfile == "" {
+		c.ToolDescriptionProfile = "full"
+	}
 	return c
 }
 
@@ -460,8 +520,9 @@ func (c Config) tuningRanges() []tuningRange {
 		{"mcp_discovery_timeout_seconds", int64(c.MCPDiscoveryTimeoutSec), 1, 120},
 		{"mcp_scan_workers", int64(c.MCPScanWorkers), 1, 32},
 		{"review_baseline_timeout_seconds", int64(c.ReviewBaselineTimeoutSec), 1, 120},
-		{"skill_index_entry_bytes", int64(c.SkillIndexEntryBytes), 80, 400},
+		{"skill_index_entry_bytes", int64(c.SkillIndexEntryBytes), 80, 4000},
 		{"skill_index_max_bytes", int64(c.SkillIndexMaxBytes), 1024, 1 << 20},
+		{"initialize_max_bytes", int64(c.InitializeMaxBytes), 8 << 10, 1 << 20},
 	}
 }
 func (c Config) validateTuning() error {
@@ -493,6 +554,17 @@ func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.cfg.withTuningDefaults()
+	if in.Reset != nil && *in.Reset {
+		// Keep only the structural fields an operator must not lose by asking
+		// for defaults: everything that is not hot-tunable survives a reset.
+		fresh := (Config{}).withTuningDefaults()
+		fresh.Listen, fresh.WorkRoot, fresh.DefaultWorkdir = next.Listen, next.WorkRoot, next.DefaultWorkdir
+		fresh.SkillsRoot, fresh.StateDir, fresh.TokenFile = next.SkillsRoot, next.StateDir, next.TokenFile
+		fresh.PublicURL, fresh.SharedMCPBin = next.PublicURL, next.SharedMCPBin
+		fresh.AllowedOrigins, fresh.ExecutableDirs = next.AllowedOrigins, next.ExecutableDirs
+		fresh.OAuth, fresh.Ignore = next.OAuth, next.Ignore
+		next = fresh
+	}
 	if in.MaxFileBytes != nil {
 		next.MaxFileBytes = *in.MaxFileBytes
 	}
@@ -546,6 +618,21 @@ func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
 	}
 	if in.SkillIndexMaxBytes != nil {
 		next.SkillIndexMaxBytes = *in.SkillIndexMaxBytes
+	}
+	if in.InitializeMaxBytes != nil {
+		next.InitializeMaxBytes = *in.InitializeMaxBytes
+	}
+	if in.ToolProfile != nil {
+		next.ToolProfile = *in.ToolProfile
+	}
+	if in.ToolDescriptionProfile != nil {
+		next.ToolDescriptionProfile = *in.ToolDescriptionProfile
+	}
+	if in.DebugRequestPhases != nil {
+		next.DebugRequestPhases = in.DebugRequestPhases
+	}
+	if in.ReviewBaselineEnabled != nil {
+		next.ReviewBaselineEnabled = in.ReviewBaselineEnabled
 	}
 	if err := next.normalizeAndValidateDynamicFields(); err != nil {
 		return Config{}, err

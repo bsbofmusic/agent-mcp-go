@@ -83,7 +83,7 @@ func reviewSnapshotFailureReason(err error) string {
 // repository cooldown instead of blocking the mutation: a bounded tool call
 // must never wait on an expensive `git add -A`.
 func (a *App) captureProjectBaseline(ctx context.Context, req *mcp.CallToolRequest, scope, directory string) error {
-	state, err := a.existingScopeStatePath(req, scope, "last-review.json")
+	state, err := a.existingScopeStatePathCtx(ctx, req, scope, "last-review.json")
 	if err != nil {
 		if err == errTaskScopeRequired {
 			return nil
@@ -238,6 +238,47 @@ func (a *App) reviewLockKey(ctx context.Context, directory string) (string, erro
 	return dir, nil
 }
 
+// reviewToolTargets maps a mutating tool call to the directories whose review
+// baseline must be captured, and reports whether the call is long-running.
+// Shell calls yield for up to max_yield_ms and then keep running detached, so
+// holding the repository lock across them serializes every sibling call behind
+// a command that no longer needs protection. Short writers keep the lock for
+// the whole call so a second baseline cannot observe a half-applied change.
+func reviewToolTargets(tool string, args map[string]any) (directories []string, longRunning bool) {
+	text := func(key string) string { s, _ := args[key].(string); return s }
+	switch tool {
+	case "write_file", "import_host_file", "import_chatgpt_file":
+		if text("path") != "" {
+			directories = []string{filepath.Dir(text("path"))}
+		}
+	case "transfer_prepare":
+		if text("direction") == "upload" && text("path") != "" {
+			directories = []string{filepath.Dir(text("path"))}
+		}
+	case "exec_command":
+		directories, longRunning = []string{text("workdir")}, true
+	case "run_command":
+		directories, longRunning = []string{text("workdir")}, true
+	case "git_commit":
+		directories = []string{text("directory")}
+	case "apply_patch":
+		if ops, err := readCodexPatch(text("input")); err == nil {
+			for _, op := range ops {
+				directories = append(directories, filepath.Dir(op.path))
+				if op.moveTo != "" {
+					directories = append(directories, filepath.Dir(op.moveTo))
+				}
+			}
+		}
+	}
+	return directories, longRunning
+}
+
+// reviewLifecycleMiddleware binds every mutating tool call to a project-wide
+// review baseline captured before its first change. Two cheap skips keep it
+// from becoming pure overhead on sessionless hosts: a call with no resolvable
+// task scope has no baseline to record, and a stateless client (Gemini Web)
+// never sends one, so it pays only for the lock-free fast path.
 func (a *App) reviewLifecycleMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
 		if method != "tools/call" {
@@ -251,39 +292,23 @@ func (a *App) reviewLifecycleMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 		if json.Unmarshal(req.Params.Arguments, &args) != nil {
 			return next(ctx, method, request)
 		}
-		text := func(key string) string { s, _ := args[key].(string); return s }
-		var directories []string
-		switch req.Params.Name {
-		case "write_file", "import_host_file", "import_chatgpt_file":
-			if text("path") != "" {
-				directories = []string{filepath.Dir(text("path"))}
-			}
-		case "transfer_prepare":
-			if text("direction") == "upload" && text("path") != "" {
-				directories = []string{filepath.Dir(text("path"))}
-			}
-		case "exec_command":
-			directories = []string{text("workdir")}
-		case "run_command":
-			directories = []string{text("workdir")}
-		case "git_commit":
-			directories = []string{text("directory")}
-		case "apply_patch":
-			if ops, err := readCodexPatch(text("input")); err == nil {
-				for _, op := range ops {
-					directories = append(directories, filepath.Dir(op.path))
-					if op.moveTo != "" {
-						directories = append(directories, filepath.Dir(op.moveTo))
-					}
-				}
-			}
-		default:
+		directories, longRunning := reviewToolTargets(req.Params.Name, args)
+		if len(directories) == 0 {
+			return next(ctx, method, request)
+		}
+		if !a.config.Get().reviewBaselineOn() {
+			return next(ctx, method, request)
+		}
+		scope, _ := args["scope"].(string)
+		if _, _, err := resolveScopeKey(req, scope); err != nil {
+			// No ChatGPT conversation, no stateful session and no explicit
+			// scope: there is no last-review file to seed, so the baseline
+			// would be written nowhere. Skip the lock entirely.
 			return next(ctx, method, request)
 		}
 		logRequestPhase(ctx, "review_locate")
-		lockDirectories := directories
 		var keys []string
-		for _, directory := range lockDirectories {
+		for _, directory := range directories {
 			key, err := a.reviewLockKey(ctx, directory)
 			if err != nil {
 				return nil, err
@@ -295,13 +320,30 @@ func (a *App) reviewLifecycleMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 		if err != nil {
 			return nil, err
 		}
+		// Long-running calls release as soon as their baseline exists; the
+		// deferred release then covers the short writers only.
+		if longRunning {
+			if err := ctx.Err(); err != nil {
+				release()
+				return nil, err
+			}
+			logRequestPhase(ctx, "review_baseline")
+			for _, dir := range directories {
+				if err := a.captureProjectBaseline(ctx, req, scope, dir); err != nil {
+					release()
+					return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "Refusing mutation because the review baseline could not be captured: " + err.Error()}}}, nil
+				}
+			}
+			release()
+			return next(ctx, method, request)
+		}
 		defer release()
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		logRequestPhase(ctx, "review_baseline")
 		for _, dir := range directories {
-			if err := a.captureProjectBaseline(ctx, req, text("scope"), dir); err != nil {
+			if err := a.captureProjectBaseline(ctx, req, scope, dir); err != nil {
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "Refusing mutation because the review baseline could not be captured: " + err.Error()}}}, nil
 			}
 		}

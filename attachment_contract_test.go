@@ -19,9 +19,19 @@ import (
 // Validate the published JSON, after the SDK and all tools/list middleware.
 // OpenAI fileParams may refer only to file objects or arrays of those objects.
 // A portable object/string union must not be advertised as a host file input.
+// assertAttachmentCatalog pins the attachment contract across both advertised
+// profiles: the legacy names on the legacy surface, and the merged view on v2.
+// The contract itself must never change shape, because a host validates it.
 func assertAttachmentCatalog(t *testing.T, catalog map[string]map[string]any) {
 	t.Helper()
 	native, portable := catalog["import_chatgpt_file"], catalog["import_host_file"]
+	fileTransfer := catalog["file_transfer"]
+	if fileTransfer != nil {
+		// v2: import_attachment carries the host contract alone, and the
+		// merged transfer tool deliberately takes an untyped file field so a
+		// host never validates a union against openai/fileParams.
+		native, portable = catalog["import_attachment"], fileTransfer
+	}
 	if native == nil || portable == nil {
 		t.Fatalf("attachment entry missing from wire catalog: native=%v portable=%v", native != nil, portable != nil)
 	}

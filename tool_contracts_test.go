@@ -166,6 +166,12 @@ func TestToolContractsAnnotationsModeTrustedAndDynamic(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "annotations-mode", Version: "1"}, nil)
 	a.registerCore(server)
 	a.registerMCPParity(server)
+	// Pin the legacy surface: this test is about annotation honesty per tool
+	// name, and the v2 projection is covered by its own translation tests.
+	legacy := "legacy"
+	if _, err := a.config.Update(SettingsInput{ToolProfile: &legacy}); err != nil {
+		t.Fatalf("select legacy surface: %v", err)
+	}
 	server.AddReceivingMiddleware(a.toolContractsMiddleware)
 	cs := contractClient(t, server)
 

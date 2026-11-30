@@ -139,19 +139,26 @@ func (a *App) withScopeState(ctx context.Context, req *mcp.CallToolRequest, expl
 // Explicit scope can be reused across session reconnects (same Bearer owner).
 // This is logical separation, NOT an authorization boundary.
 func (a *App) scopeStatePath(req *mcp.CallToolRequest, explicit, filename string) (string, error) {
-	return a.scopeStatePathMode(req, explicit, filename, true)
+	return a.scopeStatePathMode(context.Background(), req, explicit, filename, true)
 }
 
 func (a *App) existingScopeStatePath(req *mcp.CallToolRequest, explicit, filename string) (string, error) {
-	return a.scopeStatePathMode(req, explicit, filename, false)
+	return a.scopeStatePathMode(context.Background(), req, explicit, filename, false)
 }
 
-func (a *App) scopeStatePathMode(req *mcp.CallToolRequest, explicit, filename string, create bool) (string, error) {
+// existingScopeStatePathCtx is the request-scoped form: a canceled caller must
+// stop waiting for the scope lock instead of holding its slot until the guard
+// happens to free itself.
+func (a *App) existingScopeStatePathCtx(ctx context.Context, req *mcp.CallToolRequest, explicit, filename string) (string, error) {
+	return a.scopeStatePathMode(ctx, req, explicit, filename, false)
+}
+
+func (a *App) scopeStatePathMode(ctx context.Context, req *mcp.CallToolRequest, explicit, filename string, create bool) (string, error) {
 	if !scopeStateFiles[filename] {
 		return "", errors.New("unknown state file")
 	}
 	var path string
-	err := a.withScopeState(context.Background(), req, explicit, create, func(dir string, _ bool) error {
+	err := a.withScopeState(ctx, req, explicit, create, func(dir string, _ bool) error {
 		path = filepath.Join(dir, filename)
 		return nil
 	})

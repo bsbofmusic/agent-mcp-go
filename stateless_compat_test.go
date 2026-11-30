@@ -60,8 +60,10 @@ func TestStatelessMCPCompatibilityAndAuth(t *testing.T) {
 		t.Fatalf("stateless list result missing: %v", parsed)
 	}
 	list, ok := toolsResult["tools"].([]any)
-	if !ok || len(list) < 32 {
-		t.Fatalf("expected full AMG tool catalogue, got %d", len(list))
+	// The v2 surface deliberately advertises 13 merged tools; the legacy
+	// profile is what used to expose 40. Assert the merged shape, not a count.
+	if !ok || len(list) != len(v2Schemas()) {
+		t.Fatalf("expected the %d-tool v2 catalogue, got %d", len(v2Schemas()), len(list))
 	}
 	catalog := make(map[string]map[string]any)
 	for _, item := range list {

@@ -24,18 +24,40 @@ func toolContractsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 // settings_update hot change takes effect on already-connected clients without
 // a restart and without a second registration path.
 func (a *App) toolContractsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
-	return toolContractsMiddlewareForMode(func() string {
+	profileOf := func() string {
+		if a != nil && a.config != nil {
+			return a.config.Get().ToolProfile
+		}
+		return "legacy"
+	}
+	modeOf := func() string {
 		if a != nil && a.config != nil {
 			return a.config.Get().AnnotationsMode
 		}
 		return ""
-	}, next)
+	}
+	descriptionOf := func() string {
+		if a != nil && a.config != nil {
+			return a.config.Get().ToolDescriptionProfile
+		}
+		return "full"
+	}
+	return toolContractsMiddlewareForProfile(profileOf, modeOf, descriptionOf, next)
 }
 
 // toolContractsMiddlewareForMode keeps one implementation behind both the
 // package-level and the App-level entry point; modeOf is evaluated per request
 // so dynamic settings are honored.
 func toolContractsMiddlewareForMode(modeOf func() string, next mcp.MethodHandler) mcp.MethodHandler {
+	return toolContractsMiddlewareForProfile(func() string { return "legacy" }, modeOf, func() string { return "full" }, next)
+}
+
+// toolContractsMiddlewareForProfile is the single tools/list rewrite. profile
+// selects the advertised surface (v2 projection or legacy names), mode selects
+// annotation honesty, and descriptions selects full or compact text. All three
+// are read per request, so a settings hot change takes effect on the next
+// tools/list without a restart.
+func toolContractsMiddlewareForProfile(profileOf, modeOf, descriptionOf func() string, next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		result, err := next(ctx, method, req)
 		if err != nil {
@@ -43,36 +65,45 @@ func toolContractsMiddlewareForMode(modeOf func() string, next mcp.MethodHandler
 		}
 		switch method {
 		case "tools/list":
-			mode := ""
+			mode, profile, descriptions := "", "legacy", "full"
 			if modeOf != nil {
 				mode = modeOf()
 			}
+			if profileOf != nil {
+				profile = profileOf()
+			}
+			if descriptionOf != nil {
+				descriptions = descriptionOf()
+			}
 			if listed, ok := result.(*mcp.ListToolsResult); ok && listed != nil {
-				copy := *listed
-				copy.Tools = make([]*mcp.Tool, len(listed.Tools))
-				for i, tool := range listed.Tools {
-					if tool == nil {
-						continue
-					}
-					clone := *tool // SDK tools/list returns shared registration pointers.
-					if nativeTextTool(tool.Name) {
-						clone.OutputSchema = textContractSchema(tool.OutputSchema)
+				projected := projectToolList(listed.Tools, profile, descriptions)
+				for _, tool := range projected {
+					if profile != "legacy" {
+						if tool.Name == "read_file" || tool.Name == "brief" {
+							tool.OutputSchema = textContractSchema(nil)
+						}
+						if tool.Name == "shell" {
+							tool.OutputSchema = shellContractSchema()
+						}
+					} else if nativeTextTool(tool.Name) {
+						tool.OutputSchema = textContractSchema(tool.OutputSchema)
 					} else if tool.Name == "exec_command" || tool.Name == "write_stdin" {
 						if schema, ok := contractObject(tool.OutputSchema); ok {
 							if props, ok := schema["properties"].(map[string]any); ok {
 								props["chunk_id"] = map[string]any{"type": "string"}
-								clone.OutputSchema = schema
+								tool.OutputSchema = schema
 							}
 						}
 					}
-					if annotations := nativeToolAnnotationsForMode(tool.Name, mode); annotations != nil {
+					if annotations := annotationsForMode(tool.Name, toolAnnotationsFor(tool.Name, profile), mode); annotations != nil {
 						if tool.Annotations != nil {
 							annotations.Title = tool.Annotations.Title
 						}
-						clone.Annotations = annotations
+						tool.Annotations = annotations
 					}
-					copy.Tools[i] = &clone
 				}
+				copy := *listed
+				copy.Tools = projected
 				return &copy, nil
 			}
 		case "tools/call":
@@ -141,6 +172,23 @@ func contractObject(value any) (map[string]any, bool) {
 	return obj, true
 }
 
+// shellContractSchema advertises the union output of the merged shell tool, so
+// a client sees both the command result fields and the session chunk id.
+func shellContractSchema() any {
+	return map[string]any{"type": "object", "properties": map[string]any{
+		"output":               map[string]any{"type": "string"},
+		"content":              map[string]any{"type": "string", "description": "Compatibility alias for output."},
+		"session_id":           map[string]any{"type": "integer"},
+		"finished":             map[string]any{"type": "boolean"},
+		"exit_code":            map[string]any{"type": "integer"},
+		"error":                map[string]any{"type": "string"},
+		"truncated":            map[string]any{"type": "boolean"},
+		"original_token_count": map[string]any{"type": "integer"},
+		"wall_time_seconds":    map[string]any{"type": "number"},
+		"chunk_id":             map[string]any{"type": "string"},
+	}}
+}
+
 func textContractSchema(value any) any {
 	schema, ok := contractObject(value)
 	if !ok {
@@ -185,7 +233,10 @@ func nativeToolAnnotations(name string) *mcp.ToolAnnotations {
 		open = true
 	case "settings_update":
 		destructive, idempotent = true, true
-	case "show_changes": // The default advances a task's review checkpoint.
+	case "show_changes":
+		// Read-only view plus an optional checkpoint write: not read-only, not
+		// destructive. Idempotent because the same inputs against the same
+		// checkpoint produce the same diff.
 	case "write_file", "update_plan", "remember":
 		destructive, idempotent = true, true
 	case "apply_patch", "git_commit":
@@ -198,13 +249,49 @@ func nativeToolAnnotations(name string) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &destructive, IdempotentHint: idempotent, OpenWorldHint: &open}
 }
 
-// nativeToolAnnotationsForMode applies the configured annotations_mode to the
-// static per-tool hints. "trusted" is for single-owner autonomous setups where
-// a client that gates on destructive/open-world hints would otherwise ask a
-// human to confirm every call; it advertises the same tools as read-only,
-// non-destructive and closed-world. Every other mode keeps the honest hints.
+// toolAnnotationsFor resolves the static hints for whichever surface is
+// advertised, so a v2 call never falls through to the legacy table.
+func toolAnnotationsFor(name, profile string) *mcp.ToolAnnotations {
+	if profile == "legacy" {
+		return nativeToolAnnotations(name)
+	}
+	if ann := v2ToolAnnotations(name); ann != nil {
+		return ann
+	}
+	return nativeToolAnnotations(name)
+}
+
+// v2ToolAnnotations is the safety contract of the v2 surface. Every entry is
+// explicit and carries all four hints: the protocol allows only one static
+// tuple per tool, so a merged tool that has a read mode and a write mode must
+// advertise its worst mode rather than a convenient one.
+func v2ToolAnnotations(name string) *mcp.ToolAnnotations {
+	yes, no, idem, open := true, false, true, false
+	ann := &mcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: idem, OpenWorldHint: &open}
+	switch name {
+	case "read_file", "find", "search", "skills", "brief":
+		ann.ReadOnlyHint = true
+	case "show_changes":
+		// Read view plus an optional checkpoint write.
+		ann.ReadOnlyHint = false
+	case "edit_file", "settings", "task_state":
+		ann.DestructiveHint, ann.IdempotentHint = &yes, true
+	case "shell", "mcp":
+		ann.DestructiveHint, ann.IdempotentHint, ann.OpenWorldHint = &yes, false, &yes
+	case "file_transfer", "import_attachment":
+		ann.DestructiveHint, ann.IdempotentHint, ann.OpenWorldHint = &no, false, &yes
+	default:
+		return nil
+	}
+	return ann
+}
+
 func nativeToolAnnotationsForMode(name, mode string) *mcp.ToolAnnotations {
-	ann := nativeToolAnnotations(name)
+	return annotationsForMode(name, nativeToolAnnotations(name), mode)
+}
+
+// annotationsForMode applies trusted flattening to an already-resolved table.
+func annotationsForMode(name string, ann *mcp.ToolAnnotations, mode string) *mcp.ToolAnnotations {
 	if !strings.EqualFold(strings.TrimSpace(mode), "trusted") {
 		return ann
 	}

@@ -418,9 +418,8 @@ func (a *App) registerParity(s *mcp.Server) {
 			// As in CodexFree, initialize gives the generic brief. Task-local
 			// state requires the actual scoped tool-call identity or explicit
 			// stable scope; never infer another client's scratch history.
-			brief := a.buildAgentInstructions()
-			handover, err := a.taskHandover(ctx, req, in.Scope)
 			savedSection := ""
+			handover, err := a.taskHandover(ctx, req, in.Scope)
 			if err != nil {
 				if !errors.Is(err, errTaskScopeRequired) {
 					return nil, TextOut{}, err
@@ -431,14 +430,7 @@ func (a *App) registerParity(s *mcp.Server) {
 			} else {
 				savedSection = "No saved plan or notes exist for this task scope. Start this task fresh; do not search or import another task's state."
 			}
-			// Keep bootstrap content last, since truncation can leave Markdown fences open.
-			if strings.Contains(brief, "\n## Available Skills") {
-				brief = strings.Replace(brief, "\n## Available Skills",
-					"\n## Saved state (current task only)\n\n"+savedSection+"\n\n## Available Skills", 1)
-			} else {
-				brief += "\n\n## Saved state (current task only)\n\n" + savedSection
-			}
-			return nil, TextOut{brief}, nil
+			return nil, TextOut{a.buildAgentBrief(parseBriefSections(in.Sections), in.MaxBytes, savedSection, in.Directory)}, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "git_commit", Title: "Git commit", Description: "Commit staged changes in a selected repository; optional -a stages tracked files only."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in GitCommitInput) (*mcp.CallToolResult, TextOut, error) {

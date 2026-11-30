@@ -15,8 +15,11 @@ import (
 )
 
 type PatchInput struct {
-	Input string `json:"input" jsonschema:"CodexFree-style patch beginning *** Begin Patch and ending *** End Patch."`
+	Input string `json:"input" jsonschema:"Unified patch: begin with *** Begin Patch and end with *** End Patch."`
 	Scope string `json:"scope,omitempty" jsonschema:"Stable task scope for generic clients resuming across connections."`
+	// DryRun preflights every hunk and reports the plan without staging or
+	// writing anything, so a caller can validate a patch before applying it.
+	DryRun bool `json:"dry_run,omitempty" jsonschema:"Preflight only: report each file operation without writing."`
 }
 
 // patchChunk mirrors CodexFree's UpdateChunk: one "@@" section of an Update
@@ -523,6 +526,17 @@ func (a *App) applyCodexPatch(ctx context.Context, input string) (TextOut, error
 }
 
 func (a *App) applyCodexPatchWithMatchBudget(ctx context.Context, input string, work *patchMatchBudget) (out TextOut, resultErr error) {
+	return a.applyCodexPatchMode(ctx, input, work, false)
+}
+
+// applyCodexPatchDryRun validates a patch exactly like a real application and
+// returns the plan. It shares one code path so a dry run cannot drift from the
+// semantics of the write it predicts.
+func (a *App) applyCodexPatchDryRun(ctx context.Context, input string) (TextOut, error) {
+	return a.applyCodexPatchMode(ctx, input, newPatchMatchBudget(ctx), true)
+}
+
+func (a *App) applyCodexPatchMode(ctx context.Context, input string, work *patchMatchBudget, dryRun bool) (out TextOut, resultErr error) {
 	c := a.config.Get()
 	if len(input) == 0 || int64(len(input)) > c.MaxFileBytes {
 		return TextOut{}, errors.New("patch exceeds configured file limit")
@@ -657,6 +671,15 @@ func (a *App) applyCodexPatchWithMatchBudget(ctx context.Context, input string, 
 		}
 		changes = append(changes, ch)
 	}
+	if dryRun {
+		// Every hunk, path, mode and budget has been validated by this point;
+		// only staging and committing remain. Report the plan and stop.
+		var plan strings.Builder
+		for _, ch := range changes {
+			fmt.Fprintf(&plan, "%s %s\n", ch.kind, filepath.Join(c.WorkRoot, ch.path))
+		}
+		return TextOut{Output: "dry run: no files were written\n" + plan.String()}, nil
+	}
 	// All file payloads are staged before any target is modified. Cleanup
 	// retains the pinned parent even if the original pathname is redirected.
 	defer func() {
@@ -751,6 +774,10 @@ Use one or more file operations; Update accepts multiple @@ chunks (an omitted f
 func (a *App) registerPatchParity(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{Name: "apply_patch", Title: "Apply patch", Description: patchToolDescription},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in PatchInput) (*mcp.CallToolResult, TextOut, error) {
+			if in.DryRun {
+				out, err := a.applyCodexPatchDryRun(ctx, in.Input)
+				return nil, out, err
+			}
 			out, err := a.applyCodexPatch(ctx, in.Input)
 			return nil, out, err
 		})

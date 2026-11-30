@@ -239,6 +239,39 @@ func readSkillStatFingerprint(root string, entries []os.DirEntry) (string, bool)
 }
 
 func (a *App) listCanonicalSkills(filter string) (SkillListOut, error) {
+	return a.listCanonicalSkillsPage(filter, 0, false)
+}
+
+// listCanonicalSkillsPage applies the optional limit and compact projection
+// after the shared catalogue read, so the cached parse is never duplicated.
+func (a *App) listCanonicalSkillsPage(filter string, limit int, compact bool) (SkillListOut, error) {
+	listed, err := a.listCanonicalSkillsFull(filter)
+	if err != nil {
+		return listed, err
+	}
+	if limit <= 0 && !compact {
+		return listed, nil
+	}
+	total := len(listed.Skills)
+	if limit > 0 && limit < total {
+		listed.Skills = listed.Skills[:limit]
+	}
+	var b strings.Builder
+	for _, skill := range listed.Skills {
+		if compact {
+			fmt.Fprintf(&b, "%s\n", skill.Name)
+			continue
+		}
+		fmt.Fprintf(&b, "%s — %s\n", skill.Name, skill.Description)
+	}
+	if limit > 0 && limit < total {
+		fmt.Fprintf(&b, "[showing %d of %d Skills; raise limit for more]\n", limit, total)
+	}
+	listed.Content = b.String()
+	return listed, nil
+}
+
+func (a *App) listCanonicalSkillsFull(filter string) (SkillListOut, error) {
 	c := a.config.Get()
 	root := c.SkillsRoot
 	if root == "" {

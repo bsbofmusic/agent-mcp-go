@@ -144,8 +144,8 @@ func TestToolDescriptionsAvoidPolicyViolations(t *testing.T) {
 func TestEveryToolHasTitleAndFullAnnotations(t *testing.T) {
 	_, srv, token := geminiCompatTestApp(t, "trusted", nil)
 	tools := registeredTools(t, srv, token)
-	if len(tools) != 40 {
-		t.Fatalf("expected the 40-tool AMG catalogue, got %d", len(tools))
+	if len(tools) != len(v2Schemas()) {
+		t.Fatalf("expected the %d-tool v2 catalogue, got %d", len(v2Schemas()), len(tools))
 	}
 	hints := []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
 	for _, tool := range tools {
@@ -174,8 +174,8 @@ func TestEveryToolHasTitleAndFullAnnotations(t *testing.T) {
 func TestDefaultModeDeclaresAllAnnotations(t *testing.T) {
 	_, srv, token := geminiCompatTestApp(t, "", nil)
 	tools := registeredTools(t, srv, token)
-	if len(tools) != 40 {
-		t.Fatalf("expected the 40-tool AMG catalogue, got %d", len(tools))
+	if len(tools) != len(v2Schemas()) {
+		t.Fatalf("expected the %d-tool v2 catalogue, got %d", len(v2Schemas()), len(tools))
 	}
 	hints := []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
 	for _, tool := range tools {

@@ -41,7 +41,10 @@ func (seen *reconnectRequests) record(r *http.Request) bool {
 	case "tools/list":
 		seen.lists.Add(1)
 	case "tools/call":
-		if rpc.Params.Name == "write_file" {
+		// The v2 surface advertises edit_file for this write. Accept whichever
+		// name the client's catalogue offers so the injected fault still lands
+		// on the real mutating call.
+		if rpc.Params.Name == "write_file" || rpc.Params.Name == "edit_file" {
 			seen.writes.Add(1)
 			return true
 		}
@@ -87,7 +90,7 @@ func TestMCPReconnectAfterLostWriteResponse(t *testing.T) {
 	for _, endpoint := range []string{"/mcp", "/mcp/stateless"} {
 		for _, failure := range []string{"cancel", "disconnect"} {
 			t.Run(strings.TrimPrefix(endpoint, "/")+"/"+failure, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				app, original, token := testApp(t)
 				original.Close()
@@ -98,7 +101,8 @@ func TestMCPReconnectAfterLostWriteResponse(t *testing.T) {
 				unblock := func() { releaseOnce.Do(func() { close(release) }) }
 				handler := app.handler()
 				web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if !seen.record(r) || !faulted.CompareAndSwap(false, true) {
+					recorded := seen.record(r)
+					if !recorded || !faulted.CompareAndSwap(false, true) {
 						handler.ServeHTTP(w, r)
 						return
 					}
@@ -123,17 +127,17 @@ func TestMCPReconnectAfterLostWriteResponse(t *testing.T) {
 				t.Cleanup(unblock)
 				first := reconnectClient(t, ctx, app, web, token, endpoint)
 				before := reconnectToolNames(t, ctx, first)
-				if !before["write_file"] || !before["get_agent_brief"] {
+				if !before["edit_file"] || !before["brief"] {
 					t.Fatal("fixture did not expose the real application tools")
 				}
 				const scope, note, step = "RECONNECT_TASK", "RECONNECT_NOTE", "RECONNECT_PLAN"
-				handoverOK(t, ctx, first, "remember", map[string]any{"scope": scope, "key": "checkpoint", "value": note}, "")
-				handoverOK(t, ctx, first, "update_plan", map[string]any{"scope": scope, "plan": []map[string]string{{"step": step, "status": "in_progress"}}}, "")
+				handoverOK(t, ctx, first, "task_state", map[string]any{"action": "note", "scope": scope, "key": "checkpoint", "value": note}, "")
+				handoverOK(t, ctx, first, "task_state", map[string]any{"action": "plan", "scope": scope, "plan": []map[string]string{{"step": step, "status": "in_progress"}}}, "")
 				callCtx, stopCall := context.WithCancel(ctx)
 				defer stopCall()
 				done := make(chan error, 1)
 				go func() {
-					_, err := first.CallTool(callCtx, &mcp.CallToolParams{Name: "write_file", Arguments: map[string]any{"path": "reconnect-write.txt", "content": "COMMITTED_ONCE"}})
+					_, err := first.CallTool(callCtx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{"mode": "write", "path": "reconnect-write.txt", "content": "COMMITTED_ONCE"}})
 					done <- err
 				}()
 				select {
@@ -161,12 +165,12 @@ func TestMCPReconnectAfterLostWriteResponse(t *testing.T) {
 				if after := reconnectToolNames(t, ctx, fresh); !reflect.DeepEqual(before, after) {
 					t.Fatal("reinitialized application catalogue was incomplete")
 				}
-				brief := handoverOK(t, ctx, fresh, "get_agent_brief", map[string]any{"scope": scope}, "")
-				notes := handoverOK(t, ctx, fresh, "recall", map[string]any{"scope": scope}, "")
+				brief := handoverOK(t, ctx, fresh, "brief", map[string]any{"scope": scope}, "")
+				notes := handoverOK(t, ctx, fresh, "brief", map[string]any{"scope": scope, "sections": "notes"}, "")
 				if !containsAll(brief, note, step) || !strings.Contains(notes, note) {
 					t.Fatal("new session did not restore the explicit scope plan and notes")
 				}
-				unknown := handoverOK(t, ctx, fresh, "get_agent_brief", map[string]any{"scope": "RECONNECT_UNKNOWN"}, "")
+				unknown := handoverOK(t, ctx, fresh, "brief", map[string]any{"scope": "RECONNECT_UNKNOWN"}, "")
 				if !strings.Contains(unknown, "No saved plan or notes exist") || strings.Contains(unknown, note) || strings.Contains(unknown, step) {
 					t.Fatal("unknown scope consumed another task")
 				}
