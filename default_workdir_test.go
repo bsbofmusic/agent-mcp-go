@@ -216,9 +216,7 @@ func TestDefaultWorkdirToolResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := newTestAppWithConfig(t, baseTestConfig(t, root, project))
-	server := mcp.NewServer(&mcp.Implementation{Name: "default-workdir", Version: "1"}, nil)
-	app.registerCore(server)
-	app.registerEnvironmentParity(server)
+	server := newTestToolsServer(t, app)
 	client := contractClient(t, server)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
@@ -267,47 +265,46 @@ func TestDefaultWorkdirToolResolution(t *testing.T) {
 		}
 	}
 	// A relative write lands in the default working directory.
-	res = call("write_file", map[string]any{"path": "written.txt", "content": "WRITTEN_MARKER\n"})
+	res = call("edit_file", map[string]any{"mode": "write", "path": "written.txt", "content": "WRITTEN_MARKER\n"})
 	if res.IsError {
-		t.Fatalf("relative write_file failed: %s", toolText(res))
+		t.Fatalf("relative edit_file write failed: %s", toolText(res))
 	}
 	body, err := os.ReadFile(filepath.Join(project, "written.txt"))
 	if err != nil || !strings.Contains(string(body), "WRITTEN_MARKER") {
-		t.Fatalf("relative write_file did not write into the default working directory: %v %s", err, string(body))
+		t.Fatalf("relative edit_file write did not write into the default working directory: %v %s", err, string(body))
 	}
 	if _, err := os.Stat(filepath.Join(root, "written.txt")); err == nil {
-		t.Fatal("relative write_file wrote outside the default working directory")
+		t.Fatal("relative edit_file write wrote outside the default working directory")
 	}
 	// A relative write cannot escape the work root.
-	res = call("write_file", map[string]any{"path": "../../escape.txt", "content": "nope\n"})
+	res = call("edit_file", map[string]any{"mode": "write", "path": "../../escape.txt", "content": "nope\n"})
 	if !res.IsError {
-		t.Fatal("write_file accepted a path outside work_root")
+		t.Fatal("edit_file write accepted a path outside work_root")
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escape.txt")); err == nil {
-		t.Fatal("write_file wrote outside work_root")
+		t.Fatal("edit_file write wrote outside work_root")
 	}
-	// exec_command without workdir runs in the default working directory.
-	res = call("exec_command", map[string]any{"cmd": "pwd", "yield_time_ms": 10000})
+	// shell action=exec without workdir runs in the default working directory.
+	res = call("shell", map[string]any{"action": "exec", "cmd": "pwd", "yield_time_ms": 10000})
 	assertCwd(project, res)
 	// A relative workdir resolves against the default working directory.
-	res = call("exec_command", map[string]any{"cmd": "pwd", "workdir": "sub", "yield_time_ms": 10000})
+	res = call("shell", map[string]any{"action": "exec", "cmd": "pwd", "workdir": "sub", "yield_time_ms": 10000})
 	assertCwd(filepath.Join(project, "sub"), res)
 	// An absolute in-work_root workdir is honoured.
-	res = call("exec_command", map[string]any{"cmd": "pwd", "workdir": root, "yield_time_ms": 10000})
+	res = call("shell", map[string]any{"action": "exec", "cmd": "pwd", "workdir": root, "yield_time_ms": 10000})
 	assertCwd(root, res)
 	// A workdir outside work_root stays refused.
-	res = call("exec_command", map[string]any{"cmd": "pwd", "workdir": "../..", "yield_time_ms": 10000})
+	res = call("shell", map[string]any{"action": "exec", "cmd": "pwd", "workdir": "../..", "yield_time_ms": 10000})
 	if !res.IsError {
-		t.Fatalf("exec_command accepted a workdir outside work_root: %s", toolText(res))
+		t.Fatalf("shell accepted a workdir outside work_root: %s", toolText(res))
 	}
-	// get_environment reports the default working directory.
-	res = call("get_environment", map[string]any{})
+	// brief sections=identity reports the default working directory.
+	res = call("brief", map[string]any{"sections": "identity"})
 	if res.IsError {
-		t.Fatalf("get_environment failed: %s", toolText(res))
+		t.Fatalf("brief sections=identity failed: %s", toolText(res))
 	}
-	cwd, _ := contractJSON(t, res.StructuredContent)["cwd"].(string)
-	if cwd != filepath.Clean(project) {
-		t.Fatalf("get_environment cwd = %q, want %q", cwd, filepath.Clean(project))
+	if want := "Default working directory: " + filepath.Clean(project); !strings.Contains(toolText(res), want) {
+		t.Fatalf("brief identity did not report %q: %s", want, toolText(res))
 	}
 }
 
@@ -480,18 +477,26 @@ func TestProjectDocStartsAtDefaultWorkdir(t *testing.T) {
 			if !strings.Contains(doc.Content, "DEFAULT_SCOPE_MARKER") {
 				t.Fatalf("project doc did not start at the default working directory: %q", doc.Content)
 			}
-			server := mcp.NewServer(&mcp.Implementation{Name: "default-workdir-doc", Version: "1"}, nil)
-			app.registerParity(server)
+			server := newTestToolsServer(t, app)
 			client := contractClient(t, server)
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "get_project_doc", Arguments: map[string]any{}})
+			res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "brief", Arguments: map[string]any{"sections": "project"}})
 			if err != nil {
-				t.Fatalf("get_project_doc failed: %v", err)
+				t.Fatalf("brief sections=project failed: %v", err)
 			}
 			if res.IsError || !strings.Contains(toolText(res), "DEFAULT_SCOPE_MARKER") {
-				t.Fatalf("get_project_doc did not report the default scope rules: %v %s", res.IsError, toolText(res))
+				t.Fatalf("brief sections=project did not report the default scope rules: %v %s", res.IsError, toolText(res))
 			}
 		})
 	}
+}
+
+// newTestToolsServer returns a bare SDK server carrying the complete v2
+// surface, for tests that call tools through an in-memory client.
+func newTestToolsServer(t *testing.T, app *App) *mcp.Server {
+	t.Helper()
+	server := mcp.NewServer(&mcp.Implementation{Name: "agent-mcp-go-test", Version: version}, nil)
+	app.registerAllTools(server)
+	return server
 }

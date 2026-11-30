@@ -8,7 +8,7 @@
 
 ![AMG architecture: compatible MCP agents connect to the standalone core, with open extension contracts for Skills, external MCP routes, and workspace memory](assets/amg-open-architecture.svg)
 
-[Quick start](#quick-start) · [Core pillars](#why-amg) · [13 merged tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [v2.0.0 Release Notes](docs/releases/v2.0.0.md)
+[Quick start](#quick-start) · [Core pillars](#why-amg) · [13 tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [v2.0.0 Release Notes](docs/releases/v2.0.0.md)
 
 ## Why AMG
 
@@ -21,23 +21,23 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
 
 2. **Unified Orchestration Across Agents and Ecosystems**
    - **One workspace, any client:** Connect ChatGPT, Gemini Web, Claude, Doubao Work, Qoder, or any MCP-compatible web, desktop, or CLI agent to the same Linux environment without vendor lock-in.
-   - **Single source of truth, zero duplicate registries:** AMG never mirrors external catalogs or runs stale background indexers. At `initialize`, it sends a bounded, compact Skills index (`skill_index_entry_bytes` / `skill_index_max_bytes`) alongside workspace `AGENTS.md` and optional `bootstrap_files`, then loads full Skill bodies (`skills_read`) and live external MCP schemas (`mcp_list_sources`, `mcp_search_tools`, `mcp_get_tool`, `mcp_call_tool`) strictly on demand. Changes to Skills or upstream MCP routes take effect on the very next call with zero restarts.
+   - **Single source of truth, zero duplicate registries:** AMG never mirrors external catalogs or runs stale background indexers. At `initialize`, it sends a bounded, compact Skills index (`skill_index_entry_bytes` / `skill_index_max_bytes`) alongside workspace `AGENTS.md` and optional `bootstrap_files`, then loads full Skill bodies through `skills` and live external MCP schemas through `mcp` strictly on demand. Changes to Skills or upstream MCP routes take effect on the very next call with zero restarts.
    - **Multi-agent concurrency with scope isolation:** Multiple agents can hit one server simultaneously. Per-scope locking isolates task plans, notes, and handover checkpoints (`scope`); per-repository locking and per-scope Git refs isolate change reviews; `git worktree` support keeps parallel code edits collision-free.
 
 3. **Full-Powered Execution, Hardened for Production**
-   - **13 merged workspace tools:** `shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer`, `import_attachment` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, chunked transfers up to 300 MiB (16 MiB PATCH chunks, server-side SHA-256, no-clobber default), and the MCP Review UI all live behind those 13 names.
+   - **13 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer`, `import_attachment` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, chunked transfers up to 300 MiB (16 MiB PATCH chunks, server-side SHA-256, no-clobber default), and the MCP Review UI all live behind those 13 names.
    - **Zero-friction hosted client sign-in:** Built-in OAuth 2.1 server with 30-day access tokens, non-rotating 90-day refresh tokens, CORS preflight support, and configurable `annotations_mode` (`default` semantic hints vs. `trusted` low-friction mode for private single-owner hosts) so browser clients like Gemini Web connect with empty Client ID/Secret and run smoothly.
-   - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; bounded review baselines (`review_baseline_timeout_seconds` and `review_baseline_skip_paths`) degrade cleanly to `HEAD^{tree}` on multi-gigabyte repositories instead of stalling; concurrent shell calls no longer queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart, and `tool_profile=legacy` restores the previous 40-name surface as a zero-downtime rollback.
+   - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; bounded review baselines (`review_baseline_timeout_seconds` and `review_baseline_skip_paths`) degrade cleanly to `HEAD^{tree}` on multi-gigabyte repositories instead of stalling; concurrent shell calls no longer queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart. The surface is exactly these 13 directly registered tools — there is no second, legacy surface to switch between and no runtime tool-surface switch; rolling back means running the previous binary or Nix generation.
 
 ## Full-powered workspace capabilities
 
-AMG advertises 13 merged tools. Each is a projection over stable handlers, so the surface stays small without giving up any capability:
+AMG advertises 13 tools, each registered directly with its own handler. There is no projection layer and no second surface to switch between:
 
 | Tool | Covers | Highlights |
 | --- | --- | --- |
 | `shell` | exec, stdin, stop, argv | POSIX shell execution, configurable yield windows, resumable background sessions, Ctrl-C / process-group termination, direct argv binary execution |
 | `read_file` | text, image | Line-bounded numbered reads and native MCP image blocks, chosen from the file itself |
-| `edit_file` | `write_file`, `apply_patch` | Atomic whole-file write, surgical multi-file patch with rollback, `dry_run` preflight |
+| `edit_file` | write, patch | Atomic whole-file write, surgical multi-file patch with rollback, `dry_run` preflight |
 | `find` | list, tree, glob | `os.OpenRoot` confinement, gitignore-aware, generated/vendor directories skipped |
 | `search` | grep | Regex search with include glob, case folding, context lines and bounded results |
 | `show_changes` | review | Per-repo baseline serialization, per-scope `refs/amg/review/*` tracking, bounded snapshot deadlines, MCP Review UI resource |
@@ -49,7 +49,7 @@ AMG advertises 13 merged tools. Each is a projection over stable handlers, so th
 | `import_attachment` | host attachment | The only entry declaring `openai/fileParams`, with a strict object schema |
 | `settings` | hot tuning | Every tunable limit with `reset`, read back through `brief(sections=config)` |
 
-Legacy names (`exec_command`, `apply_patch`, `get_agent_brief`, …) stay callable during the transition and are re-advertised in full by `settings({"tool_profile":"legacy"})`.
+These 13 tools are registered directly, each with its own handler — there is no projection layer and no legacy alias surface. Older tool names such as `exec_command`, `apply_patch`, or `get_agent_brief` are gone; their capabilities live inside the tools above. Rolling back a release means deploying the previous binary or Nix generation, not flipping a runtime switch.
 
 ## Bundled agent Skill
 
@@ -169,16 +169,16 @@ For persistent background operation with cgroup memory guardrails (`MemoryHigh=4
 - **Prefer `/mcp/stateless` over `/mcp`:** Gemini Web reconnects between turns and across new chats without reliably retaining `Mcp-Session-Id`, which can cause later turns to silently drop the toolset. Using `<public_url>/mcp/stateless` avoids session drift while keeping OAuth 2.1, `trusted` mode, and 46-bit shell session handles intact.
 - **Use a dedicated subdomain (such as `https://amg.<your-domain>`), never a subpath:** OAuth discovery (`/.well-known/*`) and authorization endpoints (`/oauth/*`) must live at the origin root (`/`). Mounting AMG under a path prefix breaks standard RFC 9728/8414 discovery and `Origin` checks. A dedicated subdomain also isolates TLS, CORS, and proxy timeouts from other web apps.
 - **Reverse proxy and CDN settings:** Terminate valid public TLS on the subdomain, disable response buffering, set proxy read timeouts to 600s-900s for long commands/transfers, and forward `Host`, `Authorization`, `Accept`, `Origin`, `Sec-Fetch-Site`, and `Mcp-Session-Id` untouched. If using Cloudflare, prefer DNS-only (gray cloud) or ensure WAF/Bot Fight Mode does not challenge `/.well-known/*`, `/oauth/register`, or `/mcp/stateless`.
-- **Consent passkey, `trusted` mode, and explicit `scope`:** Allow browser popups for `gemini.google.com` and enter your local `mcp-token` (raw `<token>` or `Bearer <token>`) on AMG's consent page, not your Google password. On private single-owner hosts, set `"annotations_mode": "trusted"` to avoid repetitive per-call approval popups. In Gemini Web, select `@<App Name>` from the `@` menu when starting a task, and pass an explicit `scope` parameter when sharing `update_plan`, `remember`, `recall`, or `show_changes` state across stateless turns.
-- **Large file transfers (`transfer_prepare`, up to 300 MiB+):** Gemini Web does not forward ChatGPT-style attachment objects to `import_host_file` / `import_chatgpt_file`, and does not surface MCP file resources returned by `export_host_file`. To exchange files automatically between Gemini's sandbox and your host, enable network access for Gemini's remote computer in Gemini settings so the sandbox can `PUT`/`PATCH` and `GET` directly against `transfer_prepare` capability URLs.
+- **Consent passkey, `trusted` mode, and explicit `scope`:** Allow browser popups for `gemini.google.com` and enter your local `mcp-token` (raw `<token>` or `Bearer <token>`) on AMG's consent page, not your Google password. On private single-owner hosts, set `"annotations_mode": "trusted"` to avoid repetitive per-call approval popups. In Gemini Web, select `@<App Name>` from the `@` menu when starting a task, and pass an explicit `scope` parameter when sharing `task_state` (`plan`/`note`) or `show_changes` state across stateless turns.
+- **Large file transfers (`file_transfer action=prepare`, up to 300 MiB+):** Gemini Web does not push ChatGPT-style attachment objects to `import_attachment`, and does not surface MCP file resources returned by `file_transfer action=export`. To exchange files automatically between Gemini's sandbox and your host, enable network access for Gemini's remote computer in Gemini settings so the sandbox can `PUT`/`PATCH` and `GET` directly against `file_transfer` capability URLs.
 
 See [Gemini Web and OAuth clients](docs/integrations.md#gemini-web-and-oauth-clients) for full setup details and [Gemini repeated tool confirmations](docs/integrations.md#gemini-repeated-tool-confirmations) for host-side approval settings.
 
 ## Concurrent multi-agent operation
 
-- **Per-scope state isolation:** Pass an explicit `scope` string so each agent gets serialized `update_plan`, `remember`, `recall`, and `show_changes` state without colliding with parallel sessions. Anonymous sessions retain scratch state for 30 days before automatic cleanup.
-- **Parallel repository edits:** Give each concurrent coding agent its own `git worktree` checkout and pass that path via `workdir` (`exec_command` / `run_command`) or `directory` (Git tools).
-- **Single-writer discipline:** Keep shared background services and `settings_update` calls under a single coordinator.
+- **Per-scope state isolation:** Pass an explicit `scope` string so each agent gets serialized `task_state` (plan and notes) and `show_changes` state without colliding with parallel sessions. Anonymous sessions retain scratch state for 30 days before automatic cleanup.
+- **Parallel repository edits:** Give each concurrent coding agent its own `git worktree` checkout and pass that path as `workdir` on `shell` calls.
+- **Single-writer discipline:** Keep shared background services and `settings` calls under a single coordinator.
 
 ## Build from source and test
 

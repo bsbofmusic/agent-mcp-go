@@ -11,6 +11,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// The four Git wrappers (git_status, git_log, git_commit, git_push) were
+// removed in v2.0.0; git access is shell(action=exec) plus show_changes. This
+// test keeps its original intent — a commit reaches a local bare remote — by
+// driving the same operations through the shell tool, which is the only
+// remaining entry point.
 func TestLocalGitCommitAndPushViaMCP(t *testing.T) {
 	app, _, _ := testApp(t)
 	root := app.config.Get().WorkRoot
@@ -33,28 +38,20 @@ func TestLocalGitCommitAndPushViaMCP(t *testing.T) {
 		t.Fatal(e)
 	}
 	check("-C", repo, "add", "a.txt")
-	server := mcp.NewServer(&mcp.Implementation{Name: "git-test", Version: "1"}, nil)
-	app.registerCore(server)
-	app.registerParity(server)
-	c, s := mcp.NewInMemoryTransports()
-	go server.Run(context.Background(), s)
-	client := mcp.NewClient(&mcp.Implementation{Name: "git-client-test", Version: "1"}, nil)
-	session, e := client.Connect(context.Background(), c, nil)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer session.Close()
-	call := func(name string, args map[string]any) {
+	session := contractClient(t, newTestToolsServer(t, app))
+	call := func(cmd string) {
 		t.Helper()
-		res, e := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+		res, e := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
+			"action": "exec", "cmd": cmd, "workdir": repo, "yield_time_ms": 10000,
+		}})
 		if e != nil || res.IsError {
-			t.Fatalf("tool %s failed %v %v", name, e, res)
+			t.Fatalf("shell %q failed %v %v", cmd, e, res)
 		}
 	}
-	call("git_commit", map[string]any{"message": "test commit", "directory": repo})
-	call("git_log", map[string]any{"count": 1, "oneline": true, "directory": repo})
-	call("git_push", map[string]any{"remote": "origin", "branch": "HEAD:refs/heads/main", "directory": repo})
-	call("git_status", map[string]any{"directory": repo})
+	call("git commit -m 'test commit'")
+	call("git log --oneline -n 1")
+	call("git push origin HEAD:refs/heads/main")
+	call("git status")
 	cmd := exec.Command("git", "--git-dir", remote, "show-ref", "refs/heads/main")
 	out, e := cmd.CombinedOutput()
 	if e != nil || !strings.Contains(string(out), "refs/heads/main") {

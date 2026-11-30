@@ -282,30 +282,50 @@ func (a *App) reviewLockKey(ctx context.Context, directory string) (string, erro
 func reviewToolTargets(tool string, args map[string]any) (directories []string, longRunning bool) {
 	text := func(key string) string { s, _ := args[key].(string); return s }
 	switch tool {
-	case "write_file", "import_host_file", "import_chatgpt_file":
-		if text("path") != "" {
-			directories = []string{filepath.Dir(text("path"))}
-		}
-	case "transfer_prepare":
-		if text("direction") == "upload" && text("path") != "" {
-			directories = []string{filepath.Dir(text("path"))}
-		}
-	case "exec_command":
-		directories, longRunning = []string{text("workdir")}, true
-	case "run_command":
-		directories, longRunning = []string{text("workdir")}, true
-	case "git_commit":
-		directories = []string{text("directory")}
-	case "apply_patch":
-		if ops, err := readCodexPatch(text("input")); err == nil {
-			for _, op := range ops {
-				directories = append(directories, filepath.Dir(op.path))
-				if op.moveTo != "" {
-					directories = append(directories, filepath.Dir(op.moveTo))
+	case "edit_file":
+		switch text("mode") {
+		case "write":
+			if text("path") != "" {
+				directories = []string{filepath.Dir(text("path"))}
+			}
+		case "patch", "":
+			if ops, err := readCodexPatch(text("patch")); err == nil {
+				for _, op := range ops {
+					directories = append(directories, filepath.Dir(op.path))
+					if op.moveTo != "" {
+						directories = append(directories, filepath.Dir(op.moveTo))
+					}
 				}
 			}
 		}
+	case "file_transfer":
+		switch text("action") {
+		case "prepare":
+			if text("direction") == "upload" && text("path") != "" {
+				directories = []string{filepath.Dir(text("path"))}
+			}
+		case "export", "import":
+			// export is read-only toward the file and import always writes a
+			// new path, so only import needs a baseline ahead of time.
+			if text("action") == "import" && text("path") != "" {
+				directories = []string{filepath.Dir(text("path"))}
+			}
+		}
+	case "import_attachment":
+		if text("path") != "" {
+			directories = []string{filepath.Dir(text("path"))}
+		}
+	case "shell":
+		// exec and argv both mutate whatever the command touches; the merged
+		// tool's action names the mode, so both map to a long-running call.
+		switch text("action") {
+		case "exec", "argv":
+			directories, longRunning = []string{text("workdir")}, true
+		}
 	}
+	// show_changes advances a checkpoint ref, task_state writes scope-local
+	// scratch, and settings rewrites the server config: none of them changes a
+	// project file, so none of them needs a baseline captured ahead of it.
 	return directories, longRunning
 }
 

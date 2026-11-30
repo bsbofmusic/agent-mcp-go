@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,8 +14,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type TransferInput struct {
@@ -295,25 +292,7 @@ func (t *TransferManager) openDownload(id string) (*os.File, ticket, error) {
 	f, err := openTransferDownload(item)
 	return f, item, err
 }
-func (a *App) registerTransfer(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{Name: "transfer_prepare", Title: "Prepare transfer", Description: "Create a time-limited single-purpose HTTP upload or download URL inside work_root. Uploads never replace an existing target unless overwrite=true; downloads stay bound to the prepared file identity. Streams in bounded chunks."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in TransferInput) (*mcp.CallToolResult, TransferOutput, error) {
-			c := a.config.Get()
-			id, err := a.transfers.prepareWorkspace(c, in)
-			if err != nil {
-				return nil, TransferOutput{}, err
-			}
-			method := "PUT"
-			if in.Direction == "download" {
-				method = "GET"
-			}
-			base := strings.TrimRight(c.PublicURL, "/")
-			if base == "" {
-				base = "http://" + c.Listen
-			}
-			return nil, TransferOutput{Method: method, URL: base + "/transfer/" + id, MaxBytes: c.MaxFileBytes, ExpiresMinutes: 20, Note: "Treat the ticket URL as a secret. For uploads over 16 MiB use sequential PATCH chunks of at most 16 MiB with Upload-Offset and Upload-Length; a mismatch returns 409 with the authoritative offset. The server computes SHA-256 and returns it in the receipt (no client-supplied checksum is accepted). Downloads support HTTP Range, bind to the prepared file identity and reject replacement while allowing in-place content changes. Use action=export for an immutable snapshot."}, nil
-		})
-}
+
 func (t *TransferManager) handler(a *App) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/transfer/")

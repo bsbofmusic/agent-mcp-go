@@ -30,8 +30,7 @@ func TestCodexFreeRunCommandStatusAndErrorPropagation(t *testing.T) {
 	if err != nil || !failed || !strings.Contains(bad.Output, "exit code: 128") {
 		t.Fatalf("failed binary must report real exit code and MCP error: %+v, %t, %v", bad, failed, err)
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "run-command-fixture", Version: "1"}, nil)
-	app.registerParity(server)
+	server := newTestToolsServer(t, app)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	go server.Run(context.Background(), serverTransport)
 	client := mcp.NewClient(&mcp.Implementation{Name: "run-command-client", Version: "1"}, nil)
@@ -41,8 +40,8 @@ func TestCodexFreeRunCommandStatusAndErrorPropagation(t *testing.T) {
 	}
 	defer session.Close()
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name:      "run_command",
-		Arguments: map[string]any{"command": "git", "args": []string{"-C", "/nonexistent-parity-dir", "status"}},
+		Name:      "shell",
+		Arguments: map[string]any{"action": "argv", "command": "git", "args": []string{"-C", "/nonexistent-parity-dir", "status"}},
 	})
 	if err != nil || !result.IsError || !strings.Contains(toolText(result), "exit code: 128") {
 		t.Fatalf("MCP transport concealed process exit failure: %v %+v", err, result)
@@ -55,8 +54,7 @@ func TestReadFileProvidesCodexFreeStyleContinuation(t *testing.T) {
 	if err := os.WriteFile(path, []byte("one\ntwo\nthree\nfour\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "read-fixture", Version: "1"}, nil)
-	app.registerCore(server)
+	server := newTestToolsServer(t, app)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	go server.Run(context.Background(), serverTransport)
 	client := mcp.NewClient(&mcp.Implementation{Name: "read-client", Version: "1"}, nil)
@@ -142,8 +140,8 @@ func TestColdMCPClientBurstWithInvalidCallsAndRecovery(t *testing.T) {
 				t.Error("negative file read silently succeeded")
 				return
 			}
-			good, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_environment", Arguments: map[string]any{}})
-			if err != nil || good.IsError || !strings.Contains(toolText(good), "Linux") {
+			good, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "brief", Arguments: map[string]any{"sections": "identity"}})
+			if err != nil || good.IsError || !strings.Contains(toolText(good), "Platform: ") {
 				t.Errorf("healthy tool failed after bad call: %v %s", err, toolText(good))
 				return
 			}

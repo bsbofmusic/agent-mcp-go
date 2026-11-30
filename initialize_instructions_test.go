@@ -21,7 +21,7 @@ func writeTestSkill(t *testing.T, root, name, description string) {
 }
 
 // Initialization must ship a bounded Skills index (per-entry truncation plus a
-// section budget) while get_agent_brief keeps the complete descriptions.
+// section budget) while brief keeps the complete descriptions.
 func TestInitializeInstructionsTrimCatalogButBriefKeepsFullDescriptions(t *testing.T) {
 	app, _, _ := testApp(t)
 	cfg := app.config.Get()
@@ -44,8 +44,8 @@ func TestInitializeInstructionsTrimCatalogButBriefKeepsFullDescriptions(t *testi
 	compact := app.buildInitializeInstructions()
 	full := app.buildAgentInstructions()
 
-	if !strings.Contains(compact, "skills_list") {
-		t.Fatal("initialization index does not point at skills_list for full descriptions")
+	if !strings.Contains(compact, "skills(action=list)") {
+		t.Fatal("initialization index does not point at skills(action=list) for full descriptions")
 	}
 	if !strings.Contains(compact, "…") {
 		t.Fatal("initialization index did not truncate long descriptions with an ellipsis")
@@ -68,7 +68,7 @@ func TestInitializeInstructionsTrimCatalogButBriefKeepsFullDescriptions(t *testi
 	}
 	for _, name := range names {
 		if !strings.Contains(full, "- "+name+" (user) — "+longDescription+"\n") {
-			t.Fatalf("get_agent_brief context lost the full description of %s", name)
+			t.Fatalf("brief context lost the full description of %s", name)
 		}
 	}
 	if len(compact) >= len(full) {
@@ -88,7 +88,7 @@ func TestInitializeInstructionsTrimCatalogButBriefKeepsFullDescriptions(t *testi
 }
 
 // Out-of-the-box initialize must describe an absent Skills integration as a
-// configuration choice, not as a fault that invites retrying skills_list.
+// configuration choice, not as a fault that invites retrying skills(action=list).
 func TestInitializeInstructionsDescribeUnconfiguredSkillsAsOptional(t *testing.T) {
 	root := t.TempDir()
 	cfg := baseTestConfig(t, root, "")
@@ -102,7 +102,7 @@ func TestInitializeInstructionsDescribeUnconfiguredSkillsAsOptional(t *testing.T
 		if !strings.Contains(text, "Skills integration is not configured on this server") {
 			t.Fatalf("%s instructions do not report the absent Skills integration as a choice", name)
 		}
-		if strings.Contains(text, "currently unavailable") || strings.Contains(text, "use skills_list to retry") {
+		if strings.Contains(text, "currently unavailable") || strings.Contains(text, "retrying skills(action=list)") {
 			t.Fatalf("%s instructions present the absent Skills integration as a failure", name)
 		}
 		if strings.Contains(text, "This is a compact index") {

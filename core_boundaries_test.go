@@ -19,9 +19,7 @@ func coreBoundaryServer(t *testing.T) (*App, *mcp.Server) {
 	app := &App{config: &ConfigStore{cfg: Config{
 		WorkRoot: root, StateDir: filepath.Join(root, "state"), MaxOutputBytes: 128 * 1024,
 	}}}
-	server := mcp.NewServer(&mcp.Implementation{Name: "core-boundary", Version: "1"}, nil)
-	app.registerCore(server)
-	return app, server
+	return app, newTestToolsServer(t, app)
 }
 
 func coreBoundaryCall(t *testing.T, client *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
@@ -60,7 +58,7 @@ func TestCoreRememberReadErrorPreservesNotes(t *testing.T) {
 	if _, err := os.ReadFile(path); !os.IsPermission(err) {
 		t.Fatalf("fixture must produce EACCES, got %v", err)
 	}
-	result := coreBoundaryCall(t, client, "remember", map[string]any{"scope": "unreadable", "key": "new", "value": "MUST_NOT_COMMIT"})
+	result := coreBoundaryCall(t, client, "task_state", map[string]any{"action": "note", "scope": "unreadable", "key": "new", "value": "MUST_NOT_COMMIT"})
 	if !result.IsError || !strings.Contains(toolText(result), "permission denied") {
 		t.Errorf("unreadable notes must reject the update: error=%t output=%s", result.IsError, toolText(result))
 	}
@@ -90,7 +88,7 @@ func TestCoreRememberMissingNotesCanBeCreated(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("fixture notes unexpectedly exist: %v", err)
 	}
-	result := coreBoundaryCall(t, client, "remember", map[string]any{"scope": "new-notes", "key": "first", "value": "CREATED"})
+	result := coreBoundaryCall(t, client, "task_state", map[string]any{"action": "note", "scope": "new-notes", "key": "first", "value": "CREATED"})
 	if result.IsError {
 		t.Fatalf("ENOENT should permit creation: %s", toolText(result))
 	}
@@ -113,7 +111,7 @@ func TestCoreRememberNullStateIsPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := coreBoundaryCall(t, contractClient(t, server), "remember", map[string]any{"scope": "invalid-notes", "key": "new", "value": "MUST_NOT_COMMIT"})
+	result := coreBoundaryCall(t, contractClient(t, server), "task_state", map[string]any{"action": "note", "scope": "invalid-notes", "key": "new", "value": "MUST_NOT_COMMIT"})
 	if !result.IsError {
 		t.Fatal("null notes state accepted")
 	}

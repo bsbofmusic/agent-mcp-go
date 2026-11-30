@@ -47,7 +47,7 @@ func TestLive300MiBTransfer(t *testing.T) {
 	dst := filepath.Join(liveTransferDirectory(t, cfg), "payload.bin")
 	prepare := func(direction string) TransferOutput {
 		t.Helper()
-		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "transfer_prepare", Arguments: map[string]any{"direction": direction, "path": dst}})
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "prepare", "direction": direction, "path": dst}})
 		if err != nil || result.IsError {
 			t.Fatalf("prepare %s: %v", direction, err)
 		}

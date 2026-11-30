@@ -1,12 +1,7 @@
 package main
 
 import (
-	"context"
-	"os"
 	"os/exec"
-	"runtime"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Match a POSIX Bash execution environment when the platform has one;
@@ -16,52 +11,4 @@ func defaultExecShell() string {
 		return bash
 	}
 	return "/bin/sh"
-}
-
-type ExecPolicy struct {
-	Mode            string   `json:"mode"`
-	AllowedCommands []string `json:"allowed_commands"`
-	MaxSessions     int      `json:"max_sessions"`
-}
-type ShellPolicy struct {
-	Bin        string   `json:"bin"`
-	Type       string   `json:"type"`
-	ArgvPrefix []string `json:"argv_prefix"`
-}
-type EnvironmentOutput struct {
-	OS                string      `json:"os"`
-	Arch              string      `json:"arch"`
-	Cwd               string      `json:"cwd"`
-	Exec              ExecPolicy  `json:"exec"`
-	PathSeparator     string      `json:"path_separator"`
-	Platform          string      `json:"platform"`
-	RunCommandAllowed []string    `json:"run_command_allowed"`
-	Shell             ShellPolicy `json:"shell"`
-	ExecutionPath     string      `json:"execution_path"`
-}
-
-func (a *App) registerEnvironmentParity(server *mcp.Server) {
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "get_environment", Title: "Host environment",
-		Description: "Report host OS, current work root, default working directory, shell policy, execution mode and dynamic PATH command resolution. Returns no credentials.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, EnvironmentOutput, error) {
-		arch := runtime.GOARCH
-		if arch == "amd64" {
-			arch = "x64"
-		}
-		osname := "Linux"
-		if runtime.GOOS == "darwin" {
-			osname = "macOS"
-		} else if runtime.GOOS == "windows" {
-			osname = "Windows"
-		}
-		return nil, EnvironmentOutput{
-			OS: osname, Arch: arch, Cwd: a.config.Get().defaultWorkdir(),
-			Exec:          ExecPolicy{Mode: "unrestricted", AllowedCommands: []string{}, MaxSessions: a.config.Get().MaxShellSessions},
-			PathSeparator: string(os.PathSeparator), Platform: runtime.GOOS,
-			RunCommandAllowed: []string{},
-			Shell:             ShellPolicy{Bin: defaultExecShell(), Type: "posix", ArgvPrefix: []string{"-c"}},
-			ExecutionPath:     executionPath(a.config.Get()),
-		}, nil
-	})
 }

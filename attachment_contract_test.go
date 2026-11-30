@@ -19,19 +19,14 @@ import (
 // Validate the published JSON, after the SDK and all tools/list middleware.
 // OpenAI fileParams may refer only to file objects or arrays of those objects.
 // A portable object/string union must not be advertised as a host file input.
-// assertAttachmentCatalog pins the attachment contract across both advertised
-// profiles: the legacy names on the legacy surface, and the merged view on v2.
-// The contract itself must never change shape, because a host validates it.
+// assertAttachmentCatalog pins the v2 attachment contract: import_attachment
+// carries the host file contract alone, and the merged transfer tool
+// deliberately takes an untyped file field so a host never validates a union
+// against openai/fileParams. The contract itself must never change shape,
+// because a host validates it.
 func assertAttachmentCatalog(t *testing.T, catalog map[string]map[string]any) {
 	t.Helper()
-	native, portable := catalog["import_chatgpt_file"], catalog["import_host_file"]
-	fileTransfer := catalog["file_transfer"]
-	if fileTransfer != nil {
-		// v2: import_attachment carries the host contract alone, and the
-		// merged transfer tool deliberately takes an untyped file field so a
-		// host never validates a union against openai/fileParams.
-		native, portable = catalog["import_attachment"], fileTransfer
-	}
+	native, portable := catalog["import_attachment"], catalog["file_transfer"]
 	if native == nil || portable == nil {
 		t.Fatalf("attachment entry missing from wire catalog: native=%v portable=%v", native != nil, portable != nil)
 	}
@@ -108,7 +103,7 @@ func TestAttachmentNativeOnlyInput(t *testing.T) {
 	})}
 	t.Cleanup(func() { attachmentHTTP = oldHTTP })
 	server := mcp.NewServer(&mcp.Implementation{Name: "native-attachment-contract", Version: "1"}, nil)
-	app.registerChatGPTImport(server)
+	app.registerAllTools(server)
 	server.AddReceivingMiddleware(toolContractsMiddleware)
 	client := contractClient(t, server)
 	for _, file := range []any{
@@ -116,7 +111,7 @@ func TestAttachmentNativeOnlyInput(t *testing.T) {
 		map[string]any{"file_id": "native-id"},
 		map[string]any{"downloadUrl": "https://files.example.com/authorized", "fileId": "native-id"},
 	} {
-		result, err := client.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_chatgpt_file", Arguments: map[string]any{"file": file, "path": "native.txt"}})
+		result, err := client.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_attachment", Arguments: map[string]any{"file": file, "path": "native.txt"}})
 		if err != nil || !result.IsError {
 			t.Fatalf("native-only input accepted %v: %v %+v", file, err, result)
 		}
@@ -128,7 +123,7 @@ func TestAttachmentNativeOnlyInput(t *testing.T) {
 		t.Fatalf("native alias consumed a legacy staged file: %q %v", data, err)
 	}
 	// The host is allowed to omit mime_type and file_name at runtime.
-	result, err := client.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_chatgpt_file", Arguments: map[string]any{
+	result, err := client.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_attachment", Arguments: map[string]any{
 		"file": map[string]any{"download_url": "https://files.example.com/authorized?sig=fixture", "file_id": "native-id"}, "path": "native.txt",
 	}})
 	if err != nil || result.IsError || downloads != 1 {
@@ -141,7 +136,7 @@ func TestAttachmentNativeOnlyInput(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(root, "native.txt")); err != nil || string(data) != "native bytes" {
 		t.Fatalf("native input was not published: %q %v", data, err)
 	}
-	assertContractOutput(t, client, "import_chatgpt_file", result)
+	assertContractOutput(t, client, "import_attachment", result)
 }
 
 func TestAttachmentCatalogActualWire(t *testing.T) {

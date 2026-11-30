@@ -71,9 +71,10 @@ func TestImageToolOverMCP(t *testing.T) {
 	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Registry-level functionality: execute the image tool using the public SDK.
+	// Registry-level functionality: read_file returns an image block for an image
+	// path, so the merged tool still exercises the native content path.
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-mcp-go-test", Version: "1"}, nil)
-	a.registerFileParity(server)
+	a.registerAllTools(server)
 	client := mcp.NewClient(&mcp.Implementation{Name: "image-test", Version: "1"}, nil)
 	ct, st := mcp.NewInMemoryTransports()
 	go server.Run(context.Background(), st)
@@ -82,7 +83,7 @@ func TestImageToolOverMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "view_image", Arguments: map[string]any{"path": path}})
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_file", Arguments: map[string]any{"path": path}})
 	if err != nil || result.IsError {
 		t.Fatalf("image tool error %v", err)
 	}
@@ -105,8 +106,7 @@ func TestMCPExportResourceSnapshot(t *testing.T) {
 		t.Fatal(e)
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "resource-test", Version: "1"}, nil)
-	a.registerFileParity(server)
-	a.registerExportResources(server)
+	a.registerAllTools(server)
 	t1, t2 := mcp.NewInMemoryTransports()
 	go server.Run(context.Background(), t1)
 	client := mcp.NewClient(&mcp.Implementation{Name: "resource-client", Version: "1"}, nil)
@@ -115,7 +115,7 @@ func TestMCPExportResourceSnapshot(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer session.Close()
-	res, e := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "export_host_file", Arguments: map[string]any{"path": p}})
+	res, e := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "export", "path": p}})
 	if e != nil || res.IsError {
 		t.Fatalf("export failed: %v", e)
 	}

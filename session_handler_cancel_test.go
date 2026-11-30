@@ -19,8 +19,7 @@ func TestSessionHandlersCancellationRetainsSessionAndOutput(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	server := mcp.NewServer(&mcp.Implementation{Name: "handler-cancel", Version: "1"}, nil)
-	app.registerCore(server)
+	server := newTestToolsServer(t, app)
 	var mode atomic.Int32
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -41,7 +40,7 @@ func TestSessionHandlersCancellationRetainsSessionAndOutput(t *testing.T) {
 	})
 	client := contractClient(t, server)
 	mode.Store(1)
-	result := coreBoundaryCall(t, client, "exec_command", map[string]any{"cmd": "printf MUST_NOT_START", "yield_time_ms": 1000})
+	result := coreBoundaryCall(t, client, "shell", map[string]any{"action": "exec", "cmd": "printf MUST_NOT_START", "yield_time_ms": 1000})
 	if !result.IsError {
 		t.Fatal("pre-canceled exec succeeded")
 	}
@@ -52,7 +51,7 @@ func TestSessionHandlersCancellationRetainsSessionAndOutput(t *testing.T) {
 		t.Fatal("pre-canceled request launched a command")
 	}
 	mode.Store(2)
-	result = coreBoundaryCall(t, client, "exec_command", map[string]any{"cmd": "printf BEFORE; read value; printf AFTER; sleep 3", "yield_time_ms": 30000})
+	result = coreBoundaryCall(t, client, "shell", map[string]any{"action": "exec", "cmd": "printf BEFORE; read value; printf AFTER; sleep 3", "yield_time_ms": 30000})
 	app.sessions.mu.Lock()
 	var session *Session
 	for _, s := range app.sessions.sessions {
@@ -68,7 +67,7 @@ func TestSessionHandlersCancellationRetainsSessionAndOutput(t *testing.T) {
 			t.Fatalf("missing cancellation recovery information: %s", toolText(result))
 		}
 	}
-	result = coreBoundaryCall(t, client, "write_stdin", map[string]any{"session_id": session.ID, "chars": "ready\n", "yield_time_ms": 30000})
+	result = coreBoundaryCall(t, client, "shell", map[string]any{"action": "stdin", "session_id": session.ID, "chars": "ready\n", "yield_time_ms": 30000})
 	if !result.IsError || !strings.Contains(toolText(result), "prior input may have been consumed") {
 		t.Fatalf("lost input/replay warning after wait cancellation: %s", toolText(result))
 	}
@@ -76,7 +75,7 @@ func TestSessionHandlersCancellationRetainsSessionAndOutput(t *testing.T) {
 		t.Fatal("input request cancellation killed session")
 	}
 	mode.Store(0)
-	result = coreBoundaryCall(t, client, "write_stdin", map[string]any{"session_id": session.ID, "yield_time_ms": 10})
+	result = coreBoundaryCall(t, client, "shell", map[string]any{"action": "stdin", "session_id": session.ID, "yield_time_ms": 10})
 	if result.IsError || !strings.Contains(toolText(result), "BEFOREAFTER") {
 		t.Fatalf("canceled polls consumed output: %s", toolText(result))
 	}

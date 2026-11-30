@@ -11,6 +11,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// git_status was one of the four Git tools removed in v2.0.0. Git access now
+// goes through shell(action=exec) inside the work_root boundary, so this test
+// keeps its original intent: a mutating Git failure must stay an explicit
+// error, and a dirty tree must never be reported as clean.
 func TestGitStatusReportsCleanDirtyAndErrors(t *testing.T) {
 	app, _, _ := testApp(t)
 	root := app.config.Get().WorkRoot
@@ -27,21 +31,14 @@ func TestGitStatusReportsCleanDirtyAndErrors(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	git("init", "-q", repo)
-	server := mcp.NewServer(&mcp.Implementation{Name: "git-status-test", Version: "1"}, nil)
-	app.registerCore(server)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	session := contractClient(t, newTestToolsServer(t, app))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go server.Run(ctx, serverTransport)
-	client := mcp.NewClient(&mcp.Implementation{Name: "git-status-client", Version: "1"}, nil)
-	session, err := client.Connect(ctx, clientTransport, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
 	call := func(dir string) (*mcp.CallToolResult, string) {
 		t.Helper()
-		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "git_status", Arguments: map[string]any{"directory": dir}})
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
+			"action": "exec", "cmd": "git status", "workdir": dir, "yield_time_ms": 10000,
+		}})
 		if err != nil {
 			t.Fatal(err)
 		}

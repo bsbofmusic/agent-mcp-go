@@ -16,9 +16,10 @@ else
 fi
 ORIGIN="https://gemini.google.com"
 DENIED_ORIGIN="https://evil.example"
-# The v2 surface merges 40 legacy tools into 13. Override to 40 when the
-# deployment is pinned to tool_profile=legacy.
+# The advertised surface is 13 tools, registered directly. There is no legacy
+# surface and no runtime profile switch, so the count is a fixed contract.
 EXPECTED_TOOLS="${EXPECTED_TOOLS:-13}"
+EXPECTED_TOOL_NAMES="shell,read_file,edit_file,find,search,show_changes,skills,mcp,brief,task_state,file_transfer,import_attachment,settings"
 
 usage() {
 	cat <<'EOF'
@@ -39,8 +40,9 @@ Options:
                          (default https://evil.example)
 
 Environment:
-  EXPECTED_TOOLS         advertised tool count to accept (default 13; set 40
-                         when the deployment uses tool_profile=legacy)
+  EXPECTED_TOOLS         advertised tool count to accept (default 13)
+  EXPECTED_TOOL_NAMES    comma-separated tool names to require, in order
+                         (default the 13 registered tools)
   -h, --help             show this help
 
 Examples:
@@ -201,6 +203,9 @@ def fail(message):
 
 
 path, mode = sys.argv[1], sys.argv[2]
+expected = []
+if len(sys.argv) > 3 and sys.argv[3].strip():
+    expected = [name for name in sys.argv[3].split(',') if name]
 message = load_message(path)
 if message is None:
     fail('response is neither MCP JSON nor SSE JSON-RPC data')
@@ -218,14 +223,22 @@ elif mode == 'tools':
     hints = ('readOnlyHint', 'destructiveHint', 'openWorldHint', 'idempotentHint')
     complete = 0
     missing_title = 0
+    names = []
     for tool in tools:
+        name = tool.get('name')
+        if isinstance(name, str):
+            names.append(name)
         annotations = tool.get('annotations')
         if isinstance(annotations, dict) and all(hint in annotations for hint in hints):
             complete += 1
         title = tool.get('title')
         if not isinstance(title, str) or not title.strip():
             missing_title += 1
-    print('%d %d %d' % (len(tools), complete, missing_title))
+    extra = [name for name in names if expected and name not in expected]
+    absent = [name for name in expected if name not in names]
+    print('%d %d %d %d %d %s %s' % (
+        len(tools), complete, missing_title, len(extra), len(absent),
+        ','.join(extra) or '-', ','.join(absent) or '-'))
 else:
     fail('unknown parse mode: %s' % mode)
 PY
@@ -341,10 +354,9 @@ else
 fi
 [ -n "$PROTO" ] || PROTO=2025-11-25
 
-# 7. tools/list inside the initialize session: the v2 surface advertises 13
-# merged tools (set EXPECTED_TOOLS=40 with tool_profile=legacy), all titles and
-# all four annotation hints present.
-# full titles.
+# 7. tools/list inside the initialize session: the surface is exactly the 13
+# registered tools, with no extra or missing name, all titles present and all
+# four annotation hints declared on every tool.
 if [ -z "$SESSION" ]; then
 	fail_check "tools/list not run: initialize returned no Mcp-Session-Id"
 else
@@ -358,15 +370,19 @@ else
 		"$BASE_URL/mcp"
 	if [ "$STATUS" != "200" ]; then
 		fail_check "tools/list status=$STATUS curl_rc=$CURL_RC (expected 200)"
-	elif COUNTS=$(python3 "$TMP/rpc.py" "$TMP/body" tools 2>"$TMP/py.err"); then
+	elif COUNTS=$(python3 "$TMP/rpc.py" "$TMP/body" tools "$EXPECTED_TOOL_NAMES" 2>"$TMP/py.err"); then
 		set -- $COUNTS
 		TOOL_COUNT=$1
 		ANNOTATION_COMPLETE=$2
 		MISSING_TITLE=$3
-		if [ "$TOOL_COUNT" = "$EXPECTED_TOOLS" ] && [ "$ANNOTATION_COMPLETE" = "$EXPECTED_TOOLS" ] && [ "$MISSING_TITLE" = "0" ]; then
-			pass_check "tools/list tools=$TOOL_COUNT annotation_complete=$ANNOTATION_COMPLETE missing_title=$MISSING_TITLE"
+		EXTRA_NAMES=$4
+		ABSENT_NAMES=$5
+		EXTRA_LIST=$6
+		ABSENT_LIST=$7
+		if [ "$TOOL_COUNT" = "$EXPECTED_TOOLS" ] && [ "$ANNOTATION_COMPLETE" = "$EXPECTED_TOOLS" ] && [ "$MISSING_TITLE" = "0" ] && [ "$EXTRA_NAMES" = "0" ] && [ "$ABSENT_NAMES" = "0" ]; then
+			pass_check "tools/list tools=$TOOL_COUNT annotation_complete=$ANNOTATION_COMPLETE missing_title=$MISSING_TITLE names=exact"
 		else
-			fail_check "tools/list tools=$TOOL_COUNT annotation_complete=$ANNOTATION_COMPLETE missing_title=$MISSING_TITLE (expected $EXPECTED_TOOLS/$EXPECTED_TOOLS/0)"
+			fail_check "tools/list tools=$TOOL_COUNT annotation_complete=$ANNOTATION_COMPLETE missing_title=$MISSING_TITLE extra=${EXTRA_LIST} absent=${ABSENT_LIST} (expected $EXPECTED_TOOLS/$EXPECTED_TOOLS/0 with exactly the registered names)"
 		fi
 	else
 		fail_check "tools/list status=$STATUS but response invalid: $(cat "$TMP/py.err")"

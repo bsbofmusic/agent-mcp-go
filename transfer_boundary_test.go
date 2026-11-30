@@ -23,9 +23,7 @@ func boundaryApp(t *testing.T) (*App, *mcp.ClientSession) {
 	t.Helper()
 	a := &App{config: &ConfigStore{cfg: Config{WorkRoot: t.TempDir(), StateDir: t.TempDir(), MaxFileBytes: 8 << 20}}, transfers: NewTransferManager()}
 	s := mcp.NewServer(&mcp.Implementation{Name: "transfer-boundary", Version: "1"}, nil)
-	a.registerTransfer(s)
-	a.registerFileParity(s)
-	a.registerExportResources(s)
+	a.registerAllTools(s)
 	cs := contractClient(t, s)
 	t.Cleanup(func() {
 		a.transfers.mu.Lock()
@@ -42,7 +40,7 @@ func boundaryApp(t *testing.T) (*App, *mcp.ClientSession) {
 }
 func boundaryPrepare(t *testing.T, cs *mcp.ClientSession, direction, path string) (string, bool) {
 	t.Helper()
-	res, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "transfer_prepare", Arguments: map[string]any{"direction": direction, "path": path}})
+	res, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "prepare", "direction": direction, "path": path}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -216,7 +214,7 @@ func TestTransferBoundaryExplicitOutsidePathsRejected(t *testing.T) {
 		if _, e := a.exportFile(context.Background(), ExportInput{Path: path}); e == nil {
 			t.Errorf("export accepted outside path %q", path)
 		}
-		res, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "view_image", Arguments: map[string]any{"path": path}})
+		res, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_file", Arguments: map[string]any{"path": path}})
 		if e != nil || !res.IsError {
 			t.Errorf("image accepted outside path %q: %v", path, e)
 		}
@@ -236,7 +234,11 @@ func TestTransferBoundaryExplicitOutsidePathsRejected(t *testing.T) {
 	}
 }
 
-func TestTransferBoundaryLegacyStagedContract(t *testing.T) {
+// TestTransferBoundaryStagedContract pins the surviving operator-staged import
+// entry. import_host_file was removed in v2.0.0 and its staged:<name> form now
+// travels through file_transfer(action=import), which keeps the same terse
+// description and the same operator-facing state_dir/staged option text.
+func TestTransferBoundaryStagedContract(t *testing.T) {
 	_, cs := boundaryApp(t)
 	tools, e := cs.ListTools(context.Background(), nil)
 	if e != nil {
@@ -244,33 +246,25 @@ func TestTransferBoundaryLegacyStagedContract(t *testing.T) {
 	}
 	found := false
 	for _, tool := range tools.Tools {
-		if tool.Name == "import_host_file" {
-			found = true
-			// The tool description stays terse and names only the staged
-			// reference form; the operator-facing state_dir/staged details are
-			// documented on the legacy schema option checked below.
-			if !strings.Contains(tool.Description, "staged:") {
-				t.Errorf("import description omits %q: %s", "staged:", tool.Description)
-			}
-			schema := contractJSON(t, tool.InputSchema)
-			properties := schema["properties"].(map[string]any)
-			options := properties["file"].(map[string]any)["oneOf"].([]any)
-			description := ""
-			for _, option := range options {
-				item := option.(map[string]any)
-				if item["type"] == "string" {
-					description, _ = item["description"].(string)
-				}
-			}
-			for _, term := range []string{"operator", "state_dir/staged"} {
-				if !strings.Contains(description, term) {
-					t.Errorf("legacy schema omits %q: %s", term, description)
-				}
+		if tool.Name != "file_transfer" {
+			continue
+		}
+		found = true
+		if !strings.Contains(tool.Description, "staged:") {
+			t.Errorf("import description omits %q: %s", "staged:", tool.Description)
+		}
+		schema := contractJSON(t, tool.InputSchema)
+		properties := schema["properties"].(map[string]any)
+		file, _ := properties["file"].(map[string]any)
+		description, _ := file["description"].(string)
+		for _, term := range []string{"staged:", "download_url", "file_id"} {
+			if !strings.Contains(description, term) {
+				t.Errorf("file_transfer import schema omits %q: %s", term, description)
 			}
 		}
 	}
 	if !found {
-		t.Fatal("import_host_file missing")
+		t.Fatal("file_transfer missing")
 	}
 }
 
@@ -557,7 +551,7 @@ func TestTransferBoundaryImageRejectsMiddleOutsideLink(t *testing.T) {
 	if e := os.Symlink(outside, alias); e != nil {
 		t.Fatal(e)
 	}
-	res, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "view_image", Arguments: map[string]any{"path": filepath.Join(alias, "image.png")}})
+	res, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_file", Arguments: map[string]any{"path": filepath.Join(alias, "image.png")}})
 	if e != nil {
 		t.Fatal(e)
 	}

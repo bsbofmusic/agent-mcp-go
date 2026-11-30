@@ -84,7 +84,7 @@ func TestLiveTransferAcrossReverseProxy(t *testing.T) {
 	dst := filepath.Join(liveTransferDirectory(t, cfg), "payload.bin")
 	prepare := func(direction string) TransferOutput {
 		t.Helper()
-		result, e := session.CallTool(ctx, &mcp.CallToolParams{Name: "transfer_prepare", Arguments: map[string]any{"direction": direction, "path": dst}})
+		result, e := session.CallTool(ctx, &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "prepare", "direction": direction, "path": dst}})
 		if e != nil || result.IsError {
 			t.Fatalf("prepare failed %v", e)
 		}

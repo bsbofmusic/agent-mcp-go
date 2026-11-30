@@ -29,9 +29,10 @@ parameters. Pick the verb, then pass the parameters that verb accepts.
 | Which Skill owns a workflow | `skills` with `action=list` |
 
 There is **no fixed tool count and no fixed parameter list in this document**. Names, enum values
-and accepted arguments change between releases, and a deployment may advertise a different profile.
-A tool missing from `tools/list` is not something to work around by guessing — re-list, or check
-`brief sections=config` for `tool_profile`.
+and accepted arguments change between releases. A tool missing from `tools/list` is not something to
+work around by guessing — re-list, and read the schema of the tool that does cover the capability:
+older standalone names are folded into merged `action`/`mode` tools, so the verb you want usually
+exists as an action rather than as its own tool.
 
 Two design rules this document does pin down, because they are stable rather than deployment data:
 
@@ -170,7 +171,9 @@ an immutable checksummed artifact, `import` copies an authorized object in.
   not an error.
 - **Merged tools carry one annotation set — the worst mode they contain.** A read-only-looking name
   does not mean every action is read-only; never infer safety from the tool name.
-- **A missing tool is not a missing capability.** Check `tool_profile` via `brief sections=config`.
+- **A missing tool is not a missing capability.** The catalogue is compact by design; a task that
+  used to have its own tool is now an action on a merged one. Read `tools/list` schemas before
+  concluding the capability is absent.
 - **`show_changes` without a scope has no checkpoint**, and says so in the result.
 - **Paths resolve against the configured default working directory.** Pass absolute paths when it
   matters; the work root is an access boundary, not necessarily a Git checkout.

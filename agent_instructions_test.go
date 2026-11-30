@@ -106,7 +106,7 @@ func TestUnconfiguredSkillsAndMCPStayClearlyUsable(t *testing.T) {
 		}
 		for _, forbidden := range []string{
 			"currently unavailable",
-			"use skills_list to retry",
+			"retrying skills(action=list)",
 			"agent OS user",
 			"Obsidian brain/",
 			"raw/transcripts/agentsview/",
@@ -115,8 +115,8 @@ func TestUnconfiguredSkillsAndMCPStayClearlyUsable(t *testing.T) {
 				t.Fatalf("%s instructions contain %q for an unconfigured deployment", name, forbidden)
 			}
 		}
-		// The compact-index note advertises skills_list, which cannot succeed
-		// here; it must not appear without a catalogue to back it.
+		// The compact-index note advertises skills(action=list), which cannot
+		// succeed here; it must not appear without a catalogue to back it.
 		if strings.Contains(text, "This is a compact index") {
 			t.Fatalf("%s instructions advertise a Skills index that is not served", name)
 		}
@@ -159,7 +159,7 @@ func TestUnconfiguredSkillsAndMCPStayClearlyUsable(t *testing.T) {
 	ctx := t.Context()
 	server := mcp.NewServer(&mcp.Implementation{Name: "unconfigured-core", Version: "1"},
 		&mcp.ServerOptions{Instructions: app.buildAgentInstructions()})
-	app.registerCore(server)
+	app.registerAllTools(server)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	go server.Run(ctx, serverTransport)
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "unconfigured-client", Version: "1"}, nil).Connect(ctx, clientTransport, nil)
@@ -183,11 +183,11 @@ func TestUnconfiguredSkillsAndMCPStayClearlyUsable(t *testing.T) {
 	if out, bad := call("read_file", map[string]any{"path": marker}); bad || !strings.Contains(out, "UNCONFIGURED_MARKER") {
 		t.Fatalf("read_file failed without Skills configured: isError=%v out=%q", bad, out)
 	}
-	if out, bad := call("list_directory", map[string]any{"path": root}); bad || !strings.Contains(out, "readme.txt") {
-		t.Fatalf("list_directory failed without Skills configured: isError=%v out=%q", bad, out)
+	if out, bad := call("find", map[string]any{"mode": "list", "path": root}); bad || !strings.Contains(out, "readme.txt") {
+		t.Fatalf("find mode=list failed without Skills configured: isError=%v out=%q", bad, out)
 	}
-	if out, bad := call("exec_command", map[string]any{"cmd": "printf shell_ok", "workdir": root}); bad || !strings.Contains(out, "shell_ok") {
-		t.Fatalf("exec_command failed without Skills configured: isError=%v out=%q", bad, out)
+	if out, bad := call("shell", map[string]any{"action": "exec", "cmd": "printf shell_ok", "workdir": root}); bad || !strings.Contains(out, "shell_ok") {
+		t.Fatalf("shell failed without Skills configured: isError=%v out=%q", bad, out)
 	}
 
 	repo := filepath.Join(root, "repo")
@@ -199,8 +199,10 @@ func TestUnconfiguredSkillsAndMCPStayClearlyUsable(t *testing.T) {
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	if out, bad := call("git_status", map[string]any{"directory": repo}); bad || !strings.Contains(strings.ToLower(out), "nothing to commit") {
-		t.Fatalf("git_status failed without Skills configured: isError=%v out=%q", bad, out)
+	// Git is not a tool any more: it is reached through the shell, which is what
+	// this asserts while Skills stay unconfigured.
+	if out, bad := call("shell", map[string]any{"action": "exec", "cmd": "git status", "workdir": repo}); bad || !strings.Contains(strings.ToLower(out), "nothing to commit") {
+		t.Fatalf("git status through shell failed without Skills configured: isError=%v out=%q", bad, out)
 	}
 }
 
@@ -224,14 +226,14 @@ func TestNativeAgentBriefRefreshesSkillCatalogAndPreservesDescriptions(t *testin
 	if !strings.Contains(first, "## Available Skills") {
 		t.Fatalf("missing skills section")
 	}
-	if !strings.Contains(first, "use skills_list") {
+	if !strings.Contains(first, "skills(action=list)") {
 		t.Fatalf("missing fallback discovery guidance")
 	}
 	if strings.Contains(first, "currently unavailable") {
 		t.Fatalf("an empty Skills directory must not be described as a fault")
 	}
-	// No restart or second registry is required for get_agent_brief to notice
-	// canonical Skills Manager additions.
+	// No restart or second registry is required for brief to notice canonical
+	// Skills Manager additions.
 	skill := filepath.Join(cfg.SkillsRoot, "dynamic-owner", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
 		t.Fatal(err)
@@ -496,7 +498,7 @@ func TestBootstrapAgentBriefNormalizesWithinSectionBudget(t *testing.T) {
 	const budget = 1024
 	const heading = "\n\n## Bootstrap context\n"
 	const savedHeading = "## Saved state (current task only)\n\n"
-	handoverOK(t, ctx, client, "settings_update", map[string]any{"max_output_bytes": budget, "bootstrap_files": []string{path}}, "")
+	handoverOK(t, ctx, client, "settings", map[string]any{"max_output_bytes": budget, "bootstrap_files": []string{path}}, "")
 	for _, tc := range []struct {
 		name      string
 		raw       string
@@ -510,7 +512,7 @@ func TestBootstrapAgentBriefNormalizesWithinSectionBudget(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
 				t.Fatal(err)
 			}
-			brief := handoverOK(t, ctx, client, "get_agent_brief", map[string]any{"scope": "AMG-BOOTSTRAP-FRESH"}, "")
+			brief := handoverOK(t, ctx, client, "brief", map[string]any{"scope": "AMG-BOOTSTRAP-FRESH"}, "")
 			beforeHeading, afterHeading, ok := strings.Cut(brief, heading)
 			if !ok {
 				t.Fatal("bootstrap section heading missing")
@@ -565,10 +567,10 @@ func TestBootstrapAgentBriefRefreshesAfterMCPSettingsUpdate(t *testing.T) {
 		{oldPath, "OLD_BOOTSTRAP_MARKER", "NEW_BOOTSTRAP_MARKER"},
 		{newPath, "NEW_BOOTSTRAP_MARKER", "OLD_BOOTSTRAP_MARKER"},
 	} {
-		handoverOK(t, ctx, client, "settings_update", map[string]any{"bootstrap_files": []string{tc.path}}, "")
-		brief := handoverOK(t, ctx, client, "get_agent_brief", map[string]any{}, "")
+		handoverOK(t, ctx, client, "settings", map[string]any{"bootstrap_files": []string{tc.path}}, "")
+		brief := handoverOK(t, ctx, client, "brief", map[string]any{}, "")
 		if !strings.Contains(brief, tc.want) || strings.Contains(brief, tc.absent) {
-			t.Fatalf("brief after settings_update should include %q and omit %q", tc.want, tc.absent)
+			t.Fatalf("brief after settings should include %q and omit %q", tc.want, tc.absent)
 		}
 	}
 }

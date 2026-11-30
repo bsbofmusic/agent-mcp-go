@@ -176,7 +176,7 @@ func TestMCPModuleFreshRouteAndSchemaChanges(t *testing.T) {
 	state := moduleFixtureState{Routes: []map[string]any{{"name": "kept", "path": "/mcp/kept", "url": oldURL}, {"name": "removed", "path": "/mcp/removed", "url": "http://removed.invalid"}}, Tools: map[string][]map[string]any{oldURL: {{"name": "old_tool", "description": "old directory", "inputSchema": map[string]any{"type": "object", "description": "SCHEMA_NOT_SUMMARY"}}}}}
 	f := newModuleFixture(t, state)
 	server := mcp.NewServer(&mcp.Implementation{Name: "fresh-modules", Version: "1"}, nil)
-	f.app.registerMCPParity(server)
+	f.app.registerMCP(server)
 	cs := contractClient(t, server)
 	call := func(name string, args map[string]any) *mcp.CallToolResult {
 		t.Helper()
@@ -186,7 +186,7 @@ func TestMCPModuleFreshRouteAndSchemaChanges(t *testing.T) {
 		}
 		return result
 	}
-	first := call("mcp_search_tools", map[string]any{"source": "kept"})
+	first := call("mcp", map[string]any{"action": "tools", "source": "kept"})
 	if first.IsError || !strings.Contains(toolText(first), "old_tool") || strings.Contains(toolText(first), "SCHEMA_NOT_SUMMARY") {
 		t.Fatalf("source without query must expose only summaries: %s", toolText(first))
 	}
@@ -194,33 +194,33 @@ func TestMCPModuleFreshRouteAndSchemaChanges(t *testing.T) {
 	state.Tools = map[string][]map[string]any{newURL: {{"name": "new_tool", "description": "new directory"}}}
 	state.Exact = map[string]map[string]any{newURL + "#new_tool": {"name": "new_tool", "inputSchema": map[string]any{"type": "object", "description": "NEW_SCHEMA"}}}
 	f.save(t, state)
-	sources := call("mcp_list_sources", map[string]any{})
+	sources := call("mcp", map[string]any{"action": "sources"})
 	text := toolText(sources)
 	if sources.IsError || !strings.Contains(text, "added") || strings.Contains(text, "removed") || !strings.Contains(text, "upstream purpose") || !strings.Contains(text, "\"toolCount\":0") {
 		t.Fatalf("same process did not observe canonical metadata: %s", text)
 	}
-	for _, force := range []bool{false, true} {
-		listed := call("mcp_search_tools", map[string]any{"source": "kept", "force_refresh": force})
-		if listed.IsError || !strings.Contains(toolText(listed), "new_tool") || strings.Contains(toolText(listed), "old_tool") {
-			t.Fatalf("old URL inventory survived: %s", toolText(listed))
-		}
+	// The merged tool always re-reads the canonical helper, so there is no
+	// force_refresh switch any more: one call already proves the fresh URL.
+	listed := call("mcp", map[string]any{"action": "tools", "source": "kept"})
+	if listed.IsError || !strings.Contains(toolText(listed), "new_tool") || strings.Contains(toolText(listed), "old_tool") {
+		t.Fatalf("old URL inventory survived: %s", toolText(listed))
 	}
-	exact := call("mcp_get_tool", map[string]any{"source": "kept", "tool": "new_tool"})
+	exact := call("mcp", map[string]any{"action": "schema", "source": "kept", "tool": "new_tool"})
 	if exact.IsError || !strings.Contains(toolText(exact), "NEW_SCHEMA") {
 		t.Fatalf("fresh exact schema missing: %s", toolText(exact))
 	}
 	state.Exact[newURL+"#new_tool"]["inputSchema"] = map[string]any{"type": "object", "description": "CHANGED_SCHEMA"}
 	f.save(t, state)
-	exact = call("mcp_get_tool", map[string]any{"source": "kept", "tool": "new_tool"})
+	exact = call("mcp", map[string]any{"action": "schema", "source": "kept", "tool": "new_tool"})
 	if exact.IsError || !strings.Contains(toolText(exact), "CHANGED_SCHEMA") {
 		t.Fatalf("schema edit retained old exact: %s", toolText(exact))
 	}
-	if result := call("mcp_search_tools", map[string]any{"source": "removed"}); !result.IsError {
+	if result := call("mcp", map[string]any{"action": "tools", "source": "removed"}); !result.IsError {
 		t.Fatal("removed module returned retained tools")
 	}
 	state.Tools[newURL] = nil
 	f.save(t, state)
-	if result := call("mcp_search_tools", map[string]any{"source": "kept"}); result.IsError || strings.Contains(toolText(result), "new_tool") {
+	if result := call("mcp", map[string]any{"action": "tools", "source": "kept"}); result.IsError || strings.Contains(toolText(result), "new_tool") {
 		t.Fatal("successful empty directory retained deleted tools")
 	}
 }
@@ -337,9 +337,9 @@ func TestMCPModuleKnownCallNoListAndNativeResult(t *testing.T) {
 	defer web.Close()
 	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "fixture", "path": "/mcp/fixture", "url": web.URL}}})
 	outer := mcp.NewServer(&mcp.Implementation{Name: "known-outer", Version: "1"}, nil)
-	f.app.registerMCPParity(outer)
+	f.app.registerMCP(outer)
 	outer.AddReceivingMiddleware(toolContractsMiddleware)
-	got, err := contractClient(t, outer).CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp_call_tool", Arguments: map[string]any{"source": "fixture", "tool": "known"}})
+	got, err := contractClient(t, outer).CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{"action": "call", "source": "fixture", "tool": "known"}})
 	if err != nil || got == nil {
 		t.Fatalf("known call: %v", err)
 	}
@@ -379,14 +379,14 @@ func TestMCPModuleCompactExactIdentity(t *testing.T) {
 		url + "#exact_tool": {"name": "exact_tool", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}}, "annotations": map[string]any{"readOnlyHint": true}, "_meta": map[string]any{"fixture": "keep"}},
 		url + "#wrong":      {"name": "other", "inputSchema": map[string]any{"type": "object"}}, url + "#summary": {"name": "summary", "description": "no schema"}}})
 	server := mcp.NewServer(&mcp.Implementation{Name: "module-contract", Version: "1"}, nil)
-	f.app.registerMCPParity(server)
+	f.app.registerMCP(server)
 	cs := contractClient(t, server)
-	summary, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp_search_tools", Arguments: map[string]any{"source": "fixture"}})
+	summary, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{"action": "tools", "source": "fixture"}})
 	if err != nil || summary.IsError || !strings.Contains(toolText(summary), "exact_tool") || strings.Contains(toolText(summary), "inputSchema") {
 		t.Fatalf("compact summary before exact: %+v %v", summary, err)
 	}
 	for _, name := range []string{"exact_tool", "wrong", "summary"} {
-		result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp_get_tool", Arguments: map[string]any{"source": "fixture", "tool": name}})
+		result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{"action": "schema", "source": "fixture", "tool": name}})
 		if err != nil {
 			t.Fatal(err)
 		}

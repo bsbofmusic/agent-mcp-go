@@ -144,8 +144,8 @@ func TestToolDescriptionsAvoidPolicyViolations(t *testing.T) {
 func TestEveryToolHasTitleAndFullAnnotations(t *testing.T) {
 	_, srv, token := geminiCompatTestApp(t, "trusted", nil)
 	tools := registeredTools(t, srv, token)
-	if len(tools) != len(v2Schemas()) {
-		t.Fatalf("expected the %d-tool v2 catalogue, got %d", len(v2Schemas()), len(tools))
+	if got, want := sortedToolNames(tools), mergedToolNames(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("advertised tool set = %v, want %v", got, want)
 	}
 	hints := []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
 	for _, tool := range tools {
@@ -174,8 +174,8 @@ func TestEveryToolHasTitleAndFullAnnotations(t *testing.T) {
 func TestDefaultModeDeclaresAllAnnotations(t *testing.T) {
 	_, srv, token := geminiCompatTestApp(t, "", nil)
 	tools := registeredTools(t, srv, token)
-	if len(tools) != len(v2Schemas()) {
-		t.Fatalf("expected the %d-tool v2 catalogue, got %d", len(v2Schemas()), len(tools))
+	if got, want := sortedToolNames(tools), mergedToolNames(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("advertised tool set = %v, want %v", got, want)
 	}
 	hints := []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
 	for _, tool := range tools {

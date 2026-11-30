@@ -50,7 +50,9 @@ func TestExecutionLifecycleInheritedPipes(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux process groups")
 	}
-	for _, route := range []string{"run_command", "gitOp", "gitWithEnv"} {
+	// git_status/git_log were removed in v2.0.0: the surviving paths are
+	// shell(action=argv) and the two direct Git helpers behind show_changes.
+	for _, route := range []string{"shell argv", "parityGit", "gitWithEnv"} {
 		for _, mode := range []string{"deadline", "cancel", "parent-exit"} {
 			t.Run(route+"/"+mode, func(t *testing.T) {
 				dir := t.TempDir()
@@ -73,14 +75,14 @@ func TestExecutionLifecycleInheritedPipes(t *testing.T) {
 				go func() {
 					var err error
 					switch route {
-					case "run_command":
+					case "shell argv":
 						_, failed, e := app.parityRunCommand(ctx, RunCommandInput{Command: "go", Timeout: 5000})
 						err = e
 						if err == nil && failed {
 							err = fmt.Errorf("command failed")
 						}
-					case "gitOp":
-						_, err = app.gitOp(ctx, "", "status")
+					case "parityGit":
+						_, err = app.parityGit(ctx, "", "status")
 					case "gitWithEnv":
 						_, err = app.gitWithEnv(ctx, "", nil, "status")
 					}

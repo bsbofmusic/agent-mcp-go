@@ -243,8 +243,8 @@ This entry only performs an outbound HTTPS GET.
   reset; they are configuration, not runtime knobs.
 - Values outside the reported range are rejected with the range in the message. Re-read
   `brief {"sections":"config"}` after a change instead of assuming it took effect.
-- `tool_profile` is a rollback switch, not a tuning knob: flipping it changes which tool names are
-  advertised, so re-list tools after flipping it.
+- Tool names and the tool count are not tunable. Changing the surface requires a different binary,
+  so re-list tools after any deployment change instead of assuming the catalogue stayed the same.
 
 ## Concurrency checklist
 

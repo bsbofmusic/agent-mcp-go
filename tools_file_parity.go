@@ -16,8 +16,6 @@ import (
 	"syscall"
 	"time"
 	"unicode"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type ExportInput struct {
@@ -36,10 +34,6 @@ type ImportInput struct {
 	File  string `json:"file" jsonschema:"Name of a file an operator already staged under state_dir/staged; the value must be \"staged:\" followed by that staged name."`
 	Path  string `json:"path"`
 	Scope string `json:"scope,omitempty"`
-}
-type ViewImageInput struct {
-	Path   string `json:"path"`
-	Detail string `json:"detail,omitempty" jsonschema:"Optional image detail hint (auto, low, high); the original image is always returned unchanged."`
 }
 type ImportOutput struct {
 	Path   string `json:"path"`
@@ -261,93 +255,4 @@ func (a *App) importHostFile(ctx context.Context, in HostImportInput, client *ht
 		file.FileName = *name
 	}
 	return a.importChatGPTFile(ctx, ChatGPTImportInput{File: file, Path: in.Path, Scope: in.Scope}, client)
-}
-
-func (a *App) registerFileParity(server *mcp.Server) {
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "export_host_file", Title: "Export file",
-		Description: "Export an existing VPS file as an immutable download with its SHA-256. Files up to 32 MiB also return an MCP file resource for compatible hosts.",
-		Meta:        mcp.Meta{"openai/toolInvocation/invoking": "Preparing file download", "openai/toolInvocation/invoked": "File ready to download"},
-	},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in ExportInput) (*mcp.CallToolResult, ExportOutput, error) {
-			v, e := a.exportFile(ctx, in)
-			if e != nil {
-				return nil, v, e
-			}
-			if v.Bytes <= maxEmbeddedResourceBytes {
-				uri := "agentmcp://artifact/" + filepath.Base(v.URL)
-				size := v.Bytes
-				return &mcp.CallToolResult{Content: []mcp.Content{
-					&mcp.TextContent{Text: fmt.Sprintf("Exported %s (%d bytes, SHA-256 %s).", v.Name, v.Bytes, v.Sha256)},
-					&mcp.ResourceLink{URI: uri, Name: v.Name, MIMEType: v.MimeType, Size: &size},
-				}}, v, nil
-			}
-			return nil, v, nil
-		})
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "import_host_file", Title: "Import file",
-		Description: "Import an authorized native file object, or a legacy staged:<name> reference, into a new workspace path without overwriting.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"$defs": map[string]any{"OpenAIFile": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"download_url": map[string]any{"type": "string", "minLength": 1},
-					"file_id":      map[string]any{"type": "string", "minLength": 1},
-					"mime_type":    map[string]any{"type": "string", "minLength": 1},
-					"file_name":    map[string]any{"type": "string", "minLength": 1},
-				},
-				"required": []string{"download_url", "file_id"}, "additionalProperties": false,
-			}},
-			"properties": map[string]any{
-				"file": map[string]any{"oneOf": []any{
-					map[string]any{"$ref": "#/$defs/OpenAIFile"},
-					map[string]any{"type": "string", "pattern": "^staged:", "minLength": 8, "description": "Name of a file an operator already staged under state_dir/staged; the value must be \"staged:\" followed by that staged name."},
-				}},
-				"path":  map[string]any{"type": "string", "minLength": 1},
-				"scope": map[string]any{"type": "string", "description": "Optional task identity for review continuity across reconnects."},
-			},
-			"required": []string{"file", "path"}, "additionalProperties": false,
-		},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in HostImportInput) (*mcp.CallToolResult, ChatGPTImportOutput, error) {
-		v, e := a.importHostFile(ctx, in, attachmentHTTP)
-		return nil, v, e
-	})
-	mcp.AddTool(server, &mcp.Tool{Name: "view_image", Title: "View image", Description: "Read a local PNG/JPEG/GIF/WebP/BMP file and return an MCP image content block, bounded by configurable max_image_bytes."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in ViewImageInput) (*mcp.CallToolResult, any, error) {
-			c := a.config.Get()
-			path, e := resolveConfigPath(c, in.Path)
-			if e != nil {
-				return nil, nil, e
-			}
-			f, e := openWorkspaceFile(c, path)
-			if e != nil {
-				return nil, nil, e
-			}
-			defer f.Close()
-			imageCap := int64(c.MaxImageBytes)
-			fi, e := f.Stat()
-			if e != nil || !fi.Mode().IsRegular() || fi.Size() > imageCap {
-				return nil, nil, errors.New("image is not a regular file within max_image_bytes")
-			}
-			b, e := io.ReadAll(io.LimitReader(f, imageCap+1))
-			if e != nil {
-				return nil, nil, e
-			}
-			if int64(len(b)) > imageCap {
-				return nil, nil, errors.New("image exceeds max_image_bytes")
-			}
-			mime := http.DetectContentType(b)
-			if strings.HasSuffix(strings.ToLower(path), ".webp") && len(b) > 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP" {
-				mime = "image/webp"
-			}
-			if strings.HasSuffix(strings.ToLower(path), ".bmp") && len(b) > 2 && string(b[:2]) == "BM" {
-				mime = "image/bmp"
-			}
-			valid := map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true, "image/bmp": true}
-			if !valid[mime] {
-				return nil, nil, fmt.Errorf("unsupported image content type %q", mime)
-			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{MIMEType: mime, Data: b}}}, nil, nil
-		})
 }

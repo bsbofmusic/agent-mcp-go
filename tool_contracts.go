@@ -13,51 +13,37 @@ import (
 
 var toolChunkCounter atomic.Uint64
 
-// Run after the SDK's typed output validation, retaining the existing Go output
-// alias while advertising the canonical text contract to remote clients.
-func toolContractsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
-	return toolContractsMiddlewareForMode(func() string { return "default" }, next)
-}
+// This file owns the advertised contract of the thirteen tools. The handlers
+// already return typed output; what a remote host sees is a stable text
+// contract: one `content` string that mirrors the structured `output`.
+//
+// The middleware is a tools/list adapter, not a second registry. It runs after
+// the SDK has registered the tools, so it can reshape only what is advertised
+// and never what is dispatched.
 
-// toolContractsMiddleware adapts the same middleware to the live
-// configuration: annotations_mode is read on every tools/list call, so a
-// settings_update hot change takes effect on already-connected clients without
-// a restart and without a second registration path.
+// toolContractsMiddleware adapts the live configuration: annotations_mode is
+// read on every tools/list call, so a settings hot change takes effect on
+// already-connected clients without a restart and without a second
+// registration path.
 func (a *App) toolContractsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
-	profileOf := func() string {
-		if a != nil && a.config != nil {
-			return a.config.Get().ToolProfile
-		}
-		return "legacy"
-	}
 	modeOf := func() string {
 		if a != nil && a.config != nil {
 			return a.config.Get().AnnotationsMode
 		}
 		return ""
 	}
-	descriptionOf := func() string {
-		if a != nil && a.config != nil {
-			return a.config.Get().ToolDescriptionProfile
-		}
-		return "full"
-	}
-	return toolContractsMiddlewareForProfile(profileOf, modeOf, descriptionOf, next)
+	return toolContractsMiddlewareForMode(modeOf, next)
 }
 
-// toolContractsMiddlewareForMode keeps one implementation behind both the
-// package-level and the App-level entry point; modeOf is evaluated per request
-// so dynamic settings are honored.
+// toolContractsMiddleware is the package-level entry used by tests that wrap a
+// bare SDK server; the App method adds the live annotations_mode lookup.
+func toolContractsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return toolContractsMiddlewareForMode(func() string { return "default" }, next)
+}
+
+// toolContractsMiddlewareForMode keeps one implementation behind both entry
+// points; modeOf is evaluated per request so dynamic settings are honored.
 func toolContractsMiddlewareForMode(modeOf func() string, next mcp.MethodHandler) mcp.MethodHandler {
-	return toolContractsMiddlewareForProfile(func() string { return "legacy" }, modeOf, func() string { return "full" }, next)
-}
-
-// toolContractsMiddlewareForProfile is the single tools/list rewrite. profile
-// selects the advertised surface (v2 projection or legacy names), mode selects
-// annotation honesty, and descriptions selects full or compact text. All three
-// are read per request, so a settings hot change takes effect on the next
-// tools/list without a restart.
-func toolContractsMiddlewareForProfile(profileOf, modeOf, descriptionOf func() string, next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		result, err := next(ctx, method, req)
 		if err != nil {
@@ -65,53 +51,33 @@ func toolContractsMiddlewareForProfile(profileOf, modeOf, descriptionOf func() s
 		}
 		switch method {
 		case "tools/list":
-			mode, profile, descriptions := "", "legacy", "full"
-			if modeOf != nil {
-				mode = modeOf()
-			}
-			if profileOf != nil {
-				profile = profileOf()
-			}
-			if descriptionOf != nil {
-				descriptions = descriptionOf()
-			}
 			if listed, ok := result.(*mcp.ListToolsResult); ok && listed != nil {
-				projected := projectToolList(listed.Tools, profile, descriptions)
-				for _, tool := range projected {
-					if profile != "legacy" {
-						if tool.Name == "read_file" {
-							tool.OutputSchema = textContractSchema(nil)
-						}
-						if tool.Name == "brief" || tool.Name == "settings" {
-							// brief fans out to four handlers and settings to
-							// settings_update; none of them share one output
-							// shape, so advertising a single required-field
-							// schema would fail a strict host on a valid call.
-							tool.OutputSchema = nil
-						}
-						if tool.Name == "shell" {
-							tool.OutputSchema = shellContractSchema()
-						}
-					} else if nativeTextTool(tool.Name) {
-						tool.OutputSchema = textContractSchema(tool.OutputSchema)
-					} else if tool.Name == "exec_command" || tool.Name == "write_stdin" {
-						if schema, ok := contractObject(tool.OutputSchema); ok {
-							if props, ok := schema["properties"].(map[string]any); ok {
-								props["chunk_id"] = map[string]any{"type": "string"}
-								tool.OutputSchema = schema
-							}
-						}
+				tools := make([]*mcp.Tool, len(listed.Tools))
+				for i, tool := range listed.Tools {
+					clone := *tool
+					switch clone.Name {
+					case "shell":
+						clone.OutputSchema = shellContractSchema()
+					case "read_file":
+						clone.OutputSchema = textContractSchema(clone.OutputSchema)
+					case "brief", "settings":
+						// brief fans out to four renderers and settings to the
+						// config store; they share no one output shape, so a
+						// single required-field schema would fail a strict host
+						// on a valid call.
+						clone.OutputSchema = nil
 					}
-					if annotations := annotationsForMode(tool.Name, toolAnnotationsFor(tool.Name, profile), mode); annotations != nil {
-						if tool.Annotations != nil {
-							annotations.Title = tool.Annotations.Title
+					if annotations := annotationsForMode(clone.Name, v2ToolAnnotations(clone.Name), modeOf()); annotations != nil {
+						if clone.Annotations != nil {
+							annotations.Title = clone.Annotations.Title
 						}
-						tool.Annotations = annotations
+						clone.Annotations = annotations
 					}
+					tools[i] = &clone
 				}
-				copy := *listed
-				copy.Tools = projected
-				return &copy, nil
+				copyResult := *listed
+				copyResult.Tools = tools
+				return &copyResult, nil
 			}
 		case "tools/call":
 			call, ok := req.(*mcp.CallToolRequest)
@@ -120,48 +86,36 @@ func toolContractsMiddlewareForProfile(profileOf, modeOf, descriptionOf func() s
 				break
 			}
 			name := call.Params.Name
-			if !nativeTextTool(name) && name != "exec_command" && name != "write_stdin" {
+			if v2ToolAnnotations(name) == nil {
 				break
 			}
 			obj, ok := contractObject(res.StructuredContent)
 			if !ok { // SDK validation/execution errors have no structured output.
 				break
 			}
-			var text string
-			if nativeTextTool(name) {
-				text, ok = obj["content"].(string)
-				if !ok {
-					text, ok = obj["output"].(string)
-				}
-				if !ok {
-					break
-				}
-				obj["content"], obj["output"] = text, text
-			} else {
-				if _, ok := obj["output"].(string); !ok {
-					break
-				}
-				if _, ok := obj["chunk_id"].(string); !ok {
-					obj["chunk_id"] = fmt.Sprintf("chunk-%d", toolChunkCounter.Add(1))
-				}
-				encoded, err := json.MarshalIndent(obj, "", "  ")
-				if err != nil {
-					return nil, err
-				}
-				text = string(encoded)
+			text, ok := obj["output"].(string)
+			if !ok {
+				break
 			}
-			copy := *res
-			copy.StructuredContent = obj
+			if _, hasChunk := obj["chunk_id"].(string); !hasChunk && (name == "shell") {
+				// A shell call that yields a session has no chunk identity of
+				// its own; one is minted so a host can correlate the reply
+				// with the session handle it will poll.
+				obj["chunk_id"] = fmt.Sprintf("chunk-%d", toolChunkCounter.Add(1))
+			}
+			obj["content"] = text
+			copyResult := *res
+			copyResult.StructuredContent = obj
 			if len(res.Content) == 1 {
 				if original, ok := res.Content[0].(*mcp.TextContent); ok {
 					block := *original
 					block.Text = text
-					copy.Content = []mcp.Content{&block}
+					copyResult.Content = []mcp.Content{&block}
 				}
 			} else if len(res.Content) == 0 {
-				copy.Content = []mcp.Content{&mcp.TextContent{Text: text}}
+				copyResult.Content = []mcp.Content{&mcp.TextContent{Text: text}}
 			}
-			return &copy, nil
+			return &copyResult, nil
 		}
 		return result, nil
 	}
@@ -216,59 +170,7 @@ func textContractSchema(value any) any {
 	return schema
 }
 
-func nativeTextTool(name string) bool {
-	switch name {
-	case "read_file", "write_file", "run_command", "git_status", "git_push", "git_commit", "git_log",
-		"glob", "grep", "list_directory", "tree", "apply_patch", "update_plan", "clock_sleep",
-		"get_agent_brief", "remember", "recall", "skills_read":
-		return true
-	}
-	return false
-}
-
-func nativeToolAnnotations(name string) *mcp.ToolAnnotations {
-	read, destructive, idempotent, open := false, false, false, false
-	switch name {
-	case "read_file", "git_status", "git_log", "glob", "grep", "list_directory", "tree", "view_image",
-		"clock_curr_time", "clock_sleep", "get_environment", "get_project_doc", "get_agent_brief",
-		"recall", "skills_list", "skills_read", "mcp_list_sources", "mcp_search_tools", "mcp_get_tool",
-		"shared_mcp_routes", "shared_mcp_tools", "settings_get":
-		read, idempotent = true, true
-	case "export_host_file":
-		read = true
-	case "import_host_file", "import_chatgpt_file", "transfer_prepare":
-		open = true
-	case "settings_update":
-		destructive, idempotent = true, true
-	case "show_changes":
-		// Read-only view plus an optional checkpoint write: not read-only, not
-		// destructive. Idempotent because the same inputs against the same
-		// checkpoint produce the same diff.
-	case "write_file", "update_plan", "remember":
-		destructive, idempotent = true, true
-	case "apply_patch", "git_commit":
-		destructive = true
-	case "exec_command", "write_stdin", "stop_command", "run_command", "git_push", "mcp_call_tool", "shared_mcp_call":
-		destructive, open = true, true
-	default:
-		return nil
-	}
-	return &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &destructive, IdempotentHint: idempotent, OpenWorldHint: &open}
-}
-
-// toolAnnotationsFor resolves the static hints for whichever surface is
-// advertised, so a v2 call never falls through to the legacy table.
-func toolAnnotationsFor(name, profile string) *mcp.ToolAnnotations {
-	if profile == "legacy" {
-		return nativeToolAnnotations(name)
-	}
-	if ann := v2ToolAnnotations(name); ann != nil {
-		return ann
-	}
-	return nativeToolAnnotations(name)
-}
-
-// v2ToolAnnotations is the safety contract of the v2 surface. Every entry is
+// v2ToolAnnotations is the safety contract of the surface. Every entry is
 // explicit and carries all four hints: the protocol allows only one static
 // tuple per tool, so a merged tool that has a read mode and a write mode must
 // advertise its worst mode rather than a convenient one.
@@ -299,10 +201,6 @@ func v2ToolAnnotations(name string) *mcp.ToolAnnotations {
 		return nil
 	}
 	return ann
-}
-
-func nativeToolAnnotationsForMode(name, mode string) *mcp.ToolAnnotations {
-	return annotationsForMode(name, nativeToolAnnotations(name), mode)
 }
 
 // annotationsForMode applies trusted flattening to an already-resolved table.

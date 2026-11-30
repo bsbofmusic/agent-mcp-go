@@ -22,21 +22,18 @@ func TestNativeFilesystemToolsRejectIntermediateSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "alias")); err != nil {
 		t.Fatal(err)
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "root-boundary", Version: "1"}, nil)
-	app.registerCore(server)
-	app.registerParity(server)
-	client := contractClient(t, server)
+	client := contractClient(t, newTestToolsServer(t, app))
 	for _, test := range []struct {
-		name string
-		args map[string]any
+		name, tool string
+		args       map[string]any
 	}{
-		{"read_file", map[string]any{"path": "alias/sub/victim.txt"}},
-		{"write_file", map[string]any{"path": "alias/sub/new.txt", "content": "escape"}},
-		{"list_directory", map[string]any{"path": "alias/sub"}},
-		{"tree", map[string]any{"path": "alias/sub"}},
+		{"read_file", "read_file", map[string]any{"path": "alias/sub/victim.txt"}},
+		{"edit_file write", "edit_file", map[string]any{"mode": "write", "path": "alias/sub/new.txt", "content": "escape"}},
+		{"find list", "find", map[string]any{"mode": "list", "path": "alias/sub"}},
+		{"find tree", "find", map[string]any{"mode": "tree", "path": "alias/sub"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: test.name, Arguments: test.args})
+			result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: test.tool, Arguments: test.args})
 			if err != nil || result == nil || !result.IsError {
 				t.Fatalf("expected bounded tool error: %v %+v", err, result)
 			}

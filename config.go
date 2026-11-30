@@ -60,19 +60,10 @@ type Config struct {
 	// truncation silently ate the tail. Truncation order is Skills, bootstrap,
 	// project rules; the fixed brief and environment never truncate.
 	InitializeMaxBytes int `json:"initialize_max_bytes,omitempty"`
-	// ToolProfile selects the advertised tool surface: "v2" projects 13 merged
-	// tools over the stable handlers, "legacy" advertises the original names.
-	// It is the zero-downtime rollback switch for the v2 surface.
-	ToolProfile string `json:"tool_profile,omitempty"`
-	// ToolDescriptionProfile is "full" or "compact"; compact keeps one short
-	// sentence per tool for weak hosts that mis-select on long descriptions.
-	ToolDescriptionProfile string `json:"tool_description_profile,omitempty"`
-	// DebugRequestPhases keeps the per-request phase trace lines. Disabling it
-	// keeps slow-call warnings and final outcomes while cutting about 41% of
-	// the journal volume.
-	// DebugRequestPhases keeps the per-request phase trace lines (default on).
-	// Nil means enabled: an existing config file keeps today's journal detail,
-	// and an operator opts into the quieter journal explicitly.
+	// DebugRequestPhases keeps the per-request phase trace lines. It is off by
+	// default in v2: slow-call warnings and final outcomes are still journaled,
+	// while the ~41% of volume that only mattered while diagnosing the merged
+	// surface is opt-in.
 	DebugRequestPhases *bool `json:"debug_request_phases,omitempty"`
 	// ReviewBaselineEnabled is the single on/off switch for review baseline
 	// capture; scope and skip_path rules still apply on top of it. Nil means
@@ -80,9 +71,11 @@ type Config struct {
 	ReviewBaselineEnabled *bool `json:"review_baseline_enabled,omitempty"`
 }
 
-// requestPhaseDebugOn reports whether per-phase journal lines are kept.
+// requestPhaseDebugOn reports whether per-phase journal lines are kept. The
+// v2 default is off so a production journal stays readable; an operator sets
+// debug_request_phases=true for one bounded investigation.
 func (c Config) requestPhaseDebugOn() bool {
-	return c.DebugRequestPhases == nil || *c.DebugRequestPhases
+	return c.DebugRequestPhases != nil && *c.DebugRequestPhases
 }
 
 // reviewBaselineOn reports whether review baseline capture is enabled.
@@ -265,21 +258,6 @@ func (c *Config) normalizeAndValidateDynamicFields() error {
 	if mode != "default" && mode != "trusted" {
 		return fmt.Errorf("annotations_mode must be \"default\" or \"trusted\", got %q", mode)
 	}
-	profile := strings.ToLower(strings.TrimSpace(c.ToolProfile))
-	if profile == "" {
-		profile = "v2"
-	}
-	if profile != "v2" && profile != "legacy" {
-		return fmt.Errorf("tool_profile must be \"v2\" or \"legacy\", got %q", profile)
-	}
-	description := strings.ToLower(strings.TrimSpace(c.ToolDescriptionProfile))
-	if description == "" {
-		description = "full"
-	}
-	if description != "full" && description != "compact" {
-		return fmt.Errorf("tool_description_profile must be \"full\" or \"compact\", got %q", description)
-	}
-	c.ToolProfile, c.ToolDescriptionProfile = profile, description
 	c.BootstrapFiles = clean
 	c.ReviewBaselineSkipPaths = skipPaths
 	c.AnnotationsMode = mode
@@ -491,12 +469,6 @@ func (c Config) withTuningDefaults() Config {
 	if c.InitializeMaxBytes == 0 {
 		c.InitializeMaxBytes = 64 * 1024
 	}
-	if c.ToolProfile == "" {
-		c.ToolProfile = "v2"
-	}
-	if c.ToolDescriptionProfile == "" {
-		c.ToolDescriptionProfile = "full"
-	}
 	return c
 }
 
@@ -621,12 +593,6 @@ func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
 	}
 	if in.InitializeMaxBytes != nil {
 		next.InitializeMaxBytes = *in.InitializeMaxBytes
-	}
-	if in.ToolProfile != nil {
-		next.ToolProfile = *in.ToolProfile
-	}
-	if in.ToolDescriptionProfile != nil {
-		next.ToolDescriptionProfile = *in.ToolDescriptionProfile
 	}
 	if in.DebugRequestPhases != nil {
 		next.DebugRequestPhases = in.DebugRequestPhases

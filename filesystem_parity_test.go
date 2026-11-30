@@ -27,17 +27,7 @@ func TestCodexFreeDirectoryAndTreeFormatting(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "a.bin"), make([]byte, 1536), 0600); err != nil {
 		t.Fatal(err)
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "filesystem-fixture", Version: "1"}, nil)
-	app.registerCore(server)
-	app.registerParity(server)
-	ct, st := mcp.NewInMemoryTransports()
-	go server.Run(context.Background(), st)
-	client := mcp.NewClient(&mcp.Implementation{Name: "filesystem-client", Version: "1"}, nil)
-	session, err := client.Connect(context.Background(), ct, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
+	session := contractClient(t, newTestToolsServer(t, app))
 	call := func(name string, args map[string]any) string {
 		t.Helper()
 		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
@@ -47,7 +37,7 @@ func TestCodexFreeDirectoryAndTreeFormatting(t *testing.T) {
 		text, _ := result.StructuredContent.(map[string]any)["output"].(string)
 		return text
 	}
-	listing := call("list_directory", map[string]any{"path": root})
+	listing := call("find", map[string]any{"mode": "list", "path": root})
 	for _, expected := range []string{"dir\t-\t.codegraph/", "dir\t-\tassets/", "file\t1.5KB\ta.bin", "file\t5B\treadme.md"} {
 		if !strings.Contains(listing, expected) {
 			t.Fatalf("missing %q in directory listing: %q", expected, listing)
@@ -56,7 +46,7 @@ func TestCodexFreeDirectoryAndTreeFormatting(t *testing.T) {
 	if strings.Contains(listing, ".git") || strings.Contains(listing, "node_modules") {
 		t.Fatalf("default ignored entries leaked: %q", listing)
 	}
-	tree := call("tree", map[string]any{"path": root, "depth": 1})
+	tree := call("find", map[string]any{"mode": "tree", "path": root, "depth": 1})
 	if !strings.HasPrefix(tree, ".\n├── .codegraph/\n├── assets/\n├── a.bin\n└── readme.md") {
 		t.Fatalf("directory-first CodexFree tree format differs: %q", tree)
 	}

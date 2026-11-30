@@ -8,7 +8,7 @@
 
 ![AMG 架构：兼容 MCP 的 Agent 接入独立执行核心，通过开放契约按需挂载 Skills、外部 MCP 路由与工作区记忆](assets/amg-open-architecture.svg)
 
-[快速开始](#快速开始) · [核心架构](#核心理念公版统综满血) · [13 个合并工具](#满血工具矩阵13-个合并工具) · [开放生态](#开放扩展与推荐生态) · [配置说明](docs/configuration.md) · [安全模型](docs/security.md) · [v2.0.0 发行说明](docs/releases/v2.0.0.md)
+[快速开始](#快速开始) · [核心架构](#核心理念公版统综满血) · [13 个工具](#满血工具矩阵13-个工具) · [开放生态](#开放扩展与推荐生态) · [配置说明](docs/configuration.md) · [安全模型](docs/security.md) · [v2.0.0 发行说明](docs/releases/v2.0.0.md)
 
 > 本页为英文 [README](README.md) 的简体中文版。配置字段与协议细节以对应原始文档为准；修改英文 README 时同步更新本页。
 
@@ -23,15 +23,15 @@
 
 2. **统综调度，单一真源不分裂**
    - **一个工作空间，多端通用：** 同时兼容 ChatGPT、Gemini 网页版、Claude、豆包工作（Doubao Work）、Qoder 以及各类支持 Streamable HTTP 的桌面端或 CLI Agent，不绑定任何模型厂商。
-   - **单一真源，动态按需加载：** AMG 绝不镜像外部目录，也不养后台同步守护进程。握手初始化（`initialize`）时只下发有界紧凑的 Skills 索引（由 `skill_index_entry_bytes` 与 `skill_index_max_bytes` 控制预算）以及工作区 `AGENTS.md`、可选 `bootstrap_files`；只有模型真正需要时才按需读取 Skill 全文（`skills_read`）或实时查询外部 MCP 路由与 Schema（`mcp_list_sources`、`mcp_search_tools`、`mcp_get_tool`、`mcp_call_tool`）。Skill 正文或上游路由一改，下一次调用立刻生效，无需重启服务。
+   - **单一真源，动态按需加载：** AMG 绝不镜像外部目录，也不养后台同步守护进程。握手初始化（`initialize`）时只下发有界紧凑的 Skills 索引（由 `skill_index_entry_bytes` 与 `skill_index_max_bytes` 控制预算）以及工作区 `AGENTS.md`、可选 `bootstrap_files`；只有模型真正需要时才通过 `skills` 按需读取 Skill 全文，或通过 `mcp` 实时查询外部 MCP 路由与 Schema。Skill 正文或上游路由一改，下一次调用立刻生效，无需重启服务。
    - **多 Agent 并发与隔离：** 支持多个 Agent 并发连接同一台 AMG 实例。按 `scope` 划分的互斥锁隔离各自的任务计划、笔记和跨连接交接状态；按仓库加锁并结合按 scope 隔离的 Git 引用（`refs/amg/review/*`）隔离变更审查；配合 `git worktree` 可让多个并发 Agent 在同一仓库并行改代码而不互相覆盖。
 
 3. **满血执行，生产级稳态加固**
-   - **开箱即用 13 个合并工具：** `shell`、`read_file`、`edit_file`、`find`、`search`、`show_changes`、`skills`、`mcp`、`brief`、`task_state`、`file_transfer`、`import_attachment`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、带 `dry_run` 预检与回滚的原子补丁、300 MiB 分块传输（16 MiB PATCH 分片、服务端 SHA-256、默认防覆盖）、MCP 变更审查界面，全部收在这 13 个名字之下。
+   - **开箱即用 13 个工具（直接注册）：** `shell`、`read_file`、`edit_file`、`find`、`search`、`show_changes`、`skills`、`mcp`、`brief`、`task_state`、`file_transfer`、`import_attachment`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、带 `dry_run` 预检与回滚的原子补丁、300 MiB 分块传输（16 MiB PATCH 分片、服务端 SHA-256、默认防覆盖）、MCP 变更审查界面，全部收在这 13 个名字之下。
    - **网页端零门槛丝滑授权：** 内置 OAuth 2.1 授权服务器，默认签发 30 天 Access Token 与不轮换的 90 天 Refresh Token，完整支持浏览器 CORS 预检，并提供 `annotations_mode` 切换（标准风险语义 `default` 与私有单人部署免频繁弹窗的 `trusted` 模式）。Gemini 网页版等托管客户端无需预先填写 Client ID/Secret 即可零配置动态注册并流畅执行。
-   - **高负载下依然快、稳、有界：** `os.OpenRoot` 目录沙箱阻断符号链接越界；Skills 缓存通过 `(inode, size, mtime, ctime)` stat 快路径实现命中零文件打开；变更审查基线内置超时与大仓库跳过白名单（`review_baseline_timeout_seconds` 与 `review_baseline_skip_paths`），遇到数 GB 超大仓库时自动降级为 `HEAD^{tree}`，绝不拖死进程；并发 Shell 不再互相排在对方的 yield 窗口后面；运行时参数通过 `settings` 热更新无需重启，`tool_profile=legacy` 可零停机切回原 40 个工具名。
+   - **高负载下依然快、稳、有界：** `os.OpenRoot` 目录沙箱阻断符号链接越界；Skills 缓存通过 `(inode, size, mtime, ctime)` stat 快路径实现命中零文件打开；变更审查基线内置超时与大仓库跳过白名单（`review_baseline_timeout_seconds` 与 `review_baseline_skip_paths`），遇到数 GB 超大仓库时自动降级为 `HEAD^{tree}`，绝不拖死进程；并发 Shell 不再互相排在对方的 yield 窗口后面；运行时参数通过 `settings` 热更新无需重启。工具表面就是这 13 个直接注册的工具，不存在第二套旧工具面，也没有任何运行时工具面开关；需要回滚时，回退到上一个二进制或上一个 Nix 代际即可。
 
-## 满血工具矩阵（13 个合并工具）
+## 满血工具矩阵（13 个工具）
 
 | 工具 | 覆盖 | 核心特性 |
 | --- | --- | --- |
@@ -49,7 +49,7 @@
 | `import_attachment` | 宿主附件 | 唯一声明 `openai/fileParams` 的入口，严格 object schema |
 | `settings` | 热调参 | 全部可调限额加 `reset`，用 `brief(sections=config)` 回读 |
 
-过渡期内旧名（`exec_command`、`apply_patch`、`get_agent_brief` 等）仍可直接调用；`settings({"tool_profile":"legacy"})` 会重新对外广告完整的 40 个旧名。
+这 13 个工具各自直接注册、各有独立 handler，不存在投影层，也不存在旧名别名面。`exec_command`、`apply_patch`、`get_agent_brief` 等旧名已物理删除，能力分别并入上表中的对应工具。回滚一版发布的做法是部署上一个二进制或上一个 Nix 代际，而不是切运行时开关。
 
 ## 仓内通用 Agent Skill
 
@@ -169,16 +169,16 @@ curl -fsS http://127.0.0.1:3100/healthz
 - **优先填写 `/mcp/stateless`，不要填 `/mcp`：** Gemini 网页版在多轮对话或新开对话之间会重连，且不会稳定保留 `Mcp-Session-Id`，容易导致后续轮次静默丢失工具绑定。改用 `<public_url>/mcp/stateless` 可彻底消除会话状态漂移，同时完整保留 OAuth 2.1、`trusted` 免确认模式以及 46 位浮点安全的后台 Shell 续接句柄。
 - **务必使用独立子域名（如 `https://amg.<你的域名>`），不要挂在子路径下：** OAuth 2.1 自动发现端点（`/.well-known/*`）与授权端点（`/oauth/*`）必须位于源站根路径（`/`）。挂在子路径（如 `/amg`）下会破坏标准 RFC 9728/8414 发现与浏览器 `Origin` 校验；独立子域名还能将 TLS 证书、CORS 策略和超时配置与其他站点彻底隔离。
 - **反向代理与 CDN 配置：** 为子域名配置可信公网 TLS，关闭响应缓冲（response buffering），将代理读取超时调高至 600s–900s 以适配长命令与大文件传输，并原样透传 `Host`、`Authorization`、`Accept`、`Origin`、`Sec-Fetch-Site` 与 `Mcp-Session-Id` 请求头。若使用 Cloudflare，建议开启纯 DNS 灰云直连，或确保 WAF / 机器人防护不会拦截 `/.well-known/*`、`/oauth/register` 与 `/mcp/stateless`。
-- **授权密码、`trusted` 模式与显式 `scope`：** 确保浏览器未拦截 `gemini.google.com` 的授权弹窗；在 AMG 授权确认页输入本机 `mcp-token` 文件内容（纯 `<token>` 或 `Bearer <token>` 均可），而不是 Google 账号密码。私有单人部署建议在 `config.json` 中启用 `"annotations_mode": "trusted"`，免去每次工具调用的重复确认弹窗。在 Gemini 对话中使用时，需从 `@` 弹出菜单点选应用胶囊标签（纯手打文字无效）；在无状态模式下跨轮共享 `update_plan`、`remember`、`recall` 或 `show_changes` 状态时，显式传入同一个 `scope` 参数即可。
-- **大文件互传（`transfer_prepare`，最高支持 300 MiB+）：** Gemini 网页版不会向 `import_host_file` / `import_chatgpt_file` 透传 ChatGPT 风格的附件下载对象，也不会自动将 `export_host_file` 返回的 MCP 文件资源渲染为对话附件。如需让 Gemini 自动在沙盒与宿主机之间互传文件，请在 Gemini 设置中开启“远程计算机的网络访问”，使沙盒能够直接向 `transfer_prepare` 生成的临时传输链接发起上传（`PUT`/`PATCH`）和下载（`GET`）。
+- **授权密码、`trusted` 模式与显式 `scope`：** 确保浏览器未拦截 `gemini.google.com` 的授权弹窗；在 AMG 授权确认页输入本机 `mcp-token` 文件内容（纯 `<token>` 或 `Bearer <token>` 均可），而不是 Google 账号密码。私有单人部署建议在 `config.json` 中启用 `"annotations_mode": "trusted"`，免去每次工具调用的重复确认弹窗。在 Gemini 对话中使用时，需从 `@` 弹出菜单点选应用胶囊标签（纯手打文字无效）；在无状态模式下跨轮共享 `task_state`（计划与笔记）或 `show_changes` 状态时，显式传入同一个 `scope` 参数即可。
+- **大文件互传（`file_transfer action=prepare`，最高支持 300 MiB+）：** Gemini 网页版不会向 `import_attachment` 透传 ChatGPT 风格的附件下载对象，也不会自动将 `file_transfer action=export` 返回的 MCP 文件资源渲染为对话附件。如需让 Gemini 自动在沙盒与宿主机之间互传文件，请在 Gemini 设置中开启“远程计算机的网络访问”，使沙盒能够直接向 `file_transfer` 生成的临时传输链接发起上传（`PUT`/`PATCH`）和下载（`GET`）。
 
 详细配置与常见客户端授权说明见 [Gemini Web 与 OAuth 客户端](docs/integrations.md#gemini-web-and-oauth-clients) 以及[重复工具确认排障说明](docs/integrations.md#gemini-repeated-tool-confirmations)。
 
 ## 多 Agent 并发协作
 
-- **按 `scope` 隔离任务状态：** 为每个并发 Agent 传入独立的 `scope` 字符串，即可隔离各自的 `update_plan`、`remember`、`recall` 与 `show_changes` 状态；未指定 `scope` 的匿名会话状态保留 30 天后自动清理。
-- **并行修改同一仓库：** 为每个同时改代码的 Agent 分配独立的 `git worktree` 目录，并将该路径传入 `workdir`（`exec_command` / `run_command`）或 `directory`（Git 工具）。
-- **单写入者原则：** 后台共享服务启停与 `settings_update` 参数调整保持由单一协调者执行。
+- **按 `scope` 隔离任务状态：** 为每个并发 Agent 传入独立的 `scope` 字符串，即可隔离各自的 `task_state`（计划与笔记）与 `show_changes` 状态；未指定 `scope` 的匿名会话状态保留 30 天后自动清理。
+- **并行修改同一仓库：** 为每个同时改代码的 Agent 分配独立的 `git worktree` 目录，并在 `shell` 调用中通过 `workdir` 传入该路径。
+- **单写入者原则：** 后台共享服务启停与 `settings` 参数调整保持由单一协调者执行。
 
 ## 从源码构建与测试
 

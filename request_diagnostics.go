@@ -175,9 +175,8 @@ func (a *App) requestDiagnosticsMiddleware(next mcp.MethodHandler) mcp.MethodHan
 			tool = "other"
 			// The name is a server-side tool name already validated by the
 			// registry, so it is safe to log; only client-supplied text is
-			// never echoed. Check both surfaces, because the v2 projection
-			// names have no entry in the legacy table.
-			if nativeToolAnnotations(call.Params.Name) != nil || v2ToolAnnotations(call.Params.Name) != nil {
+			// never echoed.
+			if v2ToolAnnotations(call.Params.Name) != nil {
 				tool = call.Params.Name
 			}
 		}

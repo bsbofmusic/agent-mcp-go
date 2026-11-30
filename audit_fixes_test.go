@@ -223,8 +223,10 @@ func TestSymlinkEscapeRejectedByExecPaths(t *testing.T) {
 	if _, _, err := app.parityRunCommand(ctx, RunCommandInput{Command: "git", Args: []string{"status"}, Workdir: escape}); err == nil {
 		t.Fatal("run_command accepted a symlinked workdir outside work_root")
 	}
-	if _, err := app.gitOp(ctx, escape, "status"); err == nil {
-		t.Fatal("gitOp accepted a symlinked directory outside work_root")
+	// git_status was removed in v2.0.0; the surviving direct Git entry is
+	// parityGit (shell action=exec uses the same boundary check).
+	if _, err := app.parityGit(ctx, escape, "status"); err == nil {
+		t.Fatal("parityGit accepted a symlinked directory outside work_root")
 	}
 	if _, err := app.gitWithEnv(ctx, escape, nil, "status"); err == nil {
 		t.Fatal("gitWithEnv accepted a symlinked directory outside work_root")
@@ -255,9 +257,7 @@ func TestSymlinkEscapeRejectedByFileTools(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	app := newTestAppWithConfig(t, baseTestConfig(t, root, root))
-	server := mcp.NewServer(&mcp.Implementation{Name: "symlink-audit", Version: "1"}, nil)
-	app.registerCore(server)
-	app.registerParity(server)
+	server := newTestToolsServer(t, app)
 	c, sv := mcp.NewInMemoryTransports()
 	go func() { _ = server.Run(context.Background(), sv) }()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -268,23 +268,29 @@ func TestSymlinkEscapeRejectedByFileTools(t *testing.T) {
 	}
 	defer session.Close()
 
-	for _, name := range []string{"list_directory", "read_file"} {
-		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{"path": escape}})
+	for _, call := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"find", map[string]any{"mode": "list", "path": escape}},
+		{"read_file", map[string]any{"path": escape}},
+	} {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: call.name, Arguments: call.args})
 		if err != nil {
-			t.Fatalf("%s transport: %v", name, err)
+			t.Fatalf("%s transport: %v", call.name, err)
 		}
 		if !result.IsError {
-			t.Fatalf("%s accepted a symlink escaping work_root: %s", name, toolText(result))
+			t.Fatalf("%s accepted a symlink escaping work_root: %s", call.name, toolText(result))
 		}
 	}
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "run_command", Arguments: map[string]any{
-		"command": "git", "args": []string{"status"}, "workdir": escape,
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
+		"action": "argv", "command": "git", "args": []string{"status"}, "workdir": escape,
 	}})
 	if err != nil {
-		t.Fatalf("run_command transport: %v", err)
+		t.Fatalf("shell action=argv transport: %v", err)
 	}
 	if !result.IsError {
-		t.Fatalf("run_command accepted a symlinked workdir: %s", toolText(result))
+		t.Fatalf("shell action=argv accepted a symlinked workdir: %s", toolText(result))
 	}
 }
 
@@ -389,7 +395,7 @@ func TestScopeLockRaceWithConcurrentSweeps(t *testing.T) {
 				call := func(name string, args map[string]any) (*mcp.CallToolResult, error) {
 					return session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 				}
-				remember, err := call("remember", map[string]any{"key": fmt.Sprintf("k%d", round), "value": value})
+				remember, err := call("task_state", map[string]any{"action": "note", "key": fmt.Sprintf("k%d", round), "value": value})
 				if err != nil {
 					record("ephemeral remember transport: %v", err)
 					return
@@ -398,7 +404,7 @@ func TestScopeLockRaceWithConcurrentSweeps(t *testing.T) {
 					record("ephemeral remember: %s", toolText(remember))
 					return
 				}
-				recall, err := call("recall", map[string]any{})
+				recall, err := call("brief", map[string]any{"sections": "notes"})
 				if err != nil {
 					record("ephemeral recall transport: %v", err)
 					return
@@ -407,7 +413,7 @@ func TestScopeLockRaceWithConcurrentSweeps(t *testing.T) {
 					record("ephemeral recall: %s", toolText(recall))
 					return
 				}
-				plan, err := call("update_plan", map[string]any{"plan": []map[string]string{{"step": value, "status": "pending"}}})
+				plan, err := call("task_state", map[string]any{"action": "plan", "plan": []map[string]string{{"step": value, "status": "pending"}}})
 				if err != nil {
 					record("ephemeral plan transport: %v", err)
 					return
@@ -416,7 +422,7 @@ func TestScopeLockRaceWithConcurrentSweeps(t *testing.T) {
 					record("ephemeral plan: %s", toolText(plan))
 					return
 				}
-				brief, err := call("get_agent_brief", map[string]any{})
+				brief, err := call("brief", map[string]any{})
 				if err != nil {
 					record("ephemeral brief transport: %v", err)
 					return
@@ -468,7 +474,7 @@ func TestScopeLockRaceWithConcurrentSweeps(t *testing.T) {
 
 	// The sweeps must not have broken ephemeral scopes either: a fresh write
 	// after the sweeps stop recreates the marked directory and keeps it.
-	if result, err := sessions[0].CallTool(context.Background(), &mcp.CallToolParams{Name: "remember", Arguments: map[string]any{"key": "after-sweep", "value": "ALIVE"}}); err != nil || result.IsError {
+	if result, err := sessions[0].CallTool(context.Background(), &mcp.CallToolParams{Name: "task_state", Arguments: map[string]any{"action": "note", "key": "after-sweep", "value": "ALIVE"}}); err != nil || result.IsError {
 		t.Fatalf("ephemeral write after the sweeps failed: %v %s", err, toolText(result))
 	}
 	entries, err := os.ReadDir(filepath.Join(stateDir, scopeSubdirName))

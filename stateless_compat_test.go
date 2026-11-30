@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -60,10 +61,22 @@ func TestStatelessMCPCompatibilityAndAuth(t *testing.T) {
 		t.Fatalf("stateless list result missing: %v", parsed)
 	}
 	list, ok := toolsResult["tools"].([]any)
-	// The v2 surface deliberately advertises 13 merged tools; the legacy
-	// profile is what used to expose 40. Assert the merged shape, not a count.
-	if !ok || len(list) != len(v2Schemas()) {
-		t.Fatalf("expected the %d-tool v2 catalogue, got %d", len(v2Schemas()), len(list))
+	if !ok {
+		t.Fatalf("stateless tools/list carried no tools array: %v", toolsResult)
+	}
+	// The v2 surface is a fixed name set, so the assertion is a set comparison
+	// rather than a count that silently tolerates a renamed tool.
+	names := make([]string, 0, len(list))
+	for _, item := range list {
+		if tool, ok := item.(map[string]any); ok {
+			if name, ok := tool["name"].(string); ok {
+				names = append(names, name)
+			}
+		}
+	}
+	sort.Strings(names)
+	if want := mergedToolNames(); strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("advertised tool set = %v, want %v", names, want)
 	}
 	catalog := make(map[string]map[string]any)
 	for _, item := range list {
@@ -101,9 +114,9 @@ func TestStatelessMCPCompatibilityAndAuth(t *testing.T) {
 		}
 		return result
 	}
-	call("remember", "conversation-one", `{"key":"fixture","value":"restore-only-in-first-chat"}`)
-	recovered, _ := json.Marshal(call("get_agent_brief", "conversation-one", `{}`))
-	other, _ := json.Marshal(call("get_agent_brief", "conversation-two", `{}`))
+	call("task_state", "conversation-one", `{"action":"note","key":"fixture","value":"restore-only-in-first-chat"}`)
+	recovered, _ := json.Marshal(call("brief", "conversation-one", `{}`))
+	other, _ := json.Marshal(call("brief", "conversation-two", `{}`))
 	if !strings.Contains(string(recovered), "restore-only-in-first-chat") || strings.Contains(string(other), "restore-only-in-first-chat") {
 		t.Fatal("ChatGPT task state did not survive a stateless request or crossed conversations")
 	}

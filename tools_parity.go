@@ -36,20 +36,6 @@ type PlanInput struct {
 	Plan        []PlanStep `json:"plan"`
 	Scope       string     `json:"scope,omitempty" jsonschema:"Optional task identity stable across reconnects; otherwise use the current MCP session."`
 }
-type SleepInput struct {
-	DurationMS int `json:"duration_ms"`
-}
-type GitCommitInput struct {
-	Scope     string `json:"scope,omitempty"`
-	Message   string `json:"message"`
-	All       bool   `json:"all,omitempty"`
-	Directory string `json:"directory,omitempty"`
-}
-type GitPushInput struct {
-	Branch    string `json:"branch,omitempty"`
-	Remote    string `json:"remote,omitempty"`
-	Directory string `json:"directory,omitempty"`
-}
 type ShowChangesInput struct {
 	Directory    string `json:"directory,omitempty"`
 	Since        string `json:"since,omitempty"`
@@ -71,9 +57,6 @@ type ProjectDocOut struct {
 }
 type ProjectDocInput struct {
 	Directory string `json:"directory,omitempty" jsonschema:"Project directory whose AGENTS.md rules you need; absolute, or relative to the configured default working directory. Defaults to the default working directory."`
-}
-type TimeOut struct {
-	CurrentTime string `json:"current_time"`
 }
 
 func (a *App) parityRunCommand(ctx context.Context, in RunCommandInput) (TextOut, bool, error) {
@@ -371,116 +354,4 @@ func (a *App) gitWithEnv(ctx context.Context, dir string, env []string, args ...
 		return TextOut{str}, fmt.Errorf("git: %w", e)
 	}
 	return TextOut{str}, nil
-}
-
-func (a *App) registerParity(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{Name: "run_command", Title: "Run program", Description: "Execute a binary resolved from the current remote PATH with argv, no shell parsing, bounded timeout/output."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in RunCommandInput) (*mcp.CallToolResult, TextOut, error) {
-			v, failed, e := a.parityRunCommand(ctx, in)
-			return &mcp.CallToolResult{IsError: failed}, v, e
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "tree", Title: "Directory tree", Description: "Bounded ASCII tree of the selected project directory, skipping generated/vendor dirs."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in TreeInput) (*mcp.CallToolResult, TextOut, error) {
-			v, e := a.parityTree(ctx, in)
-			return nil, v, e
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "update_plan", Title: "Update plan", Description: "Persist the current task's plan steps and progress on disk across conversation changes."},
-		func(ctx context.Context, req *mcp.CallToolRequest, in PlanInput) (*mcp.CallToolResult, TextOut, error) {
-			v, e := a.parityUpdatePlan(ctx, req, in)
-			return nil, v, e
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "clock_curr_time", Title: "Current time", Description: "Get the current UTC time."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, TimeOut, error) {
-			return nil, TimeOut{CurrentTime: time.Now().UTC().Format("2006-01-02 15:04:05 UTC")}, nil
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "clock_sleep", Title: "Sleep", Description: "Pause the current tool call for 1..300000 milliseconds (cancellable)."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in SleepInput) (*mcp.CallToolResult, TextOut, error) {
-			if in.DurationMS < 1 || in.DurationMS > 300000 {
-				return nil, TextOut{}, errors.New("duration_ms must be between 1 and 300000")
-			}
-			t := time.NewTimer(time.Duration(in.DurationMS) * time.Millisecond)
-			defer t.Stop()
-			begin := time.Now()
-			select {
-			case <-ctx.Done():
-				return nil, TextOut{}, ctx.Err()
-			case <-t.C:
-			}
-			return nil, TextOut{fmt.Sprintf("slept %d ms", time.Since(begin).Milliseconds())}, nil
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "get_project_doc", Title: "Project rules", Description: "Read AGENTS.md rules that apply to a VPS project, from workspace-wide rules to the most specific directory."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in ProjectDocInput) (*mcp.CallToolResult, ProjectDocOut, error) {
-			v, e := a.projectDocAt(in.Directory)
-			return nil, v, e
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "get_agent_brief", Title: "Agent brief", Description: "Report host environment, canonical Skills, shared MCP tools, AGENTS.md rules and current task progress for this workspace. Pass an explicit scope to resume an existing task record."},
-		func(ctx context.Context, req *mcp.CallToolRequest, in AgentBriefInput) (*mcp.CallToolResult, TextOut, error) {
-			// As in CodexFree, initialize gives the generic brief. Task-local
-			// state requires the actual scoped tool-call identity or explicit
-			// stable scope; never infer another client's scratch history.
-			savedSection := ""
-			handover, err := a.taskHandover(ctx, req, in.Scope)
-			if err != nil {
-				if !errors.Is(err, errTaskScopeRequired) {
-					return nil, TextOut{}, err
-				}
-				savedSection = "No task scope was resolved; saved plan/notes were not restored. Reuse an explicit task scope to resume."
-			} else if handover != "" {
-				savedSection = strings.TrimRight(handover, "\n")
-			} else {
-				savedSection = "No saved plan or notes exist for this task scope. Start this task fresh; do not search or import another task's state."
-			}
-			return nil, TextOut{a.buildAgentBrief(parseBriefSections(in.Sections), in.MaxBytes, savedSection, in.Directory)}, nil
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "git_commit", Title: "Git commit", Description: "Commit staged changes in a selected repository; optional -a stages tracked files only."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in GitCommitInput) (*mcp.CallToolResult, TextOut, error) {
-			if strings.TrimSpace(in.Message) == "" {
-				return nil, TextOut{}, errors.New("commit message is required")
-			}
-			args := []string{"commit"}
-			if in.All {
-				args = append(args, "-a")
-			}
-			args = append(args, "-m", in.Message)
-			out, e := a.parityGit(ctx, in.Directory, args...)
-			return nil, out, e
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "git_push", Title: "Git push", Description: "Push a selected Git checkout to a remote branch."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in GitPushInput) (*mcp.CallToolResult, TextOut, error) {
-			remote := in.Remote
-			if remote == "" {
-				remote = "origin"
-			}
-			if strings.HasPrefix(remote, "-") {
-				return nil, TextOut{}, errors.New("invalid remote")
-			}
-			args := []string{"push", remote}
-			if in.Branch != "" {
-				if strings.HasPrefix(in.Branch, "-") {
-					return nil, TextOut{}, errors.New("invalid branch")
-				}
-				args = append(args, in.Branch)
-			}
-			out, e := a.parityGit(ctx, in.Directory, args...)
-			return nil, out, e
-		})
-	mcp.AddTool(s, &mcp.Tool{
-		Name: "show_changes", Title: "Show changes",
-		Description: "Review changes in the selected Git directory since the last review or the original baseline. Returns a textual diff and a review card in MCP Apps clients.",
-		Meta:        mcp.Meta{"ui": map[string]any{"resourceUri": reviewUIURI}, "openai/outputTemplate": reviewUIURI},
-	},
-		func(ctx context.Context, req *mcp.CallToolRequest, in ShowChangesInput) (*mcp.CallToolResult, ShowChangesOutput, error) {
-			out, payload, err := a.reviewChanges(ctx, req, in)
-			if err != nil {
-				return nil, out, err
-			}
-			if req.Session != nil {
-				if init := req.Session.InitializeParams(); init != nil && init.Capabilities != nil {
-					if _, ok := init.Capabilities.Extensions[reviewExtension]; ok && payload.PatchIncluded {
-						out.Output = strings.TrimSuffix(out.Output, payload.Patch)
-					}
-				}
-			}
-			return &mcp.CallToolResult{Meta: mcp.Meta{reviewMetaKey: payload}}, out, nil
-		})
 }

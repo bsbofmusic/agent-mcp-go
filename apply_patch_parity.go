@@ -10,17 +10,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-type PatchInput struct {
-	Input string `json:"input" jsonschema:"Unified patch: begin with *** Begin Patch and end with *** End Patch."`
-	Scope string `json:"scope,omitempty" jsonschema:"Stable task scope for generic clients resuming across connections."`
-	// DryRun preflights every hunk and reports the plan without staging or
-	// writing anything, so a caller can validate a patch before applying it.
-	DryRun bool `json:"dry_run,omitempty" jsonschema:"Preflight only: report each file operation without writing."`
-}
 
 // patchChunk mirrors CodexFree's UpdateChunk: one "@@" section of an Update
 // File hunk. changeContext is empty when the hunk carries no "@@ <text>"
@@ -770,15 +760,3 @@ const patchToolDescription = `Apply a text file patch using this grammar:
 *** End of File (optional, anchors this chunk at EOF)
 *** End Patch
 Use one or more file operations; Update accepts multiple @@ chunks (an omitted first @@ is also accepted). Each Update body line starts space, - or +; a bare blank line is empty context. Pure insertion chunks append at EOF, including with an @@ anchor. Context matching tries exact, trailing-whitespace trim, both-side trim, then Unicode quotes/dashes/spaces normalization. Updates retain predominant CRLF/LF and add a final newline. All paths are confined by os.Root. Add/Move use atomic no-clobber. Hunks are preflighted; later failure triggers best-effort rollback that preserves detected external changes and reports rollback incomplete. No cross-file atomicity or isolation from concurrent writers. Limits: 100 operations, configured per-file cap, 16 MiB input+before+after and 100000 cumulative lines; larger files fit transfer uploads or smaller patches. Matching shares a limit of 1048576 line comparisons and 64 MiB of compared/normalized bytes per patch, with periodic cancellation checks; shrink context or split the patch when this work limit is exceeded.`
-
-func (a *App) registerPatchParity(server *mcp.Server) {
-	mcp.AddTool(server, &mcp.Tool{Name: "apply_patch", Title: "Apply patch", Description: patchToolDescription},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in PatchInput) (*mcp.CallToolResult, TextOut, error) {
-			if in.DryRun {
-				out, err := a.applyCodexPatchDryRun(ctx, in.Input)
-				return nil, out, err
-			}
-			out, err := a.applyCodexPatch(ctx, in.Input)
-			return nil, out, err
-		})
-}

@@ -213,7 +213,7 @@ func TestTransferBoundaryImageCapAndInternalAlias(t *testing.T) {
 	if e := os.Symlink("large.png", alias); e != nil {
 		t.Fatal(e)
 	}
-	result, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "view_image", Arguments: map[string]any{"path": alias}})
+	result, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_file", Arguments: map[string]any{"path": alias}})
 	if e != nil || result.IsError {
 		t.Fatalf("5MiB image or internal alias rejected: %v", e)
 	}
@@ -229,7 +229,7 @@ func TestTransferBoundaryImageCapAndInternalAlias(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	result, e = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "view_image", Arguments: map[string]any{"path": path}})
+	result, e = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_file", Arguments: map[string]any{"path": path}})
 	if e != nil || !result.IsError {
 		t.Fatalf("5MiB+1 image accepted: %v", e)
 	}

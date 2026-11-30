@@ -26,9 +26,7 @@ func TestReadFileRejectsNonRegularAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Close()
-	server := mcp.NewServer(&mcp.Implementation{Name: "read-file-boundary", Version: "1"}, nil)
-	app.registerCore(server)
-	client := contractClient(t, server)
+	client := contractClient(t, newTestToolsServer(t, app))
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	type result struct {

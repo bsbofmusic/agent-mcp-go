@@ -39,17 +39,17 @@ func TestScopeMCPSessionAndExplicitNamespacesOverHTTP(t *testing.T) {
 			}
 			write := func(identity, marker string) {
 				t.Helper()
-				call(identity, "remember", map[string]any{"key": "checkpoint", "value": marker + "_NOTE"})
-				call(identity, "update_plan", map[string]any{"plan": []map[string]string{{"step": marker + "_PLAN", "status": "in_progress"}}})
+				call(identity, "task_state", map[string]any{"action": "note", "key": "checkpoint", "value": marker + "_NOTE"})
+				call(identity, "task_state", map[string]any{"action": "plan", "plan": []map[string]string{{"step": marker + "_PLAN", "status": "in_progress"}}})
 			}
 			assertState := func(identity, marker string) {
 				t.Helper()
-				text := call(identity, "recall", map[string]any{})
+				text := call(identity, "brief", map[string]any{"sections": "notes"})
 				var notes map[string]string
 				if err := json.Unmarshal([]byte(text), &notes); err != nil {
 					t.Fatalf("%s recall JSON: %v", identity, err)
 				}
-				brief := call(identity, "get_agent_brief", map[string]any{})
+				brief := call(identity, "brief", map[string]any{})
 				if marker == "" {
 					if len(notes) != 0 || !strings.Contains(brief, "No saved plan or notes exist for this task scope") {
 						t.Errorf("empty %s identity consumed another namespace: notes=%v brief=%s", identity, notes, brief)
@@ -92,7 +92,7 @@ func TestScopeMCPSessionAndExplicitNamespacesOverHTTP(t *testing.T) {
 			assertState("explicit", markers["explicit"])
 			assertState("chatgpt", "NS_CHATGPT")
 			// Deleting an explicit note may only affect its own namespace.
-			call("explicit", "remember", map[string]any{"key": "checkpoint", "value": ""})
+			call("explicit", "task_state", map[string]any{"action": "note", "key": "checkpoint", "value": ""})
 			assertState("automatic", markers["automatic"])
 			assertState("chatgpt", "NS_CHATGPT")
 		})
@@ -134,17 +134,17 @@ func TestScopeHistoricalExplicitAndChatGPTKeysOverHTTP(t *testing.T) {
 			if fixture.scope != "" {
 				args["scope"] = fixture.scope
 			}
-			notes := handoverOK(t, ctx, client, "recall", args, fixture.meta)
-			brief := handoverOK(t, ctx, client, "get_agent_brief", args, fixture.meta)
+			notes := handoverOK(t, ctx, client, "brief", withNotesSection(args), fixture.meta)
+			brief := handoverOK(t, ctx, client, "brief", args, fixture.meta)
 			if !strings.Contains(notes, marker+"_NOTE") || !containsAll(brief, marker+"_NOTE", marker+"_PLAN") {
 				t.Fatal("historical namespace key no longer restores its own state")
 			}
 			args["key"], args["value"] = "checkpoint", marker+"_NEXT_NOTE"
-			handoverOK(t, ctx, client, "remember", args, fixture.meta)
+			handoverOK(t, ctx, client, "task_state", withNoteAction(args), fixture.meta)
 			delete(args, "key")
 			delete(args, "value")
 			args["plan"] = []map[string]string{{"step": marker + "_NEXT_PLAN", "status": "completed"}}
-			handoverOK(t, ctx, client, "update_plan", args, fixture.meta)
+			handoverOK(t, ctx, client, "task_state", withPlanAction(args), fixture.meta)
 			for name, want := range map[string]string{"notes.json": marker + "_NEXT_NOTE", "plan.json": marker + "_NEXT_PLAN", "last-review.json": files["last-review.json"]} {
 				raw, err := os.ReadFile(filepath.Join(directory, name))
 				if err != nil || !strings.Contains(string(raw), want) {
@@ -156,4 +156,25 @@ func TestScopeHistoricalExplicitAndChatGPTKeysOverHTTP(t *testing.T) {
 	if directories := handoverScopeDirectories(t, app); len(directories) != 2 {
 		t.Errorf("historical writes created alternate namespace directories: %v", directories)
 	}
+}
+
+// withNoteAction decorates a note argument map with the merged task_state
+// action, so the legacy remember(key,value,scope) call shape stays readable.
+func withNoteAction(args map[string]any) map[string]any {
+	return withTaskStateAction("note", args)
+}
+
+// withPlanAction decorates a plan argument map with the merged task_state
+// action, so the legacy update_plan(plan,scope) call shape stays readable.
+func withPlanAction(args map[string]any) map[string]any {
+	return withTaskStateAction("plan", args)
+}
+
+func withTaskStateAction(action string, args map[string]any) map[string]any {
+	out := make(map[string]any, len(args)+1)
+	for key, value := range args {
+		out[key] = value
+	}
+	out["action"] = action
+	return out
 }

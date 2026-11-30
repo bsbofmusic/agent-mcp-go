@@ -25,22 +25,20 @@ func TestDynamicYieldAnnotationsAndBootstrapValidation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	client := handoverHTTPClient(t, ctx, a, srv, token, "/mcp")
+	// settings returns "saved and active:\n" followed by the tuning text, while
+	// brief(sections=config) returns the tuning text alone. Both are read as the
+	// plain text block the host sees.
 	callSettings := func(t *testing.T, name string, args map[string]any) string {
 		t.Helper()
-		text := handoverOK(t, ctx, client, name, args, "")
-		var out TextOut
-		if err := json.Unmarshal([]byte(text), &out); err != nil {
-			t.Fatalf("decode %s response: %v", name, err)
-		}
-		return out.Output
+		return handoverOK(t, ctx, client, name, args, "")
 	}
 	root := a.config.Get().WorkRoot
 	bootstrap := filepath.Join(root, "bootstrap.md")
-	defaults := callSettings(t, "settings_get", map[string]any{})
+	defaults := callSettings(t, "brief", map[string]any{"sections": "config"})
 	if !containsAll(defaults, "annotations_mode=default (default=default, allowed=default|trusted)", "bootstrap_files=0 paths=[] (default=[], work_root-contained absolute paths)") {
-		t.Errorf("settings_get did not expose defaults:\n%s", defaults)
+		t.Errorf("brief(sections=config) did not expose defaults:\n%s", defaults)
 	}
-	updated := callSettings(t, "settings_update", map[string]any{
+	updated := callSettings(t, "settings", map[string]any{
 		"default_yield_ms": 25000, "max_yield_ms": 45000, "annotations_mode": "  TRUSTED  ", "bootstrap_files": []string{" " + bootstrap + " "},
 	})
 	if !containsAll(updated,
@@ -49,10 +47,10 @@ func TestDynamicYieldAnnotationsAndBootstrapValidation(t *testing.T) {
 		"annotations_mode=trusted (default=default, allowed=default|trusted)",
 		"bootstrap_files=1 paths=["+bootstrap+"] (default=[], work_root-contained absolute paths)",
 	) {
-		t.Errorf("settings_update did not report the active configuration:\n%s", updated)
+		t.Errorf("settings did not report the active configuration:\n%s", updated)
 	}
 
-	valid := callSettings(t, "settings_get", map[string]any{})
+	valid := callSettings(t, "brief", map[string]any{"sections": "config"})
 	validConfig, err := os.ReadFile(a.config.path)
 	if err != nil {
 		t.Fatal(err)
@@ -74,11 +72,11 @@ func TestDynamicYieldAnnotationsAndBootstrapValidation(t *testing.T) {
 		{"bootstrap path cleaning exposes filename whitespace", map[string]any{"bootstrap_files": []string{root + "/notes.md /."}}, "must not resolve to leading or trailing whitespace"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := handoverCall(t, ctx, client, "settings_update", tc.args, "")
+			res := handoverCall(t, ctx, client, "settings", tc.args, "")
 			if !res.IsError || !strings.Contains(toolText(res), tc.want) {
-				t.Errorf("settings_update error = %v, %q, want %q", res.IsError, toolText(res), tc.want)
+				t.Errorf("settings error = %v, %q, want %q", res.IsError, toolText(res), tc.want)
 			}
-			if current := callSettings(t, "settings_get", map[string]any{}); current != valid {
+			if current := callSettings(t, "brief", map[string]any{"sections": "config"}); current != valid {
 				t.Errorf("rejected update changed the active settings")
 			}
 			if saved, err := os.ReadFile(a.config.path); err != nil || string(saved) != string(validConfig) {
@@ -89,11 +87,11 @@ func TestDynamicYieldAnnotationsAndBootstrapValidation(t *testing.T) {
 
 	boot := filepath.Join(root, "boot.md")
 	wantBootstrap := "bootstrap_files=1 paths=[" + boot + "] (default=[], work_root-contained absolute paths)"
-	if updated := callSettings(t, "settings_update", map[string]any{"bootstrap_files": []string{root + "/sub/../boot.md"}}); !strings.Contains(updated, wantBootstrap) {
-		t.Fatalf("settings_update did not normalize bootstrap path:\n%s", updated)
+	if updated := callSettings(t, "settings", map[string]any{"bootstrap_files": []string{root + "/sub/../boot.md"}}); !strings.Contains(updated, wantBootstrap) {
+		t.Fatalf("settings did not normalize bootstrap path:\n%s", updated)
 	}
-	if updated := callSettings(t, "settings_update", map[string]any{"max_output_bytes": 4096}); !strings.Contains(updated, wantBootstrap) {
-		t.Fatalf("unrelated settings_update changed bootstrap path:\n%s", updated)
+	if updated := callSettings(t, "settings", map[string]any{"max_output_bytes": 4096}); !strings.Contains(updated, wantBootstrap) {
+		t.Fatalf("unrelated settings changed bootstrap path:\n%s", updated)
 	}
 	reloaded, err := readConfig(a.config.path)
 	if err != nil {
@@ -169,12 +167,12 @@ func TestDynamicSessionYieldBoundsApplyToRunningSession(t *testing.T) {
 		}
 		return out
 	}
-	session := call(t, "exec_command", map[string]any{"cmd": "read value", "yield_time_ms": 250})
+	session := call(t, "shell", map[string]any{"action": "exec", "cmd": "read value", "yield_time_ms": 250})
 	if session.Finished || session.SessionID == 0 {
 		t.Fatalf("expected running shell session, got %+v", session)
 	}
 	// max_yield_ms has a 1000ms settings floor. Use the smallest legal bound.
-	handoverOK(t, ctx, client, "settings_update", map[string]any{"default_yield_ms": 450, "max_yield_ms": 1000}, "")
+	handoverOK(t, ctx, client, "settings", map[string]any{"default_yield_ms": 450, "max_yield_ms": 1000}, "")
 	for _, tc := range []struct {
 		name     string
 		yield    int
@@ -185,12 +183,12 @@ func TestDynamicSessionYieldBoundsApplyToRunningSession(t *testing.T) {
 		{"clamped to maximum", 5000, time.Second, 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := map[string]any{"session_id": session.SessionID}
+			args := map[string]any{"action": "stdin", "session_id": session.SessionID}
 			if tc.yield > 0 {
 				args["yield_time_ms"] = tc.yield
 			}
 			started := time.Now()
-			if out := call(t, "write_stdin", args); out.Finished || out.SessionID != session.SessionID {
+			if out := call(t, "shell", args); out.Finished || out.SessionID != session.SessionID {
 				t.Errorf("poll did not leave the same session running: %+v", out)
 			}
 			if got := time.Since(started); got < tc.min || got > tc.max {
@@ -367,19 +365,18 @@ func TestDynamicArgvCommandAndSearchBudget(t *testing.T) {
 func TestDynamicSettingsMCPPartialAndParallelPlan(t *testing.T) {
 	a, _, _ := testApp(t)
 	server := mcp.NewServer(&mcp.Implementation{Name: "dynamic-tuning", Version: "1"}, nil)
-	a.registerCore(server)
-	a.registerParity(server)
+	a.registerAllTools(server)
 	client := contractClient(t, server)
 	before := a.config.Get()
-	got := coreBoundaryCall(t, client, "settings_update", map[string]any{"max_image_bytes": int(8 << 20)})
+	got := coreBoundaryCall(t, client, "settings", map[string]any{"max_image_bytes": int(8 << 20)})
 	if got.IsError || a.config.Get().MaxImageBytes != 8<<20 || a.config.Get().MaxOutputBytes != before.MaxOutputBytes {
 		t.Fatalf("partial update failed: %s", toolText(got))
 	}
-	got = coreBoundaryCall(t, client, "settings_update", map[string]any{"mcp_scan_workers": 0, "max_image_bytes": 1 << 20})
+	got = coreBoundaryCall(t, client, "settings", map[string]any{"mcp_scan_workers": 0, "max_image_bytes": 1 << 20})
 	if !got.IsError || a.config.Get().MaxImageBytes != 8<<20 {
 		t.Fatal("invalid patch applied partially")
 	}
-	got = coreBoundaryCall(t, client, "settings_get", map[string]any{})
+	got = coreBoundaryCall(t, client, "brief", map[string]any{"sections": "config"})
 	if got.IsError || !strings.Contains(toolText(got), "max_image_bytes=8388608") {
 		t.Fatalf("settings not exposed: %s", toolText(got))
 	}
@@ -387,8 +384,66 @@ func TestDynamicSettingsMCPPartialAndParallelPlan(t *testing.T) {
 	for i := range steps {
 		steps[i] = map[string]any{"step": fmt.Sprintf("parallel-%d", i), "status": "in_progress"}
 	}
-	got = coreBoundaryCall(t, client, "update_plan", map[string]any{"scope": "dynamic-tuning-test", "plan": steps})
+	got = coreBoundaryCall(t, client, "task_state", map[string]any{"action": "plan", "scope": "dynamic-tuning-test", "plan": steps})
 	if got.IsError || !strings.Contains(toolText(got), "parallel-99") {
 		t.Fatalf("parallel plan failed: %s", toolText(got))
+	}
+}
+
+// TestDynamicDebugRequestPhasesDefaultsOff pins the v2 default: phase detail is a
+// diagnostic you opt into, so the log volume of a healthy server stays at one
+// line per request until someone asks for more.
+func TestDynamicDebugRequestPhasesDefaultsOff(t *testing.T) {
+	a, _, _ := testApp(t)
+	if a.config.Get().DebugRequestPhases != nil {
+		t.Fatalf("debug_request_phases starts set to %v, want nil (off)", *a.config.Get().DebugRequestPhases)
+	}
+	if a.config.Get().requestPhaseDebugOn() {
+		t.Fatal("debug_request_phases defaults to on")
+	}
+	if text := tuningText(a.config.Get()); !strings.Contains(text, "debug_request_phases=false (default=false)") {
+		t.Fatalf("tuningText does not advertise the default: %q", text)
+	}
+	if _, err := a.config.Update(SettingsInput{DebugRequestPhases: testPointer(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if !a.config.Get().requestPhaseDebugOn() {
+		t.Fatal("explicit debug_request_phases=true was not honored")
+	}
+	// A reset restores every tunable, including this tri-state switch.
+	if _, err := a.config.Update(SettingsInput{Reset: testPointer(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if a.config.Get().requestPhaseDebugOn() {
+		t.Fatal("reset did not restore the default of debug_request_phases")
+	}
+	if a.config.Get().DebugRequestPhases != nil {
+		t.Fatalf("reset left debug_request_phases set to %v", *a.config.Get().DebugRequestPhases)
+	}
+}
+
+// TestDynamicSettingsResetRestoresDefaults proves the recovery path exists: an
+// operator can undo a bad hot update without shell access.
+func TestDynamicSettingsResetRestoresDefaults(t *testing.T) {
+	a, srv, token := testApp(t)
+	session := handoverHTTPClient(t, context.Background(), a, srv, token, "/mcp")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	handoverOK(t, ctx, session, "settings", map[string]any{"max_shell_sessions": 3}, "")
+	out := handoverOK(t, ctx, session, "settings", map[string]any{"reset": true}, "")
+	if !strings.Contains(out, "saved and active") {
+		t.Fatalf("reset did not report a save: %q", out)
+	}
+	got := a.config.Get()
+	if got.MaxShellSessions != 8 {
+		t.Fatalf("reset left max_shell_sessions at %d", got.MaxShellSessions)
+	}
+	// The tri-state switches go back to their defaults: review baseline on,
+	// phase debug off.
+	if !got.reviewBaselineOn() {
+		t.Fatal("reset did not restore review_baseline_enabled")
+	}
+	if got.requestPhaseDebugOn() {
+		t.Fatal("reset did not restore debug_request_phases=false")
 	}
 }

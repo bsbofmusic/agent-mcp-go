@@ -212,22 +212,11 @@ func (a *App) handler() http.Handler {
 	capabilities.AddExtension(reviewExtension, nil)
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-mcp-go", Version: version},
 		&mcp.ServerOptions{Instructions: a.buildAgentInstructions(), Capabilities: capabilities})
-	a.registerCore(server)
-	a.registerEnvironmentParity(server)
-	a.registerSearchParity(server)
-	a.registerPatchParity(server)
-	a.registerShared(server)
-	a.registerTransfer(server)
-	a.registerParity(server)
-	a.registerMCPParity(server)
-	a.registerFileParity(server)
-	a.registerChatGPTImport(server)
-	a.registerExportResources(server)
-	a.registerReviewUI(server)
-	// Order is outermost first. The v2 projection sits just inside diagnostics
-	// so a trace keeps the name the client actually called, while review and
-	// the handlers see the original tool and its real arguments.
-	server.AddReceivingMiddleware(a.requestDiagnosticsMiddleware, a.v2TranslationMiddleware, a.refreshInstructionsMiddleware, a.reviewLifecycleMiddleware, requestDispatchMiddleware, a.toolContractsMiddleware)
+	// Thirteen tools, registered once each, straight onto their handlers.
+	a.registerAllTools(server)
+	// Order is outermost first. Diagnostics stays outermost so the trace keeps
+	// the tool name the client actually called.
+	server.AddReceivingMiddleware(a.requestDiagnosticsMiddleware, a.refreshInstructionsMiddleware, a.reviewLifecycleMiddleware, requestDispatchMiddleware, a.toolContractsMiddleware)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")

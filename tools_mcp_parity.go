@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type SourceQuery struct {
@@ -345,96 +343,4 @@ func upstreamContext(parent context.Context, timeout time.Duration) (context.Con
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	stop := context.AfterFunc(parent, cancel)
 	return ctx, func() { stop(); cancel() }
-}
-
-func (a *App) registerMCPParity(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{Name: "mcp_list_sources", Title: "MCP sources", Description: "Discover current canonical MCP modules without initializing their targets. Only upstream-published metadata is returned; absent toolCount means unknown."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in SourceQuery) (*mcp.CallToolResult, SourcesOut, error) {
-			if in.Limit < 0 {
-				return nil, SourcesOut{}, errors.New("limit must be nonnegative")
-			}
-			sources, err := a.listSources(ctx)
-			if err != nil {
-				return nil, SourcesOut{}, err
-			}
-			result := []UpstreamSource{}
-			for _, source := range sources {
-				if in.Query == "" || strings.Contains(strings.ToLower(source.ID+" "+source.Name+" "+source.Description), strings.ToLower(in.Query)) {
-					result = append(result, source)
-				}
-			}
-			count := len(result)
-			if in.Limit > 0 && len(result) > in.Limit {
-				result = result[:in.Limit]
-			}
-			return nil, SourcesOut{Sources: result, Total: count}, nil
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "mcp_search_tools", Title: "MCP search tools", Description: "List fresh tool summaries for one MCP module; a source narrows the listing, and an optional literal query filters by name. Without a source, a bounded literal search runs across current modules. Results are ordered by source and name."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in SearchMCPInput) (*mcp.CallToolResult, SearchMCPOut, error) {
-			v, err := a.searchRouteTools(ctx, in)
-			return nil, v, err
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "mcp_get_tool", Title: "MCP tool schema", Description: "Fetch the current exact same-name upstream schema for one selected source/tool pair, including annotations and metadata."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in GetMCPInput) (*mcp.CallToolResult, GetMCPOut, error) {
-			if in.Tool == "" {
-				return nil, GetMCPOut{}, errors.New("tool is required")
-			}
-			sources, err := a.listSources(ctx)
-			if err != nil {
-				return nil, GetMCPOut{}, err
-			}
-			source, err := selectSource(sources, in.Source)
-			if err != nil {
-				return nil, GetMCPOut{}, err
-			}
-			step, cancel := context.WithTimeout(ctx, time.Duration(a.config.Get().MCPDiscoveryTimeoutSec)*time.Second)
-			defer cancel()
-			out, err := a.sharedCall(step, "mcp_list_tools", map[string]any{"server": source.URL, "tool_name": in.Tool, "timeout_seconds": a.config.Get().MCPDiscoveryTimeoutSec})
-			if err != nil {
-				return nil, GetMCPOut{}, err
-			}
-			raw, err := unpackSharedOutput(out)
-			if err != nil {
-				return nil, GetMCPOut{}, err
-			}
-			tool, err := exactModuleTool(raw, in.Tool)
-			return nil, GetMCPOut{Source: source, Tool: tool}, err
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "mcp_call_tool", Title: "MCP call tool", Description: "Invoke a known tool in one current canonical MCP module without a tools/list preflight. Preserve native MCP content blocks and metadata."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in CallMCPInput) (*mcp.CallToolResult, any, error) {
-			sources, e := a.listSources(ctx)
-			if e != nil {
-				return nil, nil, e
-			}
-			src, e := selectSource(sources, in.Source)
-			if e != nil {
-				return nil, nil, e
-			}
-			if in.Tool == "" {
-				return nil, nil, errors.New("tool is required")
-			}
-			args := in.Arguments
-			if args == nil {
-				args = map[string]any{}
-			}
-			// Inbound values would reuse the outer protocol header during a legacy initialize fallback.
-			if err := ctx.Err(); err != nil {
-				return nil, nil, err
-			}
-			callCtx, cancel := upstreamContext(ctx, time.Duration(a.config.Get().CommandTimeoutSec)*time.Second)
-			defer cancel()
-			client := mcp.NewClient(&mcp.Implementation{Name: "agent-mcp-go-route-client", Version: version}, nil)
-			logRequestPhase(ctx, "upstream_connect")
-			conn, e := client.Connect(callCtx, &mcp.StreamableClientTransport{Endpoint: src.URL, DisableStandaloneSSE: true}, nil)
-			if e != nil {
-				return nil, nil, e
-			}
-			defer func() {
-				logRequestPhase(ctx, "upstream_close")
-				_ = conn.Close()
-			}()
-			logRequestPhase(ctx, "upstream_call")
-			v, e := conn.CallTool(callCtx, &mcp.CallToolParams{Name: in.Tool, Arguments: args})
-			return v, nil, e
-		})
 }

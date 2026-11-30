@@ -17,8 +17,6 @@ import (
 	"syscall"
 	"time"
 	"unicode"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type ChatGPTFile struct {
@@ -199,16 +197,4 @@ func (a *App) importChatGPTFile(ctx context.Context, in ChatGPTImportInput, clie
 	return ChatGPTImportOutput{ImportOutput: ImportOutput{
 		Path: in.Path, Bytes: n, Sha256: "sha256:" + hex.EncodeToString(hash.Sum(nil)), Source: "openai_file",
 	}, MimeType: mimeType}, nil
-}
-
-func (a *App) registerChatGPTImport(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
-		Name: "import_chatgpt_file", Title: "Import attachment",
-		Description: "Save a file supplied by the host as a native attachment object into a new VPS path without overwriting.",
-		Meta:        mcp.Meta{"openai/fileParams": []string{"file"}},
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(bool)},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ChatGPTImportInput) (*mcp.CallToolResult, ChatGPTImportOutput, error) {
-		out, err := a.importChatGPTFile(ctx, in, attachmentHTTP)
-		return nil, out, err
-	})
 }

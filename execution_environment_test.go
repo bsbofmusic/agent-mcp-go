@@ -37,8 +37,10 @@ func TestExecutionFindsUserToolsWithServicePATH(t *testing.T) {
 	if err != nil || !strings.Contains(gitResult.Output, "user-git") {
 		t.Fatalf("native Git lookup disagrees with Shell: %+v %v", gitResult, err)
 	}
-	if text, err := app.gitOp(t.Context(), "", "status"); err != nil || !strings.Contains(text, "user-git") {
-		t.Fatalf("git_status lookup disagrees: %q %v", text, err)
+	// git_status was removed in v2.0.0; parityGit is the surviving direct Git
+	// entry behind shell(action=exec, cmd="git ...") and must agree with PATH.
+	if again, err := app.parityGit(t.Context(), "", "status"); err != nil || !strings.Contains(again.Output, "user-git") {
+		t.Fatalf("second git lookup disagrees: %+v %v", again, err)
 	}
 	out, failed, err := app.parityRunCommand(t.Context(), RunCommandInput{Command: "go", Args: []string{"version"}})
 	if err != nil || failed || !strings.Contains(out.Output, "user-go") {

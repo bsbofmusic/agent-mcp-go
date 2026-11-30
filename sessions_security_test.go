@@ -108,8 +108,7 @@ func TestResidentShellOutputIsIncrementalLikeCodexFree(t *testing.T) {
 
 func TestCodexFreeCommandErrorsAndCtrlCOverMCP(t *testing.T) {
 	app, _, _ := testApp(t)
-	server := mcp.NewServer(&mcp.Implementation{Name: "exec-error-fixture", Version: "1"}, nil)
-	app.registerCore(server)
+	server := newTestToolsServer(t, app)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	go server.Run(context.Background(), serverTransport)
 	client := mcp.NewClient(&mcp.Implementation{Name: "exec-error-client", Version: "1"}, nil)
@@ -119,13 +118,13 @@ func TestCodexFreeCommandErrorsAndCtrlCOverMCP(t *testing.T) {
 	}
 	defer session.Close()
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "exec_command", Arguments: map[string]any{"cmd": "exit 7", "yield_time_ms": 250},
+		Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": "exit 7", "yield_time_ms": 250},
 	})
 	if err != nil || !result.IsError {
 		t.Fatalf("exit 7 must mark result as error like CodexFree: %v %+v", err, result)
 	}
 	ongoing, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "exec_command", Arguments: map[string]any{"cmd": "sleep 8", "yield_time_ms": 250},
+		Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": "sleep 8", "yield_time_ms": 250},
 	})
 	if err != nil || ongoing.IsError || !containsAll(toolText(ongoing), "session_id") {
 		t.Fatalf("expected resumable process: %v %s", err, toolText(ongoing))
@@ -137,7 +136,7 @@ func TestCodexFreeCommandErrorsAndCtrlCOverMCP(t *testing.T) {
 		t.Fatalf("missing session handle in %s: %v", toolText(ongoing), err)
 	}
 	stop, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "write_stdin", Arguments: map[string]any{"session_id": info.SessionID, "chars": "\u0003", "yield_time_ms": 1000},
+		Name: "shell", Arguments: map[string]any{"action": "stdin", "session_id": info.SessionID, "chars": "\u0003", "yield_time_ms": 1000},
 	})
 	if err != nil || !containsAll(toolText(stop), "finished") {
 		t.Fatalf("Ctrl-C failed to stop process group: %v %s", err, toolText(stop))
@@ -174,8 +173,8 @@ func TestStatefulCrossClientCannotControlAnotherShell(t *testing.T) {
 	one, two := connect("session-owner-one"), connect("session-owner-two")
 	defer one.Close()
 	defer two.Close()
-	start, err := one.CallTool(ctx, &mcp.CallToolParams{Name: "exec_command", Arguments: map[string]any{
-		"cmd": `read answer; printf 'ANSWER:%s' "$answer"`, "yield_time_ms": 250,
+	start, err := one.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
+		"action": "exec", "cmd": `read answer; printf 'ANSWER:%s' "$answer"`, "yield_time_ms": 250,
 	}})
 	if err != nil || start.IsError {
 		t.Fatalf("owner command failed: %v %s", err, toolText(start))
@@ -186,14 +185,14 @@ func TestStatefulCrossClientCannotControlAnotherShell(t *testing.T) {
 	if err := json.Unmarshal([]byte(toolText(start)), &info); err != nil || info.SessionID < 1<<40 {
 		t.Fatalf("no secure numeric session ID: %v %s", err, toolText(start))
 	}
-	intruder, err := two.CallTool(ctx, &mcp.CallToolParams{Name: "write_stdin", Arguments: map[string]any{
-		"session_id": info.SessionID, "chars": "intruder\n", "yield_time_ms": 250,
+	intruder, err := two.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
+		"action": "stdin", "session_id": info.SessionID, "chars": "intruder\n", "yield_time_ms": 250,
 	}})
 	if err == nil && !intruder.IsError {
 		t.Fatal("a different stateful MCP client wrote into the owner's process")
 	}
-	accepted, err := one.CallTool(ctx, &mcp.CallToolParams{Name: "write_stdin", Arguments: map[string]any{
-		"session_id": info.SessionID, "chars": "owner\n", "yield_time_ms": 1000,
+	accepted, err := one.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
+		"action": "stdin", "session_id": info.SessionID, "chars": "owner\n", "yield_time_ms": 1000,
 	}})
 	if err != nil || accepted.IsError || !strings.Contains(toolText(accepted), "ANSWER:owner") {
 		t.Fatalf("owner could not resume its own shell: %v %s", err, toolText(accepted))
@@ -214,8 +213,8 @@ func TestStatelessHTTPStillResumesOpaqueShellHandles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	start, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "exec_command", Arguments: map[string]any{
-		"cmd": `read value; printf 'RESUMED:%s' "$value"`, "yield_time_ms": 250,
+	start, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
+		"action": "exec", "cmd": `read value; printf 'RESUMED:%s' "$value"`, "yield_time_ms": 250,
 	}})
 	if err != nil || start.IsError {
 		t.Fatalf("stateless shell start error: %v %s", err, toolText(start))
@@ -226,8 +225,8 @@ func TestStatelessHTTPStillResumesOpaqueShellHandles(t *testing.T) {
 	if err := json.Unmarshal([]byte(toolText(start)), &info); err != nil || info.SessionID == 0 {
 		t.Fatalf("stateless session did not return opaque handle: %v %s", err, toolText(start))
 	}
-	resumed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "write_stdin", Arguments: map[string]any{
-		"session_id": info.SessionID, "chars": "works\n", "yield_time_ms": 1000,
+	resumed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
+		"action": "stdin", "session_id": info.SessionID, "chars": "works\n", "yield_time_ms": 1000,
 	}})
 	if err != nil || resumed.IsError || !strings.Contains(toolText(resumed), "RESUMED:works") {
 		t.Fatalf("stateless session could not continue across POSTs: %v %s", err, toolText(resumed))

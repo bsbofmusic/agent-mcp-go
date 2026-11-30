@@ -13,16 +13,7 @@ import (
 
 func TestScopedPlanAndNotesIsolation(t *testing.T) {
 	app, _, _ := testApp(t)
-	server := mcp.NewServer(&mcp.Implementation{Name: "scope-test", Version: "1"}, nil)
-	app.registerCore(server)
-	app.registerParity(server)
-	c, sv := mcp.NewInMemoryTransports()
-	go server.Run(context.Background(), sv)
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "scope-client", Version: "1"}, nil).Connect(context.Background(), c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
+	session := contractClient(t, newTestToolsServer(t, app))
 	call := func(name string, args map[string]any) (string, bool) {
 		t.Helper()
 		r, e := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
@@ -31,28 +22,28 @@ func TestScopedPlanAndNotesIsolation(t *testing.T) {
 		}
 		return toolText(r), r.IsError
 	}
-	if _, bad := call("remember", map[string]any{"scope": "chat-a", "key": "secret", "value": "alpha"}); bad {
+	if _, bad := call("task_state", map[string]any{"action": "note", "scope": "chat-a", "key": "secret", "value": "alpha"}); bad {
 		t.Fatal("remember chat-a failed")
 	}
-	if _, bad := call("remember", map[string]any{"scope": "chat-b", "key": "secret", "value": "beta"}); bad {
+	if _, bad := call("task_state", map[string]any{"action": "note", "scope": "chat-b", "key": "secret", "value": "beta"}); bad {
 		t.Fatal("remember chat-b failed")
 	}
-	a, bad := call("recall", map[string]any{"scope": "chat-a"})
+	a, bad := call("brief", map[string]any{"sections": "notes", "scope": "chat-a"})
 	if bad || !containsAll(a, "alpha", "secret") {
 		t.Fatal("chat-a note inaccessible")
 	}
-	b, bad := call("recall", map[string]any{"scope": "chat-b"})
+	b, bad := call("brief", map[string]any{"sections": "notes", "scope": "chat-b"})
 	if bad || !containsAll(b, "beta", "secret") {
 		t.Fatal("chat-b note inaccessible")
 	}
 	if containsAll(a, "beta") || containsAll(b, "alpha") {
 		t.Fatal("notes crossed scopes")
 	}
-	_, bad = call("update_plan", map[string]any{"scope": "chat-a", "plan": []map[string]string{{"step": "Alpha", "status": "pending"}}})
+	_, bad = call("task_state", map[string]any{"action": "plan", "scope": "chat-a", "plan": []map[string]string{{"step": "Alpha", "status": "pending"}}})
 	if bad {
 		t.Fatal("plan-a failed")
 	}
-	_, bad = call("update_plan", map[string]any{"scope": "chat-b", "plan": []map[string]string{{"step": "Beta", "status": "completed"}}})
+	_, bad = call("task_state", map[string]any{"action": "plan", "scope": "chat-b", "plan": []map[string]string{{"step": "Beta", "status": "completed"}}})
 	if bad {
 		t.Fatal("plan-b failed")
 	}
@@ -71,15 +62,15 @@ func TestScopedPlanAndNotesIsolation(t *testing.T) {
 	}
 	// CodexFree's build_instructions includes saved task state; AMG can
 	// render the same handover for an explicit stable task scope.
-	briefA, bad := call("get_agent_brief", map[string]any{"scope": "chat-a"})
+	briefA, bad := call("brief", map[string]any{"scope": "chat-a"})
 	if bad || !containsAll(briefA, "Saved state", "alpha", "Alpha") || strings.Contains(briefA, "Beta") || strings.Contains(briefA, "beta") {
 		t.Fatal("task-a handover missing data or leaked task-b notes")
 	}
-	briefB, bad := call("get_agent_brief", map[string]any{"scope": "chat-b"})
+	briefB, bad := call("brief", map[string]any{"scope": "chat-b"})
 	if bad || !containsAll(briefB, "Saved state", "beta", "Beta") || strings.Contains(briefB, "Alpha") || strings.Contains(briefB, "alpha") {
 		t.Fatal("task-b handover missing data or leaked task-a notes")
 	}
-	briefUnknown, bad := call("get_agent_brief", map[string]any{"scope": "new-task"})
+	briefUnknown, bad := call("brief", map[string]any{"scope": "new-task"})
 	if bad || strings.Contains(briefUnknown, "Earlier task-local notes") {
 		t.Fatal("new-task brief loaded unrelated saved state")
 	}
@@ -110,28 +101,30 @@ func containsAll(source string, parts ...string) bool {
 	return true
 }
 
-// recallSession exposes the core tools over the real MCP stack so the recall
+// withNotesSection turns a legacy recall argument map into the v2 brief call:
+// brief(sections=notes) is the read-only entry for task notes and keeps the
+// scope/key/prefix filter contract identical.
+func withNotesSection(args map[string]any) map[string]any {
+	out := make(map[string]any, len(args)+1)
+	for key, value := range args {
+		out[key] = value
+	}
+	out["sections"] = "notes"
+	return out
+}
+
+// recallSession exposes the core tools over the real MCP stack so the notes
 // input schema itself is exercised, not only the Go handler.
 func recallSession(t *testing.T, app *App) *mcp.ClientSession {
 	t.Helper()
-	server := mcp.NewServer(&mcp.Implementation{Name: "recall-filter-test", Version: "1"}, nil)
-	app.registerCore(server)
-	c, sv := mcp.NewInMemoryTransports()
-	go server.Run(context.Background(), sv)
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "recall-filter-client", Version: "1"}, nil).
-		Connect(context.Background(), c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { session.Close() })
-	return session
+	return contractClient(t, newTestToolsServer(t, app))
 }
 
 // recallOutputRaw returns the raw recall text from the structured output so the
 // assertion is independent of which transport path rendered the TextContent.
 func recallOutputRaw(t *testing.T, session *mcp.ClientSession, args map[string]any) string {
 	t.Helper()
-	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "recall", Arguments: args})
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "brief", Arguments: withNotesSection(args)})
 	if err != nil {
 		t.Fatalf("recall transport: %v", err)
 	}
@@ -168,8 +161,8 @@ func TestRecallKeyAndPrefixFiltering(t *testing.T) {
 	const scope = "recall-filter-scope"
 	write := func(key, value string) {
 		t.Helper()
-		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "remember", Arguments: map[string]any{
-			"scope": scope, "key": key, "value": value,
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "task_state", Arguments: map[string]any{
+			"action": "note", "scope": scope, "key": key, "value": value,
 		}})
 		if err != nil || res.IsError {
 			t.Fatalf("remember %s: err=%v res=%s", key, err, toolText(res))
@@ -216,8 +209,8 @@ func TestRecallKeyAndPrefixFiltering(t *testing.T) {
 		}
 	})
 	t.Run("scopes_stay_isolated", func(t *testing.T) {
-		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "remember", Arguments: map[string]any{
-			"scope": scope + "-other", "key": "alpha", "value": "other-scope",
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "task_state", Arguments: map[string]any{
+			"action": "note", "scope": scope + "-other", "key": "alpha", "value": "other-scope",
 		}})
 		if err != nil || res.IsError {
 			t.Fatalf("remember in other scope: err=%v res=%s", err, toolText(res))

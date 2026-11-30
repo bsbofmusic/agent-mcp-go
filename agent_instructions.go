@@ -20,7 +20,7 @@ Work as an engineer with the checkout open: inspect current state, read files be
 
 ## Work method
 - For a single lookup, use the most specific matching tool and finish once it returns the requested evidence. For VPS tasks use this server's tools rather than checking the client's local filesystem or shell.
-- Before work that touches a managed VPS service, project, architecture, or shared module, choose the smallest matching owner Skill and read its complete SKILL.md with skills_read; use its referenced support files when instructed.
+- Before work that touches a managed VPS service, project, architecture, or shared module, choose the smallest matching owner Skill and read its complete SKILL.md with skills(action=read); use its referenced support files when instructed.
 - A Skill catalogue is listed below only when this deployment configures Skills integration. Entries are names and descriptions, not full instructions. With a catalogue present, call skills(action=list) to search the live Skills Manager when the task is outside those entries or the catalogue changed; only selected Skill bodies need reading via skills(action=read).
 - Inspect with find (list/tree/glob) and search (regex over contents), and read with read_file; both skip .gitignore paths and generated directories, so they are cheaper and safer than shell ls/find/rg. Edit with edit_file: a whole-file write or a surgical patch, with dry_run to preflight. Never overwrite unrelated user changes. Verify with tests and show_changes, then maintain the owner's project log where required.
 - Independent read-only inspections may run in a bounded client-side batch. Keep writes and dependent steps ordered; no batch execution tool is required.
@@ -39,12 +39,12 @@ Work as an engineer with the checkout open: inspect current state, read files be
 // skillsNotConfiguredNotice states an intentional deployment choice. It must not
 // read as a failure: an empty skills_root is either configured by the operator
 // or left unset on purpose, and the file, shell and Git tools work without it.
-const skillsNotConfiguredNotice = "Skills integration is not configured on this server, so no Skill catalogue is served here. This is a configuration choice, not a fault: the file, shell and Git tools work without it. Continue with those tools rather than retrying skills_list.\n"
+const skillsNotConfiguredNotice = "Skills integration is not configured on this server, so no Skill catalogue is served here. This is a configuration choice, not a fault: the file, shell and Git tools work without it. Continue with those tools rather than retrying skills(action=list).\n"
 
 // Refresh only the response owned by this request; the shared SDK server and
 // its registered tools stay unchanged across concurrent client connections.
 // Initialization gets the compact Skills index so the handshake stays small;
-// get_agent_brief still renders every full description.
+// brief still renders every full description.
 func (a *App) refreshInstructionsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		result, err := next(ctx, method, req)
@@ -69,7 +69,7 @@ func (a *App) refreshInstructionsMiddleware(next mcp.MethodHandler) mcp.MethodHa
 	}
 }
 
-// briefSections is the addressable set of get_agent_brief sections. A caller
+// briefSections is the addressable set of brief sections. A caller
 // that asks only for "saved" gets the resumed plan and notes without paying for
 // the 64 KB full Skills catalogue on every reconnect.
 var briefSections = []string{"identity", "skills", "project", "bootstrap", "saved"}
@@ -97,7 +97,7 @@ func (a *App) buildAgentInstructions() string {
 // buildAgentBrief renders the on-demand brief. sections selects which blocks
 // are included, maxBytes overrides the Skills block budget (<=0 keeps
 // max_output_bytes), and saved carries the caller's already-rendered task
-// state so this stays one function for both initialize and get_agent_brief.
+// state so this stays one function for both initialize and brief.
 func (a *App) buildAgentBrief(sections map[string]bool, maxBytes int, saved, directory string) string {
 	cfg := a.config.Get()
 	var out strings.Builder
@@ -136,9 +136,9 @@ func (a *App) buildAgentBrief(sections map[string]bool, maxBytes int, saved, dir
 	skills, err := a.listCanonicalSkills("")
 	switch {
 	case err != nil:
-		out.WriteString("Canonical Skills Manager could not be read; use skills_list to confirm the current state.\n")
+		out.WriteString("Canonical Skills Manager could not be read; use skills(action=list) to confirm the current state.\n")
 	case len(skills.Skills) == 0:
-		out.WriteString("No Skills found; use skills_list when a matching owner is expected.\n")
+		out.WriteString("No Skills found; use skills(action=list) when a matching owner is expected.\n")
 	default:
 		totalBytes, included := 0, 0
 		for _, sk := range skills.Skills {
@@ -157,9 +157,9 @@ func (a *App) buildAgentBrief(sections map[string]bool, maxBytes int, saved, dir
 			}
 			if totalBytes+spine.Len() <= budget {
 				out.WriteString(spine.String())
-				fmt.Fprintf(&out, "- [Catalogue preview: %d of %d described; remaining names listed above. Call skills_list for full descriptions.]\n", included, len(skills.Skills))
+				fmt.Fprintf(&out, "- [Catalogue preview: %d of %d described; remaining names listed above. Call skills(action=list) for full descriptions.]\n", included, len(skills.Skills))
 			} else {
-				fmt.Fprintf(&out, "- [Catalogue preview: %d of %d; max_output_bytes reached; call skills_list for the complete inventory.]\n", included, len(skills.Skills))
+				fmt.Fprintf(&out, "- [Catalogue preview: %d of %d; max_output_bytes reached; call skills(action=list) for the complete inventory.]\n", included, len(skills.Skills))
 			}
 		}
 	}
@@ -244,11 +244,11 @@ func (a *App) writeSkillsIndex(out *strings.Builder, cfg Config, remaining *int)
 	skills, err := a.listCanonicalSkills("")
 	switch {
 	case err != nil:
-		appendBounded(stage, "Canonical Skills Manager could not be read; use skills_list to confirm the current state.\n", &budget)
+		appendBounded(stage, "Canonical Skills Manager could not be read; use skills(action=list) to confirm the current state.\n", &budget)
 		commitSection(out, stage, remaining)
 		return
 	case len(skills.Skills) == 0:
-		appendBounded(stage, "No Skills found; use skills_list when a matching owner is expected.\n", &budget)
+		appendBounded(stage, "No Skills found; use skills(action=list) when a matching owner is expected.\n", &budget)
 		commitSection(out, stage, remaining)
 		return
 	}
@@ -265,7 +265,7 @@ func (a *App) writeSkillsIndex(out *strings.Builder, cfg Config, remaining *int)
 	const spineHeaderBudget, spineNoticeBudget = 96, 160
 	// The prose note is only affordable when a name can follow it. Otherwise
 	// the section would spend its bytes explaining a list it could not print.
-	note := "Compact index: descriptions are shortened and the list is capped, but every Skill name is present. Call skills_list for full descriptions and skills_read for a body.\n\n"
+	note := "Compact index: descriptions are shortened and the list is capped, but every Skill name is present. Call skills(action=list) for full descriptions and skills(action=read) for a body.\n\n"
 	if budget-len(note) >= len(names[0])+spineHeaderBudget+spineNoticeBudget {
 		appendBounded(stage, note, &budget)
 	}
@@ -294,7 +294,7 @@ func (a *App) writeSkillsIndex(out *strings.Builder, cfg Config, remaining *int)
 
 	if included < len(skills.Skills) {
 		header := fmt.Sprintf("\nNames only (descriptions omitted for %d of %d Skills):\n", len(skills.Skills)-included, len(skills.Skills))
-		notice := fmt.Sprintf("[%d of %d Skill names omitted; raise initialize_max_bytes or call skills_list.]\n", len(skills.Skills)-included, len(skills.Skills))
+		notice := fmt.Sprintf("[%d of %d Skill names omitted; raise initialize_max_bytes or call skills(action=list).]\n", len(skills.Skills)-included, len(skills.Skills))
 		// Header and notice are charged before any name: a spine without its
 		// header reads like a broken list, and a spine without its notice
 		// reads like a complete catalogue.
@@ -315,7 +315,7 @@ func (a *App) writeSkillsIndex(out *strings.Builder, cfg Config, remaining *int)
 		}
 		appendBounded(stage, spine.String(), &budget)
 		if omitted > 0 {
-			notice = fmt.Sprintf("[%d of %d Skill names omitted; raise initialize_max_bytes or call skills_list.]\n", omitted, len(skills.Skills))
+			notice = fmt.Sprintf("[%d of %d Skill names omitted; raise initialize_max_bytes or call skills(action=list).]\n", omitted, len(skills.Skills))
 		} else {
 			notice = ""
 		}
@@ -336,7 +336,7 @@ func commitSection(out *strings.Builder, stage *strings.Builder, remaining *int)
 		*remaining -= len(text)
 		return
 	}
-	const notice = "\n[Skills index truncated to fit initialize_max_bytes; call skills_list for the complete inventory.]\n"
+	const notice = "\n[Skills index truncated to fit initialize_max_bytes; call skills(action=list) for the complete inventory.]\n"
 	keep := *remaining - len(notice)
 	if keep < 0 {
 		keep = 0
@@ -350,7 +350,7 @@ func commitSection(out *strings.Builder, stage *strings.Builder, remaining *int)
 // skillsNoticeReserve is the byte tail kept for the Skills omission notice.
 const skillsNoticeReserve = 200
 
-const skillsOmittedNotice = "\n[Skills index omitted: initialize_max_bytes was exhausted before the catalogue; call skills_list for the complete inventory.]\n"
+const skillsOmittedNotice = "\n[Skills index omitted: initialize_max_bytes was exhausted before the catalogue; call skills(action=list) for the complete inventory.]\n"
 
 // publishSkillsNotice writes the omission notice into whatever budget is left.
 func publishSkillsNotice(out *strings.Builder, remaining *int) {
@@ -416,7 +416,7 @@ func (a *App) writeProjectInstructionsBudgeted(out *strings.Builder, cfg Config,
 	if doc.Content == "" {
 		return
 	}
-	const notice = "\n[Project instructions truncated; call get_project_doc or read_file.]"
+	const notice = "\n[Project instructions truncated; call brief(sections=project) or read_file.]"
 	// Reserve this section's own notice and the Skills section's one-line
 	// notice, so project rules can never eat the whole document and leave the
 	// catalogue silently missing.
