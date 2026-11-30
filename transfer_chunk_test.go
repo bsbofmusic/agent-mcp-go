@@ -217,8 +217,11 @@ func TestTransferBoundaryImageCapAndInternalAlias(t *testing.T) {
 	if e != nil || result.IsError {
 		t.Fatalf("5MiB image or internal alias rejected: %v", e)
 	}
-	if len(result.Content) != 1 || result.StructuredContent != nil {
+	if len(result.Content) != 1 {
 		t.Fatal("image-only content contract changed")
+	}
+	if _, ok := result.Content[0].(*mcp.ImageContent); !ok {
+		t.Fatalf("read_file did not return a native image block: %#v", result.Content[0])
 	}
 	file, e := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if e != nil {

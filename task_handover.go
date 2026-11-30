@@ -88,7 +88,7 @@ func (a *App) renderHandover(dir string) string {
 	if !hasState {
 		return ""
 	}
-	const tail = "\n[Task handover truncated; call recall or inspect the saved plan in this scope.]"
+	const tail = "\n[Task handover truncated; call brief(sections=notes) or inspect the saved plan in this scope.]"
 	bounded, cut := truncateUTF8(out.String(), max(0, a.config.Get().MaxOutputBytes-len(tail)))
 	if cut {
 		bounded += tail

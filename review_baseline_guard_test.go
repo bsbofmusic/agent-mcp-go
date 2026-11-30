@@ -168,7 +168,7 @@ func TestReviewBaselineTimeoutDegradesWithoutBlocking(t *testing.T) {
 	app.requestLogger = log.New(&logs, "", 0)
 
 	started := time.Now()
-	callStatelessTool(t, srv, token, "exec_command", map[string]any{"cmd": "true", "workdir": repo})
+	callStatelessTool(t, srv, token, "shell", map[string]any{"action": "exec", "cmd": "true", "workdir": repo})
 	if elapsed := time.Since(started); elapsed > 10*time.Second {
 		t.Fatalf("mutation blocked %s on the review baseline; want a bounded wait", elapsed)
 	}
@@ -190,7 +190,7 @@ func TestReviewBaselineTimeoutDegradesWithoutBlocking(t *testing.T) {
 	// the cheap path without retrying `git add -A`.
 	reviewGit(t, repo, "update-ref", "-d", ref)
 	started = time.Now()
-	callStatelessTool(t, srv, token, "exec_command", map[string]any{"cmd": "true", "workdir": repo})
+	callStatelessTool(t, srv, token, "shell", map[string]any{"action": "exec", "cmd": "true", "workdir": repo})
 	if elapsed := time.Since(started); elapsed > 3*time.Second {
 		t.Fatalf("cooldown mutation blocked %s; want the degraded path", elapsed)
 	}
@@ -212,8 +212,8 @@ func TestReviewBaselineSkipPathsUsesHeadTree(t *testing.T) {
 	if _, err := app.config.Update(SettingsInput{ReviewBaselineSkipPaths: &skip}); err != nil {
 		t.Fatal(err)
 	}
-	callStatelessTool(t, srv, token, "write_file", map[string]any{
-		"path": filepath.Join(repo, "agent.txt"), "content": "agent\n",
+	callStatelessTool(t, srv, token, "edit_file", map[string]any{
+		"mode": "write", "path": filepath.Join(repo, "agent.txt"), "content": "agent\n",
 	})
 	if attempts := countAddAttempts(t, logPath); attempts != 0 {
 		t.Fatalf("skip_paths project still ran the full snapshot %d time(s)", attempts)
@@ -227,14 +227,14 @@ func TestReviewBaselineSkipPathsUsesHeadTree(t *testing.T) {
 	}
 }
 
-// run_command carries its directory in workdir; the review baseline must read
-// that field instead of the previous hard-coded empty string.
-func TestRunCommandBaselineUsesWorkdir(t *testing.T) {
+// shell action=argv carries its directory in workdir; the review baseline must
+// read that field instead of the previous hard-coded empty string.
+func TestShellArgvBaselineUsesWorkdir(t *testing.T) {
 	app, srv, token := testApp(t)
 	repo := initReviewRepo(t, app, "workdir-project")
-	callStatelessTool(t, srv, token, "run_command", map[string]any{"command": "true", "workdir": repo})
+	callStatelessTool(t, srv, token, "shell", map[string]any{"action": "argv", "command": "true", "workdir": repo})
 	if ref := projectOpenRef(t, repo); ref == "" {
-		t.Fatal("run_command did not capture a baseline in its workdir")
+		t.Fatal("shell action=argv did not capture a baseline in its workdir")
 	}
 }
 
@@ -262,8 +262,7 @@ func TestShowChangesSnapshotTimeoutReturnsBoundedError(t *testing.T) {
 	app.requestLogger = log.New(&logs, "", 0)
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "review-timeout-test", Version: "1"}, nil)
-	app.registerParity(server)
-	app.registerReviewUI(server)
+	app.registerAllTools(server)
 	ct, st := mcp.NewInMemoryTransports()
 	go server.Run(ctx, st)
 	client, err := mcp.NewClient(&mcp.Implementation{Name: "review-timeout-client", Version: "1"}, nil).Connect(ctx, ct, nil)
@@ -327,5 +326,50 @@ func assertStalledGitExited(t *testing.T, pidPath string) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+	}
+}
+
+// TestDegradedBaselineCanUpgrade is the regression for a repository pinned to a
+// HEAD-only baseline: returning early on any existing ref meant a skipped or
+// timed-out snapshot could never be replaced, and every later review reported
+// "no changes" against the current commit.
+func TestDegradedBaselineCanUpgrade(t *testing.T) {
+	app, _, _ := testApp(t)
+	repo := initReviewRepo(t, app, "upgrade-project")
+	ctx := context.Background()
+	skip := []string{repo}
+	if _, err := app.config.Update(SettingsInput{ReviewBaselineSkipPaths: &skip}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.captureProjectBaseline(ctx, nil, "upgrade-scope", repo); err != nil {
+		t.Fatal(err)
+	}
+	state, err := app.existingScopeStatePath(nil, "upgrade-scope", "last-review.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := reviewRef(state, repo, ".") + "project-open"
+	tree := func() string {
+		out, err := app.parityGit(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{tree}")
+		if err != nil {
+			t.Fatalf("baseline ref missing: %v", err)
+		}
+		return strings.TrimSpace(out.Output)
+	}
+	degraded := tree()
+
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("two\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.config.Update(SettingsInput{ReviewBaselineSkipPaths: &[]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	// The cooldown is process-local and was never armed for a skip path, so the
+	// next capture should take a real snapshot and replace the cheap tree.
+	if err := app.captureProjectBaseline(ctx, nil, "upgrade-scope", repo); err != nil {
+		t.Fatal(err)
+	}
+	if upgraded := tree(); upgraded == degraded {
+		t.Fatal("degraded baseline was never upgraded")
 	}
 }

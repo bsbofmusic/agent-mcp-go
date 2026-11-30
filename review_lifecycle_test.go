@@ -75,7 +75,7 @@ func testReviewDirtyBaseline(t *testing.T, native, committed bool) {
 		}
 		return result
 	}
-	call("write_file", map[string]any{"path": path, "content": "user-existing\nagent-new\n"})
+	call("edit_file", map[string]any{"mode": "write", "path": path, "content": "user-existing\nagent-new\n"})
 	review := call("show_changes", map[string]any{"directory": repo, "since": "project_open", "advance": false})
 	encoded, _ := json.Marshal(review)
 	if strings.Contains(string(encoded), "-committed") || strings.Contains(string(encoded), "+user-existing") || !strings.Contains(string(encoded), "+agent-new") {

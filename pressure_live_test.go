@@ -50,15 +50,15 @@ func TestLiveIsolationAndConcurrentClients(t *testing.T) {
 				return
 			}
 			if id == 0 {
-				bad, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp_get_tool", Arguments: map[string]any{
-					"source": "route-that-must-not-exist", "tool": "search_memory",
+				bad, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{
+					"action": "schema", "source": "route-that-must-not-exist", "tool": "search_memory",
 				}})
 				if err == nil && !bad.IsError {
 					errs <- fmt.Errorf("invalid MCP route unexpectedly accepted")
 					return
 				}
 			}
-			good, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_environment", Arguments: map[string]any{}})
+			good, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "brief", Arguments: map[string]any{}})
 			if err != nil || good.IsError {
 				errs <- fmt.Errorf("healthy tool failed after broken route %d: %v", id, err)
 				return

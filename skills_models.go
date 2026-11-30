@@ -444,7 +444,7 @@ func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
 			fmt.Fprintf(&b, "\nOther files in this skill, readable with resource=<path>: %s\n", strings.Join(files, ", "))
 		}
 		if omitted {
-			b.WriteString("[Support file index incomplete; use list_directory or glob.]\n")
+			b.WriteString("[Support file index incomplete; use find(mode=list) or find(mode=glob).]\n")
 		}
 	}
 	return SkillReadOut{Content: b.String()}, nil

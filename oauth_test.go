@@ -210,7 +210,7 @@ func TestOAuthGeminiStaticClientFlow(t *testing.T) {
 
 		session := oauthMCPInitialize(t, client, base, accessToken)
 		oauthMCPList(t, client, base, accessToken, session)
-		oauthMCPTool(t, client, base, accessToken, session, "get_environment")
+		oauthMCPTool(t, client, base, accessToken, session, "brief")
 
 		t.Run("client_secret_post is accepted too", func(t *testing.T) {
 			postVerifier, postChallenge := oauthPKCEPair()
@@ -357,7 +357,7 @@ func TestOAuthGeminiZeroConfigDCRFlow(t *testing.T) {
 	}
 
 	session := oauthMCPInitialize(t, client, base, accessToken)
-	oauthMCPTool(t, client, base, accessToken, session, "get_environment")
+	oauthMCPTool(t, client, base, accessToken, session, "brief")
 
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}, "client_id": {clientID}}
 	response = oauthSend(t, client, http.MethodPost, base+"/oauth/token", oauthFormContentType, form.Encode(), nil)
@@ -1096,7 +1096,7 @@ func TestOAuthConfidentialWithoutPKCEAndQueryIsolation(t *testing.T) {
 		t.Fatalf("empty access_token in %v", tokens)
 	}
 	session := oauthMCPInitialize(t, client, base, accessToken)
-	oauthMCPTool(t, client, base, accessToken, session, "get_agent_brief")
+	oauthMCPTool(t, client, base, accessToken, session, "brief")
 }
 
 func TestOAuthGeminiSixRedirectDCRAndDiscoveryProbes(t *testing.T) {

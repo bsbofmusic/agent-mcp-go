@@ -136,7 +136,7 @@ func resolveConfigPath(c Config, requested string) (string, error) {
 	return resolveWorkPath(c.WorkRoot, requested)
 }
 
-// Same 1024-based compact sizes as CodexFree's list_directory.
+// Same 1024-based compact sizes CodexFree used for its directory listing.
 func codexSize(bytes int64) string {
 	if bytes < 1024 {
 		return fmt.Sprintf("%dB", bytes)

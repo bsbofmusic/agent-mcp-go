@@ -44,7 +44,7 @@ func (seen *reconnectRequests) record(r *http.Request) bool {
 		// The v2 surface advertises edit_file for this write. Accept whichever
 		// name the client's catalogue offers so the injected fault still lands
 		// on the real mutating call.
-		if rpc.Params.Name == "write_file" || rpc.Params.Name == "edit_file" {
+		if rpc.Params.Name == "edit_file" {
 			seen.writes.Add(1)
 			return true
 		}

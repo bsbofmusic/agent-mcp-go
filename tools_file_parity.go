@@ -145,7 +145,7 @@ func (a *App) exportFile(ctx context.Context, in ExportInput) (ExportOutput, err
 }
 func (a *App) importFile(ctx context.Context, in ImportInput) (ImportOutput, error) {
 	if !strings.HasPrefix(in.File, "staged:") {
-		return ImportOutput{}, errors.New("expected a legacy staged:<name> reference already placed by an operator in state_dir/staged; generic clients upload directly to a work_root target with transfer_prepare")
+		return ImportOutput{}, errors.New("expected a staged:<name> reference already placed by an operator in state_dir/staged; generic clients upload directly to a work_root target with file_transfer(action=prepare)")
 	}
 	id := strings.TrimPrefix(in.File, "staged:")
 	if id == "" || id != filepath.Base(id) || strings.Contains(id, "..") {
@@ -219,22 +219,32 @@ func (a *App) importFile(ctx context.Context, in ImportInput) (ImportOutput, err
 }
 
 type HostImportInput struct {
-	File  json.RawMessage `json:"file"`
-	Path  string          `json:"path"`
-	Scope string          `json:"scope,omitempty"`
+	File  any    `json:"file"`
+	Path  string `json:"path"`
+	Scope string `json:"scope,omitempty"`
 }
 
+// importHostFile accepts the two shapes a host can actually send: the portable
+// "staged:<name>" reference as a JSON string, or a native file object. The
+// field is `any` rather than json.RawMessage because the SDK derives the wire
+// schema from the Go type: json.RawMessage is advertised as
+// {type: ["null","array"]}, which rejects both real shapes before the handler
+// ever runs. The union stays documented and is validated here instead.
 func (a *App) importHostFile(ctx context.Context, in HostImportInput, client *http.Client) (ChatGPTImportOutput, error) {
 	if strings.TrimSpace(in.Path) == "" {
 		return ChatGPTImportOutput{}, errors.New("attachment destination must be a new workspace file")
 	}
+	raw, err := json.Marshal(in.File)
+	if err != nil {
+		return ChatGPTImportOutput{}, errors.New("file must be a native file object or staged:<name> reference")
+	}
 	var staged string
-	if json.Unmarshal(in.File, &staged) == nil {
+	if json.Unmarshal(raw, &staged) == nil {
 		out, err := a.importFile(ctx, ImportInput{File: staged, Path: in.Path, Scope: in.Scope})
 		return ChatGPTImportOutput{ImportOutput: out}, err
 	}
 	var fields map[string]*string
-	if err := json.Unmarshal(in.File, &fields); err != nil || fields == nil || fields["download_url"] == nil || fields["file_id"] == nil {
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil || fields["download_url"] == nil || fields["file_id"] == nil {
 		return ChatGPTImportOutput{}, errors.New("file must be a native file object or staged:<name> reference")
 	}
 	for key, value := range fields {

@@ -239,12 +239,12 @@ func TestExecutionLifecycleBinarySIGTERM(t *testing.T) {
 	defer client.Close()
 	readyCtx, readyCancel := context.WithTimeout(ctx, time.Second)
 	defer readyCancel()
-	result, err := client.CallTool(readyCtx, &mcp.CallToolParams{Name: "exec_command", Arguments: map[string]any{"cmd": `printf '%s\n' "$$"; exec sleep 30`, "yield_time_ms": 10, "timeout_seconds": 2}})
+	result, err := client.CallTool(readyCtx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": `printf '%s\n' "$$"; exec sleep 30`, "yield_time_ms": 10, "timeout_seconds": 2}})
 	if err != nil || result.IsError {
 		t.Fatalf("start shell: %v %+v", err, result)
 	}
 	var command CommandOutput
-	if err := json.Unmarshal([]byte(toolText(result)), &command); err != nil {
+	if err := json.Unmarshal([]byte(mustContractJSON(t, result.StructuredContent)), &command); err != nil {
 		t.Fatal(err)
 	}
 	output := command.Output
@@ -252,11 +252,11 @@ func TestExecutionLifecycleBinarySIGTERM(t *testing.T) {
 		if command.SessionID <= 0 {
 			t.Fatalf("shell fixture missing session: %+v", command)
 		}
-		result, err = client.CallTool(readyCtx, &mcp.CallToolParams{Name: "write_stdin", Arguments: map[string]any{"session_id": command.SessionID, "chars": "", "yield_time_ms": 50}})
+		result, err = client.CallTool(readyCtx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{"action": "stdin", "session_id": command.SessionID, "chars": "", "yield_time_ms": 50}})
 		if err != nil || result.IsError {
 			t.Fatalf("read shell fixture PID: %v %+v", err, result)
 		}
-		if err := json.Unmarshal([]byte(toolText(result)), &command); err != nil {
+		if err := json.Unmarshal([]byte(mustContractJSON(t, result.StructuredContent)), &command); err != nil {
 			t.Fatal(err)
 		}
 		output += command.Output

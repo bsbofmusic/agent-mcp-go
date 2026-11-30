@@ -521,7 +521,8 @@ func TestV113RememberDeletesWithEmptyValue(t *testing.T) {
 	root := t.TempDir()
 	app := newTestAppWithConfig(t, baseTestConfig(t, root, root))
 	server := mcp.NewServer(&mcp.Implementation{Name: "v113-remember-delete", Version: "1"}, nil)
-	app.registerCore(server)
+	app.registerTaskState(server)
+	app.registerBrief(server)
 	client := contractClient(t, server)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -547,39 +548,48 @@ func TestV113RememberDeletesWithEmptyValue(t *testing.T) {
 	if names["forget"] {
 		t.Fatal("the extra forget tool must not be registered")
 	}
-	if !names["remember"] || !names["recall"] {
-		t.Fatalf("remember/recall missing from the tool surface: %v", names)
+	// v2 has no standalone remember/recall: writing is task_state(action=note)
+	// and reading is brief(sections=notes), so the surface must expose exactly
+	// those two and neither retired name.
+	if names["remember"] || names["recall"] {
+		t.Fatalf("retired remember/recall are still advertised: %v", names)
 	}
-	if !strings.Contains(descriptions["remember"], "empty value") {
-		t.Fatalf("remember description does not document empty-value deletion: %s", descriptions["remember"])
+	if !names["task_state"] || !names["brief"] {
+		t.Fatalf("task_state/brief missing from the tool surface: %v", names)
+	}
+	if !strings.Contains(descriptions["task_state"], "empty value") {
+		t.Fatalf("task_state description does not document empty-value deletion: %s", descriptions["task_state"])
+	}
+	note := func(scope, key, value string) *mcp.CallToolResult {
+		return call("task_state", map[string]any{"action": "note", "scope": scope, "key": key, "value": value})
 	}
 
-	if result := call("remember", map[string]any{"scope": "task-a", "key": "alpha", "value": "ALPHA"}); result.IsError {
-		t.Fatalf("remember failed: %s", toolText(result))
+	if result := note("task-a", "alpha", "ALPHA"); result.IsError {
+		t.Fatalf("task_state note failed: %s", toolText(result))
 	}
-	if result := call("remember", map[string]any{"scope": "task-a", "key": "beta", "value": "BETA"}); result.IsError {
-		t.Fatalf("remember failed: %s", toolText(result))
+	if result := note("task-a", "beta", "BETA"); result.IsError {
+		t.Fatalf("task_state note failed: %s", toolText(result))
 	}
-	result := call("remember", map[string]any{"scope": "task-a", "key": "alpha", "value": ""})
+	result := note("task-a", "alpha", "")
 	if result.IsError {
 		t.Fatalf("empty-value deletion failed: %v %s", result.IsError, toolText(result))
 	}
-	notes := call("recall", map[string]any{"scope": "task-a"})
+	notes := call("brief", map[string]any{"sections": "notes", "scope": "task-a"})
 	if notes.IsError {
-		t.Fatalf("recall failed: %s", toolText(notes))
+		t.Fatalf("brief notes failed: %s", toolText(notes))
 	}
 	if strings.Contains(toolText(notes), "ALPHA") || !strings.Contains(toolText(notes), "BETA") {
 		t.Fatalf("empty-value deletion did not remove exactly one note: %s", toolText(notes))
 	}
 	// Deleting an unknown key is a no-op, not an error.
-	result = call("remember", map[string]any{"scope": "task-a", "key": "missing", "value": ""})
+	result = note("task-a", "missing", "")
 	if result.IsError {
 		t.Fatalf("empty-value deletion of an unknown key failed: %v %s", result.IsError, toolText(result))
 	}
 	// A blank key stays invalid, with or without a value.
-	result = call("remember", map[string]any{"scope": "task-a", "key": "", "value": ""})
+	result = note("task-a", "", "")
 	if !result.IsError {
-		t.Fatal("remember accepted an empty key")
+		t.Fatal("task_state accepted an empty note key")
 	}
 }
 
@@ -615,12 +625,12 @@ func TestV113EphemeralSessionMarker(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	client := handoverHTTPClient(t, ctx, app, web, strings.TrimSpace(string(tokenBytes)), "/mcp")
-	result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "remember", Arguments: map[string]any{"key": "session-note", "value": "SESSION"}})
+	result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "task_state", Arguments: map[string]any{"action": "note", "key": "session-note", "value": "SESSION"}})
 	if err != nil {
-		t.Fatalf("remember call failed: %v", err)
+		t.Fatalf("task_state note call failed: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("remember failed: %s", toolText(result))
+		t.Fatalf("task_state note failed: %s", toolText(result))
 	}
 	scopes := filepath.Join(app.config.Get().StateDir, "scopes")
 	entries, err := os.ReadDir(scopes)
@@ -658,12 +668,12 @@ func TestV113ReadRefreshesEphemeralMarker(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	client := handoverHTTPClient(t, ctx, app, web, strings.TrimSpace(string(tokenBytes)), "/mcp")
-	result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "remember", Arguments: map[string]any{"key": "session-note", "value": "SESSION"}})
+	result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "task_state", Arguments: map[string]any{"action": "note", "key": "session-note", "value": "SESSION"}})
 	if err != nil {
-		t.Fatalf("remember call failed: %v", err)
+		t.Fatalf("task_state note call failed: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("remember failed: %s", toolText(result))
+		t.Fatalf("task_state note failed: %s", toolText(result))
 	}
 
 	scopes := filepath.Join(app.config.Get().StateDir, "scopes")
@@ -692,7 +702,7 @@ func TestV113ReadRefreshesEphemeralMarker(t *testing.T) {
 		}
 	}
 
-	notes, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "recall", Arguments: map[string]any{}})
+	notes, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "brief", Arguments: map[string]any{"sections": "notes"}})
 	if err != nil {
 		t.Fatalf("recall call failed: %v", err)
 	}

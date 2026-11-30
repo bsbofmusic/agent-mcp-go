@@ -31,7 +31,7 @@ type GrepInput struct {
 }
 
 // CodexFree v1.9.1 src/ignore_rules.rs default names. Share the same
-// lightweight defaults across tree, list_directory, glob and grep.
+// lightweight defaults across the tree, directory, glob and content search paths.
 var defaultIgnoredNames = map[string]bool{
 	"node_modules": true, ".git": true, "dist": true, "build": true,
 	"out": true, ".next": true, ".nuxt": true, ".svelte-kit": true,

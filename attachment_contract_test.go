@@ -19,6 +19,30 @@ import (
 // Validate the published JSON, after the SDK and all tools/list middleware.
 // OpenAI fileParams may refer only to file objects or arrays of those objects.
 // A portable object/string union must not be advertised as a host file input.
+// v2ToolSurfaceNames is the complete published tool surface in v2.0.0. Tests
+// compare against this set instead of a count, so an accidental extra or
+// renamed tool fails on the name that changed rather than on the size.
+var v2ToolSurfaceNames = []string{
+	"brief", "edit_file", "file_transfer", "find", "import_attachment", "mcp",
+	"read_file", "search", "settings", "shell", "show_changes", "skills", "task_state",
+}
+
+// assertV2ToolSurface requires the catalog key set to be exactly the v2 tool
+// surface: no legacy name survives and no new tool is advertised unchallenged.
+func assertV2ToolSurface(t *testing.T, catalog map[string]map[string]any) {
+	t.Helper()
+	names := make([]string, 0, len(catalog))
+	for name := range catalog {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	want := append([]string(nil), v2ToolSurfaceNames...)
+	sort.Strings(want)
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("wire catalog drifted from the v2 surface:\n got %v\nwant %v", names, want)
+	}
+}
+
 // assertAttachmentCatalog pins the v2 attachment contract: import_attachment
 // carries the host file contract alone, and the merged transfer tool
 // deliberately takes an untyped file field so a host never validates a union
@@ -205,6 +229,7 @@ func TestAttachmentCatalogActualWire(t *testing.T) {
 				catalog[name] = tool
 			}
 			t.Logf("actual %s wire catalog: %d tools", endpoint, len(catalog))
+			assertV2ToolSurface(t, catalog)
 			assertAttachmentCatalog(t, catalog)
 		})
 	}

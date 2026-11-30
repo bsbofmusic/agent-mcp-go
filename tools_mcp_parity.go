@@ -15,10 +15,9 @@ type SourceQuery struct {
 	Limit int    `json:"limit,omitempty"`
 }
 type SearchMCPInput struct {
-	Query        string `json:"query,omitempty" jsonschema:"Optional literal name/description filter when source is selected; required for unscoped fallback."`
-	Source       string `json:"source,omitempty" jsonschema:"Module identifier that scopes this call to one live MCP module; when set, the query is optional."`
-	Limit        int    `json:"limit,omitempty"`
-	ForceRefresh bool   `json:"force_refresh,omitempty" jsonschema:"Compatibility input; directory requests are always fresh."`
+	Query  string `json:"query,omitempty" jsonschema:"Optional literal name/description filter when source is selected; required for unscoped fallback."`
+	Source string `json:"source,omitempty" jsonschema:"Module identifier that scopes this call to one live MCP module; when set, the query is optional."`
+	Limit  int    `json:"limit,omitempty"`
 }
 type GetMCPInput struct {
 	Source string `json:"source"`
@@ -118,7 +117,7 @@ func selectSource(sources []UpstreamSource, id string) (UpstreamSource, error) {
 			return source, nil
 		}
 	}
-	return UpstreamSource{}, errors.New("unknown MCP route source; call mcp_list_sources")
+	return UpstreamSource{}, errors.New("unknown MCP route source; call mcp(action=sources) to list the live modules")
 }
 
 func moduleErrorKind(err error) string {
@@ -251,7 +250,7 @@ func moduleSummaries(source string, tools []json.RawMessage) []SearchMatch {
 func (a *App) searchRouteTools(ctx context.Context, in SearchMCPInput) (SearchMCPOut, error) {
 	query := strings.ToLower(strings.TrimSpace(in.Query))
 	if in.Source == "" && query == "" {
-		return SearchMCPOut{}, errors.New("query is required without source; select a module with mcp_list_sources")
+		return SearchMCPOut{}, errors.New("query is required without source; select a module with mcp(action=sources)")
 	}
 	if in.Limit < 0 {
 		return SearchMCPOut{}, errors.New("limit must be nonnegative")
@@ -295,7 +294,7 @@ func (a *App) searchRouteTools(ctx context.Context, in SearchMCPInput) (SearchMC
 		matches = matches[:in.Limit]
 	}
 	out.Matches, out.Query, out.Source = matches, in.Query, in.Source
-	out.Hint = "Fresh canonical helper summaries, ordered by source/name; score=1 is compatibility only. Query is a literal name/description filter. Select a module before listing tools; use mcp_get_tool for an exact schema. force_refresh is accepted for compatibility; no directory cache is retained."
+	out.Hint = "Fresh canonical helper summaries, ordered by source/name; score=1 is compatibility only. Query is a literal name/description filter. Select a module before listing tools; use mcp(action=schema) for an exact upstream schema. Every listing is read fresh; no directory cache is retained."
 	return out, nil
 }
 

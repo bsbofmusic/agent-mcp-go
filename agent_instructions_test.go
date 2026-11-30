@@ -106,7 +106,7 @@ func TestUnconfiguredSkillsAndMCPStayClearlyUsable(t *testing.T) {
 		}
 		for _, forbidden := range []string{
 			"currently unavailable",
-			"retrying skills(action=list)",
+			"use skills(action=list) to retry",
 			"agent OS user",
 			"Obsidian brain/",
 			"raw/transcripts/agentsview/",
@@ -512,7 +512,10 @@ func TestBootstrapAgentBriefNormalizesWithinSectionBudget(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
 				t.Fatal(err)
 			}
-			brief := handoverOK(t, ctx, client, "brief", map[string]any{"scope": "AMG-BOOTSTRAP-FRESH"}, "")
+			// bootstrap is not in the default section set any more, so it has to
+			// be asked for explicitly; saved and skills stay for the ordering
+			// assertions below.
+			brief := handoverOK(t, ctx, client, "brief", map[string]any{"scope": "AMG-BOOTSTRAP-FRESH", "sections": "saved,skills,bootstrap"}, "")
 			beforeHeading, afterHeading, ok := strings.Cut(brief, heading)
 			if !ok {
 				t.Fatal("bootstrap section heading missing")
@@ -568,7 +571,7 @@ func TestBootstrapAgentBriefRefreshesAfterMCPSettingsUpdate(t *testing.T) {
 		{newPath, "NEW_BOOTSTRAP_MARKER", "OLD_BOOTSTRAP_MARKER"},
 	} {
 		handoverOK(t, ctx, client, "settings", map[string]any{"bootstrap_files": []string{tc.path}}, "")
-		brief := handoverOK(t, ctx, client, "brief", map[string]any{}, "")
+		brief := handoverOK(t, ctx, client, "brief", map[string]any{"sections": "bootstrap"}, "")
 		if !strings.Contains(brief, tc.want) || strings.Contains(brief, tc.absent) {
 			t.Fatalf("brief after settings should include %q and omit %q", tc.want, tc.absent)
 		}

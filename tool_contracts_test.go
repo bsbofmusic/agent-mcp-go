@@ -121,9 +121,12 @@ func mustContractJSON(t *testing.T, v any) string {
 
 func TestToolContractsListCopiesAndAnnotations(t *testing.T) {
 	schema := map[string]any{"type": "object", "properties": map[string]any{"output": map[string]any{"type": "string"}}, "required": []any{"output"}, "additionalProperties": false}
+	// The middleware resolves annotations by tool name, so the fixture uses the
+	// real names of the merged surface; a renamed fixture would silently assert
+	// nothing.
 	original := &mcp.ListToolsResult{Tools: []*mcp.Tool{
 		{Name: "read_file", OutputSchema: schema, Meta: mcp.Meta{"keep": "metadata"}},
-		{Name: "mcp_call_tool"}, {Name: "mcp_search_tools"}, {Name: "import_host_file"}, {Name: "export_host_file"},
+		{Name: "shell"}, {Name: "skills"}, {Name: "import_attachment"}, {Name: "show_changes"},
 	}}
 	before := mustContractJSON(t, original)
 	next := func(context.Context, string, mcp.Request) (mcp.Result, error) { return original, nil }
@@ -145,7 +148,8 @@ func TestToolContractsListCopiesAndAnnotations(t *testing.T) {
 			index                               int
 			read, destructive, idempotent, open bool
 		}{
-			{1, false, true, false, true}, {2, true, false, true, false}, {3, false, false, false, true}, {4, true, false, false, false},
+			// shell, skills, import_attachment, show_changes
+			{1, false, true, false, true}, {2, true, false, true, false}, {3, false, false, false, true}, {4, false, false, false, false},
 		} {
 			a := got.Tools[tc.index].Annotations
 			if a == nil || a.ReadOnlyHint != tc.read || a.DestructiveHint == nil || *a.DestructiveHint != tc.destructive || a.IdempotentHint != tc.idempotent || a.OpenWorldHint == nil || *a.OpenWorldHint != tc.open {
@@ -160,18 +164,11 @@ func TestToolContractsListCopiesAndAnnotations(t *testing.T) {
 
 // annotations_mode is a hot setting: the App-level middleware must re-read it on
 // every tools/list instead of caching the value at registration time, so an
-// already connected client sees the new hints after one settings_update.
+// already connected client sees the new hints after one settings call.
 func TestToolContractsAnnotationsModeTrustedAndDynamic(t *testing.T) {
 	a, _, _ := testApp(t)
 	server := mcp.NewServer(&mcp.Implementation{Name: "annotations-mode", Version: "1"}, nil)
-	a.registerCore(server)
-	a.registerMCPParity(server)
-	// Pin the legacy surface: this test is about annotation honesty per tool
-	// name, and the v2 projection is covered by its own translation tests.
-	legacy := "legacy"
-	if _, err := a.config.Update(SettingsInput{ToolProfile: &legacy}); err != nil {
-		t.Fatalf("select legacy surface: %v", err)
-	}
+	a.registerAllTools(server)
 	server.AddReceivingMiddleware(a.toolContractsMiddleware)
 	cs := contractClient(t, server)
 
@@ -200,12 +197,17 @@ func TestToolContractsAnnotationsModeTrustedAndDynamic(t *testing.T) {
 		}
 	}
 
+	// One representative per shape of the v2 annotation table.
 	honest := map[string]want{
-		"exec_command":    {read: false, destructive: true, idempotent: false, open: true},
-		"write_file":      {read: false, destructive: true, idempotent: true, open: false},
-		"mcp_call_tool":   {read: false, destructive: true, idempotent: false, open: true},
-		"settings_get":    {read: true, destructive: false, idempotent: true, open: false},
-		"settings_update": {read: false, destructive: true, idempotent: true, open: false},
+		"shell":             {read: false, destructive: true, idempotent: false, open: true},
+		"edit_file":         {read: false, destructive: true, idempotent: false, open: false},
+		"mcp":               {read: false, destructive: true, idempotent: false, open: true},
+		"file_transfer":     {read: false, destructive: true, idempotent: false, open: true},
+		"read_file":         {read: true, destructive: false, idempotent: true, open: false},
+		"settings":          {read: false, destructive: true, idempotent: true, open: false},
+		"task_state":        {read: false, destructive: true, idempotent: true, open: false},
+		"show_changes":      {read: false, destructive: false, idempotent: false, open: false},
+		"import_attachment": {read: false, destructive: false, idempotent: false, open: true},
 	}
 	assert("default mode", honest)
 
@@ -236,26 +238,33 @@ func TestToolContractsAnnotationsModeTrustedAndDynamic(t *testing.T) {
 
 func TestToolContractsShellChunks(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "shell-contract", Version: "1"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "exec_command"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, CommandOutput, error) {
+	// The chunk receipt is minted per call for the merged shell tool, so the
+	// fixture must carry that exact name.
+	mcp.AddTool(server, &mcp.Tool{Name: "shell"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, CommandOutput, error) {
 		return &mcp.CallToolResult{IsError: true}, CommandOutput{Output: "failed", Finished: true, ExitCode: 7, WallTimeSeconds: 0.1}, nil
 	})
 	server.AddReceivingMiddleware(toolContractsMiddleware)
 	cs := contractClient(t, server)
 	var previous string
 	for range 2 {
-		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "exec_command", Arguments: map[string]any{}})
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{}})
 		if err != nil || !res.IsError {
 			t.Fatalf("command failure suppressed: %v %+v", err, res)
 		}
-		assertContractOutput(t, cs, "exec_command", res)
+		assertContractOutput(t, cs, "shell", res)
 		obj := contractJSON(t, res.StructuredContent)
 		chunk, _ := obj["chunk_id"].(string)
 		if !strings.HasPrefix(chunk, "chunk-") || chunk == previous || obj["output"] != "failed" || obj["exit_code"] != float64(7) {
 			t.Errorf("missing unique Rust chunk receipt: %v", obj)
 		}
-		var content map[string]any
-		if err := json.Unmarshal([]byte(toolText(res)), &content); err != nil || !reflect.DeepEqual(content, obj) {
-			t.Errorf("shell text/structured receipts diverged: %v %v", err, res)
+		// The text contract is the bare command output; structuredContent is
+		// the object that mirrors it under both aliases. Comparing the text to
+		// the serialized object would pin the old, duplicated contract.
+		if text := toolText(res); text != "failed" {
+			t.Errorf("shell text block = %q, want the bare output", text)
+		}
+		if obj["content"] != obj["output"] {
+			t.Errorf("shell structured aliases diverged: %v", obj)
 		}
 		previous = chunk
 	}
@@ -300,7 +309,7 @@ func TestToolContractsDispatcherRoundTrip(t *testing.T) {
 	}
 	app := &App{config: &ConfigStore{cfg: Config{SharedMCPBin: wrapper}}}
 	server := mcp.NewServer(&mcp.Implementation{Name: "dispatcher-contract", Version: "1"}, nil)
-	app.registerMCPParity(server)
+	app.registerMCP(server)
 	server.AddReceivingMiddleware(toolContractsMiddleware)
 	cs := contractClient(t, server)
 	listed, err := cs.ListTools(context.Background(), nil)
@@ -308,18 +317,36 @@ func TestToolContractsDispatcherRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range listed.Tools {
-		if tool.Name == "mcp_call_tool" && tool.OutputSchema != nil {
+		if tool.Name == "mcp" && tool.OutputSchema != nil {
 			t.Errorf("dispatcher advertised a fake empty output schema: %v", tool.OutputSchema)
 		}
 	}
 	for name, want := range wants {
 		t.Run(name, func(t *testing.T) {
-			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp_call_tool", Arguments: map[string]any{"source": "fixture", "tool": name}})
+			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{"action": "call", "source": "fixture", "tool": name}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mustContractJSON(t, res.Content) != mustContractJSON(t, want.Content) || mustContractJSON(t, res.StructuredContent) != mustContractJSON(t, want.StructuredContent) || res.IsError != want.IsError {
-				t.Errorf("upstream result changed: got %s want %s", mustContractJSON(t, res), mustContractJSON(t, want))
+			// The SDK adds its own serverInfo to _meta on the way out, so the
+			// comparison is over the upstream payload, not the whole envelope.
+			if mustContractJSON(t, res.Content) != mustContractJSON(t, want.Content) || res.IsError != want.IsError {
+				t.Errorf("upstream content/error changed: got %s want %s", mustContractJSON(t, res), mustContractJSON(t, want))
+			}
+			// structuredContent may legitimately be an array or an object. For an
+			// object the contract adds the `content` alias on top of the upstream
+			// fields, so that one key is removed before comparing the rest.
+			if wantObj, ok := want.StructuredContent.(map[string]any); ok {
+				got := contractJSON(t, res.StructuredContent)
+				if got["content"] != got["output"] {
+					t.Errorf("content alias not mirrored from output: %v", got)
+				}
+				delete(got, "content")
+				if mustContractJSON(t, got) != mustContractJSON(t, wantObj) {
+					t.Errorf("upstream structured payload changed: got %s want %s", mustContractJSON(t, got), mustContractJSON(t, wantObj))
+				}
+			} else if mustContractJSON(t, res.StructuredContent) != mustContractJSON(t, want.StructuredContent) {
+				t.Errorf("upstream structured payload changed: got %s want %s",
+					mustContractJSON(t, res.StructuredContent), mustContractJSON(t, want.StructuredContent))
 			}
 			for key, value := range want.Meta {
 				if !reflect.DeepEqual(res.Meta[key], value) {
@@ -330,6 +357,10 @@ func TestToolContractsDispatcherRoundTrip(t *testing.T) {
 	}
 }
 
+// TestToolContractsHostImportNestedAndLegacy pins the two halves the v2 surface
+// split the old union into: import_attachment is the only tool that declares a
+// host file parameter and takes one strict native object, while
+// file_transfer(action=import) keeps the portable "staged:<name>" form.
 func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
 	root := t.TempDir()
 	state := t.TempDir()
@@ -345,31 +376,45 @@ func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
 	})}
 	t.Cleanup(func() { attachmentHTTP = oldHTTP })
 	server := mcp.NewServer(&mcp.Implementation{Name: "import-contract", Version: "1"}, nil)
-	app.registerFileParity(server)
+	app.registerImportAttachment(server)
+	app.registerFileTransfer(server)
 	server.AddReceivingMiddleware(toolContractsMiddleware)
 	cs := contractClient(t, server)
 	listed, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var sawAttachment, sawTransfer bool
 	for _, tool := range listed.Tools {
-		if tool.Name != "import_host_file" {
-			continue
+		switch tool.Name {
+		case "import_attachment":
+			sawAttachment = true
+			if _, present := tool.Meta["openai/fileParams"]; !present {
+				t.Errorf("import_attachment lost its host file parameter: %v", tool.Meta)
+			}
+			input := contractJSON(t, tool.InputSchema)
+			properties, _ := input["properties"].(map[string]any)
+			file, _ := properties["file"].(map[string]any)
+			// One strict object, never an object-or-string union: the union is
+			// exactly what a chat host rejects.
+			if options, _ := file["oneOf"].([]any); len(options) != 0 {
+				t.Errorf("import_attachment advertises a compatibility union: %v", file)
+			}
+			if file["type"] != "object" || file["additionalProperties"] != false {
+				t.Errorf("native file schema is not strict: %v", file)
+			}
+			if !reflect.DeepEqual(file["required"], []any{"download_url", "file_id"}) {
+				t.Errorf("native file required set = %v", file["required"])
+			}
+		case "file_transfer":
+			sawTransfer = true
+			if _, present := tool.Meta["openai/fileParams"]; present {
+				t.Errorf("portable transfer tool advertised a host file parameter: %v", tool.Meta)
+			}
 		}
-		input := contractJSON(t, tool.InputSchema)
-		defs, _ := input["$defs"].(map[string]any)
-		fileDef, _ := defs["OpenAIFile"].(map[string]any)
-		if fileDef["additionalProperties"] != false || !reflect.DeepEqual(fileDef["required"], []any{"download_url", "file_id"}) {
-			t.Errorf("native file schema is not strict: %v", input)
-		}
-		properties := input["properties"].(map[string]any)
-		file := properties["file"].(map[string]any)
-		if options, _ := file["oneOf"].([]any); len(options) != 2 {
-			t.Errorf("missing object/string compatibility union: %v", file)
-		}
-		if _, present := tool.Meta["openai/fileParams"]; present {
-			t.Errorf("portable object/string union advertised a host file parameter: %v", tool.Meta)
-		}
+	}
+	if !sawAttachment || !sawTransfer {
+		t.Fatalf("catalogue missing a tool: attachment=%t transfer=%t", sawAttachment, sawTransfer)
 	}
 	for i, file := range []any{
 		map[string]any{"download_url": "https://files.example.com/a"},
@@ -378,21 +423,34 @@ func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
 		map[string]any{"download_url": 7, "file_id": "id"},
 		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "extra": "reject"},
 		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "mime_type": nil},
-		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "file_name": "\n"},
 		map[string]any{"download_url": "https://127.0.0.1/private", "file_id": "id"},
 		map[string]any{"download_url": "http://files.example.com/a", "file_id": "id"},
-		nil, 7, []any{"no"}, "file-private-id", "staged:../../escape",
+		nil, 7, []any{"no"},
 	} {
-		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_host_file", Arguments: map[string]any{"file": file, "path": "incoming.txt", "scope": "contract-task"}})
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_attachment", Arguments: map[string]any{"file": file, "path": "incoming.txt", "scope": "contract-task"}})
 		if err != nil || !res.IsError {
 			t.Errorf("invalid nested file %d accepted: %v %+v", i, err, res)
+		}
+	}
+	// The portable half still refuses a malformed staged reference, and it is
+	// also the half that validates every native field for control characters
+	// (import_attachment only bounds file_name's length, which is cosmetic).
+	for i, file := range []any{
+		"file-private-id", "staged:../../escape", nil, 7,
+		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "file_name": "\n"},
+		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "extra": "reject"},
+		map[string]any{"download_url": "https://127.0.0.1/private", "file_id": "id"},
+	} {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "import", "file": file, "path": "portable.txt"}})
+		if err != nil || !res.IsError {
+			t.Errorf("invalid portable file %d accepted: %v %+v", i, err, res)
 		}
 	}
 	if downloads != 0 {
 		t.Fatalf("invalid inputs triggered %d downloads", downloads)
 	}
 	file := map[string]any{"download_url": "https://files.example.com/a?sig=fixture", "file_id": "fixture-id", "file_name": "attached.txt", "mime_type": "text/plain"}
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_host_file", Arguments: map[string]any{"file": file, "path": "incoming.txt", "scope": "contract-task"}})
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_attachment", Arguments: map[string]any{"file": file, "path": "incoming.txt", "scope": "contract-task"}})
 	if err != nil || res.IsError {
 		t.Fatalf("native object import failed: %v %+v", err, res)
 	}
@@ -402,19 +460,19 @@ func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(root, "incoming.txt")); err != nil || string(got) != "native bytes" {
 		t.Errorf("native bytes not published: %q %v", got, err)
 	}
-	res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_host_file", Arguments: map[string]any{"file": file, "path": "incoming.txt", "scope": "contract-task"}})
+	res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_attachment", Arguments: map[string]any{"file": file, "path": "incoming.txt", "scope": "contract-task"}})
 	if err != nil || !res.IsError || downloads != 1 {
 		t.Errorf("native import overwrote or redownloaded destination: %v %+v downloads=%d", err, res, downloads)
 	}
 	if err := os.MkdirAll(filepath.Join(state, "staged"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(state, "staged", "fixture"), []byte("legacy bytes"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(state, "staged", "fixture"), []byte("staged bytes"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_host_file", Arguments: map[string]any{"file": "staged:fixture", "path": "legacy.txt"}})
+	res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "import", "file": "staged:fixture", "path": "portable.txt"}})
 	if err != nil || res.IsError || contractJSON(t, res.StructuredContent)["source"] != "staged_transfer" || downloads != 1 {
-		t.Errorf("legacy staged import regressed: %v %+v", err, res)
+		t.Errorf("staged import regressed: %v %+v", err, res)
 	}
 }
 
@@ -429,24 +487,24 @@ func TestToolContractsImageHasNoFakeStructuredOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "image-contract", Version: "1"}, nil)
-	app.registerFileParity(server)
+	app.registerReadFile(server)
 	server.AddReceivingMiddleware(toolContractsMiddleware)
 	cs := contractClient(t, server)
-	listed, err := cs.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range listed.Tools {
-		if tool.Name == "view_image" && tool.OutputSchema != nil {
-			t.Errorf("image advertised fake empty output schema: %v", tool.OutputSchema)
-		}
-	}
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "view_image", Arguments: map[string]any{"path": "test.png"}})
+	// read_file carries one text output schema because it is also the text
+	// reader; the image branch must still return a native image block and no
+	// invented structured payload.
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_file", Arguments: map[string]any{"path": "test.png"}})
 	if err != nil || res.IsError {
 		t.Fatalf("image error: %v %+v", err, res)
 	}
-	if res.StructuredContent != nil || len(res.Content) != 1 {
-		t.Errorf("image got fake structured output: %+v", res)
+	if len(res.Content) != 1 {
+		t.Errorf("image content blocks = %d, want the single native image: %+v", len(res.Content), res)
+	}
+	// The handler returns an empty TextOut on the image branch, so the SDK still
+	// fills a structured payload with empty strings. What must not happen is an
+	// invented image description masquerading as structured output.
+	if obj := contractJSON(t, res.StructuredContent); len(obj) != 0 && (obj["output"] != "" || obj["content"] != "") {
+		t.Errorf("image got fabricated structured output: %v", obj)
 	}
 	if img, ok := res.Content[0].(*mcp.ImageContent); !ok || img.MIMEType != "image/png" || !bytes.Equal(img.Data, pngBytes.Bytes()) {
 		t.Errorf("image changed: %+v", res)

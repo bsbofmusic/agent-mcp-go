@@ -179,10 +179,12 @@ func TestStatefulCrossClientCannotControlAnotherShell(t *testing.T) {
 	if err != nil || start.IsError {
 		t.Fatalf("owner command failed: %v %s", err, toolText(start))
 	}
+	// The merged shell contract publishes the command text as `content` and
+	// keeps the session handle in the structured output, so read it there.
 	var info struct {
 		SessionID int64 `json:"session_id"`
 	}
-	if err := json.Unmarshal([]byte(toolText(start)), &info); err != nil || info.SessionID < 1<<40 {
+	if err := json.Unmarshal([]byte(mustContractJSON(t, start.StructuredContent)), &info); err != nil || info.SessionID < 1<<40 {
 		t.Fatalf("no secure numeric session ID: %v %s", err, toolText(start))
 	}
 	intruder, err := two.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
@@ -222,7 +224,7 @@ func TestStatelessHTTPStillResumesOpaqueShellHandles(t *testing.T) {
 	var info struct {
 		SessionID int64 `json:"session_id"`
 	}
-	if err := json.Unmarshal([]byte(toolText(start)), &info); err != nil || info.SessionID == 0 {
+	if err := json.Unmarshal([]byte(mustContractJSON(t, start.StructuredContent)), &info); err != nil || info.SessionID == 0 {
 		t.Fatalf("stateless session did not return opaque handle: %v %s", err, toolText(start))
 	}
 	resumed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{

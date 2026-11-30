@@ -105,9 +105,9 @@ func TestHandoverExplicitTaskAcrossHTTPProtocolsAndRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			writer := handoverHTTPClient(t, ctx, app, web, token, endpoints[0])
-			handoverOK(t, ctx, writer, "remember", map[string]any{"key": "automatic-only", "value": autoMarker}, conversation)
-			handoverOK(t, ctx, writer, "update_plan", map[string]any{
-				"scope": scope, "explanation": "HANDOVER_EXPLICIT_TASK_CONTEXT",
+			handoverOK(t, ctx, writer, "task_state", map[string]any{"action": "note", "key": "automatic-only", "value": autoMarker}, conversation)
+			handoverOK(t, ctx, writer, "task_state", map[string]any{
+				"action": "plan", "scope": scope, "explanation": "HANDOVER_EXPLICIT_TASK_CONTEXT",
 				"plan": []map[string]string{
 					{"step": "HANDOVER_STEP_DONE", "status": "completed"},
 					{"step": "HANDOVER_STEP_ACTIVE", "status": "in_progress"},
@@ -115,11 +115,11 @@ func TestHandoverExplicitTaskAcrossHTTPProtocolsAndRestart(t *testing.T) {
 				},
 			}, conversation)
 			for key, value := range map[string]string{"project_path": project, "checkpoint": checkpoint} {
-				handoverOK(t, ctx, writer, "remember", map[string]any{"scope": scope, "key": key, "value": value}, conversation)
+				handoverOK(t, ctx, writer, "task_state", map[string]any{"action": "note", "scope": scope, "key": key, "value": value}, conversation)
 			}
 			assertRestored := func(client *mcp.ClientSession, meta string) {
 				t.Helper()
-				brief := handoverOK(t, ctx, client, "get_agent_brief", map[string]any{"scope": scope}, meta)
+				brief := handoverOK(t, ctx, client, "brief", map[string]any{"scope": scope}, meta)
 				for _, want := range []string{
 					"HANDOVER_EXPLICIT_TASK_CONTEXT", `- [x] "HANDOVER_STEP_DONE"`,
 					`- [~] "HANDOVER_STEP_ACTIVE"`, `- [ ] "HANDOVER_STEP_NEXT"`,
@@ -132,14 +132,14 @@ func TestHandoverExplicitTaskAcrossHTTPProtocolsAndRestart(t *testing.T) {
 				if strings.Contains(brief, autoMarker) {
 					t.Error("explicit scope mixed automatic conversation state")
 				}
-				notes := handoverOK(t, ctx, client, "recall", map[string]any{"scope": scope}, meta)
+				notes := handoverOK(t, ctx, client, "brief", map[string]any{"sections": "notes", "scope": scope}, meta)
 				if !containsAll(notes, project, checkpoint) || strings.Contains(notes, autoMarker) {
 					t.Error("recall did not restore the same explicit task notes")
 				}
 			}
 			assertAutomatic := func(client *mcp.ClientSession) {
 				t.Helper()
-				brief := handoverOK(t, ctx, client, "get_agent_brief", map[string]any{}, conversation)
+				brief := handoverOK(t, ctx, client, "brief", map[string]any{}, conversation)
 				if !strings.Contains(brief, autoMarker) || strings.Contains(brief, checkpoint) || strings.Contains(brief, "HANDOVER_STEP_ACTIVE") {
 					t.Error("automatic namespace lost its own state or consumed explicit task state")
 				}
@@ -150,7 +150,7 @@ func TestHandoverExplicitTaskAcrossHTTPProtocolsAndRestart(t *testing.T) {
 				for _, args := range []map[string]any{{}, {"scope": "AMG-HANDOVER-UNSEEN"}, {"scope": strings.Repeat("x", 129)}, {"scope": "bad\nscope"}} {
 					scope, _ := args["scope"].(string)
 					invalid := len(scope) > 128 || strings.ContainsAny(scope, "\r\n")
-					briefResult := handoverCall(t, ctx, client, "get_agent_brief", args, "")
+					briefResult := handoverCall(t, ctx, client, "brief", args, "")
 					brief := toolText(briefResult)
 					if briefResult.IsError != invalid {
 						t.Errorf("brief scope validation: invalid=%t isError=%t", invalid, briefResult.IsError)
@@ -164,7 +164,11 @@ func TestHandoverExplicitTaskAcrossHTTPProtocolsAndRestart(t *testing.T) {
 					if strings.Contains(brief, "HANDOVER_STEP_ACTIVE") || strings.Contains(brief, checkpoint) || strings.Contains(brief, autoMarker) {
 						t.Errorf("unrelated scope returned task markers: %v", args)
 					}
-					result := handoverCall(t, ctx, client, "recall", args, "")
+					notesArgs := map[string]any{"sections": "notes"}
+					for k, v := range args {
+						notesArgs[k] = v
+					}
+					result := handoverCall(t, ctx, client, "brief", notesArgs, "")
 					if text := toolText(result); strings.Contains(text, checkpoint) || strings.Contains(text, autoMarker) {
 						t.Error("unrelated recall returned task notes")
 					}

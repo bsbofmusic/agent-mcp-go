@@ -236,8 +236,9 @@ func TestTransferBoundaryExplicitOutsidePathsRejected(t *testing.T) {
 
 // TestTransferBoundaryStagedContract pins the surviving operator-staged import
 // entry. import_host_file was removed in v2.0.0 and its staged:<name> form now
-// travels through file_transfer(action=import), which keeps the same terse
-// description and the same operator-facing state_dir/staged option text.
+// travels through file_transfer(action=import). Only the field-level contract
+// is asserted here: the merged tool advertises no union schema, so the staged
+// spelling and the host file object are documented on the file field instead.
 func TestTransferBoundaryStagedContract(t *testing.T) {
 	_, cs := boundaryApp(t)
 	tools, e := cs.ListTools(context.Background(), nil)
@@ -250,8 +251,10 @@ func TestTransferBoundaryStagedContract(t *testing.T) {
 			continue
 		}
 		found = true
-		if !strings.Contains(tool.Description, "staged:") {
-			t.Errorf("import description omits %q: %s", "staged:", tool.Description)
+		// The merged description names the import mode rather than the staged
+		// spelling; the staged:<name> contract lives on the file field itself.
+		if !strings.Contains(tool.Description, "action=import") {
+			t.Errorf("description omits the import mode: %s", tool.Description)
 		}
 		schema := contractJSON(t, tool.InputSchema)
 		properties := schema["properties"].(map[string]any)

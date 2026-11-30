@@ -59,7 +59,7 @@ func TestRequestDiagnosticsCancelBeforeHandlerReturns(t *testing.T) {
 	}))
 	go func() {
 		defer close(returned)
-		_, _ = handler(ctx, "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "exec_command", Arguments: json.RawMessage(`{"cmd":"PRIVATE_COMMAND","scope":"PRIVATE_SCOPE"}`)}})
+		_, _ = handler(ctx, "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "shell", Arguments: json.RawMessage(`{"action":"exec","cmd":"PRIVATE_COMMAND","scope":"PRIVATE_SCOPE"}`)}})
 	}()
 	<-entered
 	cancel()
@@ -86,7 +86,7 @@ func TestRequestDiagnosticsCancelBeforeHandlerReturns(t *testing.T) {
 	}
 	id := entries[0]["request_id"]
 	for _, entry := range entries {
-		if entry["request_id"] != id || entry["tool"] != "exec_command" {
+		if entry["request_id"] != id || entry["tool"] != "shell" {
 			t.Fatalf("correlation lost: %v", entry)
 		}
 	}
@@ -191,6 +191,11 @@ func TestRequestDiagnosticsHTTPBothModesPreserveProtocolAndPrivacy(t *testing.T)
 	for _, endpoint := range []string{"/mcp", "/mcp/stateless"} {
 		t.Run(endpoint, func(t *testing.T) {
 			app, srv, token := testApp(t)
+			// Per-phase lines are opt-in since v2; the sequence below is exactly
+			// the detail this switch unlocks.
+			if _, err := app.config.Update(SettingsInput{DebugRequestPhases: testPointer(true)}); err != nil {
+				t.Fatal(err)
+			}
 			var buffer diagnosticBuffer
 			app.requestLogger = log.New(&buffer, "", 0)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -203,7 +208,7 @@ func TestRequestDiagnosticsHTTPBothModesPreserveProtocolAndPrivacy(t *testing.T)
 			defer session.Close()
 			// An explicit scope keeps the review-baseline path exercised: a
 			// stateless call with no scope now skips it by design.
-			out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "write_file", Arguments: map[string]any{"path": "PRIVATE_FILENAME", "content": "PRIVATE_FILE_CONTENT", "scope": "diag-scope"}})
+			out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{"mode": "write", "path": "PRIVATE_FILENAME", "content": "PRIVATE_FILE_CONTENT", "scope": "diag-scope"}})
 			if err != nil || out.IsError {
 				t.Fatalf("write failed: %v %v", out, err)
 			}
@@ -228,7 +233,7 @@ func TestRequestDiagnosticsHTTPBothModesPreserveProtocolAndPrivacy(t *testing.T)
 			}
 			foundParent := false
 			for _, entry := range entries {
-				if entry["tool"] == "write_file" {
+				if entry["tool"] == "edit_file" {
 					phases[entry["phase"].(string)] = true
 					if httpIDs[entry["parent_id"]] {
 						foundParent = true

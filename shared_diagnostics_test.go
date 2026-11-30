@@ -59,11 +59,15 @@ func TestSharedDiagnosticsBlockedNativeStages(t *testing.T) {
 			// Unblock before httptest shutdown even if an assertion fails.
 			defer unblock()
 			f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "PRIVATE_SOURCE", "path": "/mcp/PRIVATE_SOURCE", "url": web.URL}}})
+			// Phase-level lines are diagnostics you opt into; the sequence
+			// assertions below only hold with the switch on. The fixture store has
+			// no config path to persist to, so the field is set directly.
+			f.app.config.cfg.DebugRequestPhases = testPointer(true)
 			var buffer diagnosticBuffer
 			f.app.requestLogger = log.New(&buffer, "", 0)
 			traced := make(chan *requestTrace, 1)
 			outer := mcp.NewServer(&mcp.Implementation{Name: "trace-outer", Version: "1"}, nil)
-			f.app.registerMCPParity(outer)
+			f.app.registerMCP(outer)
 			outer.AddReceivingMiddleware(f.app.requestDiagnosticsMiddleware, func(next mcp.MethodHandler) mcp.MethodHandler {
 				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 					if method == "tools/call" {
@@ -81,7 +85,7 @@ func TestSharedDiagnosticsBlockedNativeStages(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				v, e := client.CallTool(ctx, &mcp.CallToolParams{Name: "mcp_call_tool", Arguments: map[string]any{"source": "PRIVATE_SOURCE", "tool": "PRIVATE_TOOL", "arguments": map[string]any{"secret": "PRIVATE_ARGUMENT"}}})
+				v, e := client.CallTool(ctx, &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{"action": "call", "source": "PRIVATE_SOURCE", "tool": "PRIVATE_TOOL", "arguments": map[string]any{"secret": "PRIVATE_ARGUMENT"}}})
 				done <- result{v, e}
 			}()
 			select {
@@ -136,9 +140,12 @@ func TestSharedDiagnosticsBlockedNativeStages(t *testing.T) {
 func TestSharedDiagnosticsFallbackWorkersDoNotOverwriteScan(t *testing.T) {
 	const endpoint = "http://PRIVATE_ENDPOINT.invalid"
 	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "PRIVATE_SOURCE", "path": "/mcp/PRIVATE_SOURCE", "url": endpoint}}, Tools: map[string][]map[string]any{endpoint: {{"name": "echo", "description": "fixture"}}}})
+	// The fixture store has no config path to persist to, so the phase switch is
+	// set directly instead of through Update.
+	f.app.config.cfg.DebugRequestPhases = testPointer(true)
 	var buffer diagnosticBuffer
 	f.app.requestLogger = log.New(&buffer, "", 0)
-	ctx, finish := f.app.traceRequest(context.Background(), "rpc", "tools/call", "mcp_search_tools")
+	ctx, finish := f.app.traceRequest(context.Background(), "rpc", "tools/call", "mcp")
 	out, err := f.app.searchRouteTools(ctx, SearchMCPInput{Query: "echo"})
 	finish(diagnosticOutcome(ctx, nil, err))
 	if err != nil || len(out.Matches) != 1 {

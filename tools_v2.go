@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -488,12 +487,12 @@ func (a *App) registerTaskState(s *mcp.Server) {
 // ---- file_transfer -------------------------------------------------------
 
 type FileTransferInput struct {
-	Action    string          `json:"action" jsonschema:"prepare, export or import."`
-	Direction string          `json:"direction,omitempty" jsonschema:"prepare only: upload or download."`
-	Path      string          `json:"path,omitempty" jsonschema:"VPS path: upload target, download source, export source, or import destination."`
-	Overwrite bool            `json:"overwrite,omitempty" jsonschema:"prepare upload only: allow replacing an existing file."`
-	File      json.RawMessage `json:"file,omitempty" jsonschema:"import only: host file object {download_url,file_id,mime_type,file_name}, or \"staged:<name>\"."`
-	Scope     string          `json:"scope,omitempty" jsonschema:"Stable task scope for review continuity."`
+	Action    string `json:"action" jsonschema:"prepare, export or import."`
+	Direction string `json:"direction,omitempty" jsonschema:"prepare only: upload or download."`
+	Path      string `json:"path,omitempty" jsonschema:"VPS path: upload target, download source, export source, or import destination."`
+	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"prepare upload only: allow replacing an existing file."`
+	File      any    `json:"file,omitempty" jsonschema:"import only: a host file object {download_url,file_id,mime_type,file_name}, or the string \"staged:<name>\". JSON Schema cannot express a string-or-object union, so the handler validates the exact shape."`
+	Scope     string `json:"scope,omitempty" jsonschema:"Stable task scope for review continuity."`
 }
 
 func (a *App) registerFileTransfer(s *mcp.Server) {
@@ -539,7 +538,7 @@ func (a *App) registerFileTransfer(s *mcp.Server) {
 			}
 			return nil, v, nil
 		case "import":
-			if strings.TrimSpace(in.Path) == "" || len(in.File) == 0 {
+			if strings.TrimSpace(in.Path) == "" || in.File == nil {
 				return nil, nil, errors.New("file_transfer action=import requires path and file")
 			}
 			v, err := a.importHostFile(ctx, HostImportInput{File: in.File, Path: in.Path, Scope: in.Scope}, attachmentHTTP)

@@ -48,7 +48,7 @@ func (b *boundedBuffer) Snapshot() (string, bool) {
 
 // CodexFree drains resident-command output on each poll. Keeping the bounded
 // backing buffer but returning only new text avoids filling model context
-// with the same output after every write_stdin.
+// with the same output after every stdin write.
 func (b *boundedBuffer) Drain() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

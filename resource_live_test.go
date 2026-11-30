@@ -41,7 +41,7 @@ func TestLiveNativeResourceExport(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer os.Remove(path)
-	res, e := session.CallTool(ctx, &mcp.CallToolParams{Name: "export_host_file", Arguments: map[string]any{"path": path}})
+	res, e := session.CallTool(ctx, &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "export", "path": path}})
 	if e != nil || res.IsError {
 		t.Fatalf("export failed: %v", e)
 	}

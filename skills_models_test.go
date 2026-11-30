@@ -267,15 +267,15 @@ func TestListDirectoryIsolatesAbsoluteAndDanglingSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "list_directory",
-		Arguments: map[string]any{"path": ""},
+		Name:      "find",
+		Arguments: map[string]any{"mode": "list", "path": ""},
 	})
 	if err != nil || res.IsError {
-		t.Fatalf("list_directory failed on directory with absolute/dangling symlinks: err=%v res=%#v", err, res)
+		t.Fatalf("find mode=list failed on directory with absolute/dangling symlinks: err=%v res=%#v", err, res)
 	}
 	txt := toolText(res)
 	if !strings.Contains(txt, "file\t5B\tnormal.txt") {
-		t.Fatalf("missing normal.txt in list_directory output: %q", txt)
+		t.Fatalf("missing normal.txt in find mode=list output: %q", txt)
 	}
 	if !strings.Contains(txt, "symlink\t-\t.nix-profile") {
 		t.Fatalf("expected absolute symlink .nix-profile to degrade cleanly: %q", txt)
@@ -293,12 +293,12 @@ func TestInitialInstructionsReferenceAMGConfigTruth(t *testing.T) {
 	}
 }
 
-// skillsListSession drives skills_list through the real MCP stack so the
+// skillsListSession drives skills(action=list) through the real MCP stack so the
 // TextContent and structuredContent the SDK produces are both observable.
 func skillsListSession(t *testing.T, app *App) *mcp.ClientSession {
 	t.Helper()
 	server := mcp.NewServer(&mcp.Implementation{Name: "skills-list-test", Version: "1"}, nil)
-	app.registerCore(server)
+	app.registerAllTools(server)
 	c, sv := mcp.NewInMemoryTransports()
 	go server.Run(context.Background(), sv)
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "skills-list-client", Version: "1"}, nil).
@@ -335,42 +335,42 @@ func TestSkillsListTextIsSingleCompactSummary(t *testing.T) {
 	writeSkillFixture(t, root, "gamma-skill", "Third fixture skill")
 	session := skillsListSession(t, app)
 
+	// v2 returns one text projection (TextOut), so structuredContent carries the
+	// same string under the two protocol aliases instead of a second, richer
+	// object. The wire contract this test pins is therefore: one readable text
+	// block, mirrored exactly, with no JSON envelope inside the text.
 	check := func(t *testing.T, args map[string]any, wantSkills int, absent []string) {
 		t.Helper()
-		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "skills_list", Arguments: args})
+		args["action"] = "list"
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "skills", Arguments: args})
 		if err != nil || res.IsError {
-			t.Fatalf("skills_list failed: err=%v res=%#v", err, res)
+			t.Fatalf("skills action=list failed: err=%v res=%#v", err, res)
 		}
 		text := toolText(res)
 		if strings.TrimSpace(text) == "" {
-			t.Fatal("skills_list TextContent is empty")
+			t.Fatal("skills action=list TextContent is empty")
 		}
 		if strings.HasPrefix(strings.TrimSpace(text), "{") {
-			t.Fatalf("skills_list TextContent is the serialized structured output again: %q", text)
+			t.Fatalf("skills action=list TextContent is the serialized structured output again: %q", text)
 		}
 		if strings.Contains(text, "\"skills\"") || strings.Contains(text, "\"content\"") {
-			t.Fatalf("skills_list TextContent repeats the JSON envelope: %q", text)
+			t.Fatalf("skills action=list TextContent repeats the JSON envelope: %q", text)
 		}
-		structured, err := json.Marshal(res.StructuredContent)
+		// This server is bare (no contracts middleware), so the SDK fills only
+		// the typed field; the `content` alias is added later in the real stack.
+		obj := contractJSON(t, res.StructuredContent)
+		if obj["output"] != text {
+			t.Fatalf("structuredContent does not mirror the text block: %v vs %q", obj, text)
+		}
+		// The Skill count comes from the same catalogue read the tool uses, so a
+		// list that silently drops entries cannot pass on the text alone.
+		filter, _ := args["search"].(string)
+		listed, err := app.listCanonicalSkillsPage(filter, 0, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(text)*2 >= len(structured) {
-			t.Fatalf("text is %d bytes and structured is %d bytes; the duplication was not removed", len(text), len(structured))
-		}
-		var out SkillListOut
-		encoded, err := json.Marshal(res.StructuredContent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(encoded, &out); err != nil {
-			t.Fatalf("structuredContent does not decode into SkillListOut: %v (%s)", err, encoded)
-		}
-		if len(out.Skills) != wantSkills {
-			t.Fatalf("structuredContent skills = %d, want %d", len(out.Skills), wantSkills)
-		}
-		if out.Content != text {
-			t.Fatalf("structuredContent content does not match the text block: %q vs %q", out.Content, text)
+		if len(listed.Skills) != wantSkills {
+			t.Fatalf("catalogue reports %d Skills, want %d", len(listed.Skills), wantSkills)
 		}
 		for _, name := range absent {
 			if strings.Contains(text, name) {
@@ -383,7 +383,8 @@ func TestSkillsListTextIsSingleCompactSummary(t *testing.T) {
 		check(t, map[string]any{}, 3, nil)
 	})
 	t.Run("search_filter", func(t *testing.T) {
-		check(t, map[string]any{"search": "beta"}, 1, []string{"alpha-skill", "gamma-skill"})
+		args := map[string]any{"search": "beta"}
+		check(t, args, 1, []string{"alpha-skill", "gamma-skill"})
 	})
 	t.Run("empty_catalog", func(t *testing.T) {
 		emptyApp, _, _ := testApp(t)
@@ -391,9 +392,9 @@ func TestSkillsListTextIsSingleCompactSummary(t *testing.T) {
 			t.Fatal(err)
 		}
 		emptySession := skillsListSession(t, emptyApp)
-		res, err := emptySession.CallTool(context.Background(), &mcp.CallToolParams{Name: "skills_list", Arguments: map[string]any{}})
+		res, err := emptySession.CallTool(context.Background(), &mcp.CallToolParams{Name: "skills", Arguments: map[string]any{"action": "list"}})
 		if err != nil || res.IsError {
-			t.Fatalf("empty skills_list failed: err=%v res=%#v", err, res)
+			t.Fatalf("empty skills action=list failed: err=%v res=%#v", err, res)
 		}
 		text := toolText(res)
 		if strings.TrimSpace(text) == "" {
@@ -402,7 +403,7 @@ func TestSkillsListTextIsSingleCompactSummary(t *testing.T) {
 		if !strings.Contains(text, "No Skills found") {
 			t.Fatalf("empty catalogue hint is not readable: %q", text)
 		}
-		res, err = emptySession.CallTool(context.Background(), &mcp.CallToolParams{Name: "skills_list", Arguments: map[string]any{"search": "nothing"}})
+		res, err = emptySession.CallTool(context.Background(), &mcp.CallToolParams{Name: "skills", Arguments: map[string]any{"action": "list", "search": "nothing"}})
 		if err != nil || res.IsError {
 			t.Fatalf("unmatched search failed: err=%v res=%#v", err, res)
 		}
@@ -425,10 +426,11 @@ func TestCanonicalSkillsRequireConfiguredRoot(t *testing.T) {
 }
 
 // TestSkillsListTextSizeAgainstConfiguredRoot measures the wire size of one
-// skills_list text block against a real Skills root. It is a measurement aid,
-// so it only runs when AMG_MEASURE_SKILLS_ROOT names an existing directory.
-// The old behavior can be compared directly: the pre-v1.2.4 text block was the
-// whole serialized SkillListOut, whose size is the structuredContent size.
+// skills(action=list) text block against a real Skills root. It is a measurement
+// aid, so it only runs when AMG_MEASURE_SKILLS_ROOT names an existing directory.
+// In v2 the structured payload is the same text under two aliases, so the
+// measurement now reports the text size against that mirror rather than against
+// a richer object.
 func TestSkillsListTextSizeAgainstConfiguredRoot(t *testing.T) {
 	root := os.Getenv("AMG_MEASURE_SKILLS_ROOT")
 	if root == "" {
@@ -436,22 +438,22 @@ func TestSkillsListTextSizeAgainstConfiguredRoot(t *testing.T) {
 	}
 	app := &App{config: &ConfigStore{cfg: Config{SkillsRoot: root, MaxOutputBytes: 512 * 1024}}}
 	session := skillsListSession(t, app)
-	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "skills_list", Arguments: map[string]any{}})
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "skills", Arguments: map[string]any{"action": "list"}})
 	if err != nil || res.IsError {
-		t.Fatalf("skills_list failed: err=%v res=%#v", err, res)
+		t.Fatalf("skills action=list failed: err=%v res=%#v", err, res)
 	}
 	text := toolText(res)
 	structured, err := json.Marshal(res.StructuredContent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out SkillListOut
-	if err := json.Unmarshal(structured, &out); err != nil {
+	out, err := app.listCanonicalSkillsPage("", 0, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("in_memory: skills=%d text_bytes=%d structured_bytes=%d ratio=%.2f", len(out.Skills), len(text), len(structured), float64(len(text))/float64(len(structured)))
-	if len(text) >= len(structured) {
-		t.Fatalf("text (%d B) is not smaller than the full structured payload (%d B)", len(text), len(structured))
+	t.Logf("in_memory: skills=%d text_bytes=%d structured_bytes=%d", len(out.Skills), len(text), len(structured))
+	if obj := contractJSON(t, res.StructuredContent); obj["output"] != text {
+		t.Fatalf("structuredContent does not mirror the text block")
 	}
 
 	// Cross-check the same call through the production handler stack, where the
@@ -482,7 +484,7 @@ func TestSkillsListTextSizeAgainstConfiguredRoot(t *testing.T) {
 	}
 	web := httptest.NewServer(liveApp.handler())
 	defer web.Close()
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"skills_list","arguments":{}}}`
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"skills","arguments":{"action":"list"}}}`
 	request, err := http.NewRequest(http.MethodPost, web.URL+"/mcp/stateless", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -501,7 +503,7 @@ func TestSkillsListTextSizeAgainstConfiguredRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("stateless skills_list status %d: %s", response.StatusCode, payload)
+		t.Fatalf("stateless skills action=list status %d: %s", response.StatusCode, payload)
 	}
 	var parsed struct {
 		Result struct {
@@ -514,19 +516,19 @@ func TestSkillsListTextSizeAgainstConfiguredRoot(t *testing.T) {
 		t.Fatalf("decode stateless response: %v", err)
 	}
 	if parsed.Result.IsError {
-		t.Fatalf("stateless skills_list returned isError: %s", payload)
+		t.Fatalf("stateless skills action=list returned isError: %s", payload)
 	}
 	if len(parsed.Result.Content) != 1 {
-		t.Fatalf("stateless skills_list returned %d content blocks, want 1", len(parsed.Result.Content))
+		t.Fatalf("stateless skills action=list returned %d content blocks, want 1", len(parsed.Result.Content))
 	}
 	textBlock, _ := parsed.Result.Content[0]["text"].(string)
 	structuredBlock, err := json.Marshal(parsed.Result.StructuredContent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("over_http: text_bytes=%d structured_bytes=%d ratio=%.2f", len(textBlock), len(structuredBlock), float64(len(textBlock))/float64(len(structuredBlock)))
-	if len(textBlock) >= len(structuredBlock) {
-		t.Fatalf("HTTP text block (%d B) is not smaller than structuredContent (%d B)", len(textBlock), len(structuredBlock))
+	t.Logf("over_http: text_bytes=%d structured_bytes=%d", len(textBlock), len(structuredBlock))
+	if textBlock != text {
+		t.Fatalf("HTTP text block differs from the in-memory call: %q vs %q", textBlock, text)
 	}
 	if strings.HasPrefix(strings.TrimSpace(textBlock), "{") {
 		t.Fatalf("HTTP text block is the serialized structured payload: %q", textBlock[:min(len(textBlock), 200)])

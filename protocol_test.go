@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -68,34 +69,33 @@ func TestLiveMCPProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"exec_command": false, "skills_list": false, "shared_mcp_routes": false, "transfer_prepare": false}
+	// The live surface is the same thirteen merged tools the in-process tests
+	// assert; a live deployment that drifted from it would fail here.
+	names := make([]string, 0, len(listing.Tools))
 	for _, tool := range listing.Tools {
-		if _, ok := want[tool.Name]; ok {
-			want[tool.Name] = true
-		}
+		names = append(names, tool.Name)
 	}
-	for n, seen := range want {
-		if !seen {
-			t.Errorf("missing MCP tool %s", n)
-		}
+	sort.Strings(names)
+	if want := mergedToolNames(); strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Errorf("live tool set = %v, want %v", names, want)
 	}
-	out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_environment", Arguments: map[string]any{}})
+	out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "brief", Arguments: map[string]any{}})
 	if err != nil || out.IsError {
-		t.Fatalf("environment error %v", err)
+		t.Fatalf("brief error %v", err)
 	}
 	if config.SkillsRoot != "" {
-		skill, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "skills_list", Arguments: map[string]any{}})
+		skill, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "skills", Arguments: map[string]any{"action": "list"}})
 		if err != nil || skill.IsError {
-			t.Fatalf("skills_list error %v", err)
+			t.Fatalf("skills action=list error %v", err)
 		}
 	}
 	if config.SharedMCPBin != "" {
-		routes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp_list_sources", Arguments: map[string]any{}})
+		routes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{"action": "sources"}})
 		if err != nil || routes.IsError {
 			t.Fatalf("shared source discovery failure %v", err)
 		}
 	}
-	cmd, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "exec_command", Arguments: map[string]any{"cmd": "printf agentmcpgo-ok", "workdir": config.WorkRoot, "yield_time_ms": 10000}})
+	cmd, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": "printf agentmcpgo-ok", "workdir": config.WorkRoot, "yield_time_ms": 10000}})
 	if err != nil || cmd.IsError {
 		t.Fatalf("command failure %v %s", err, toolText(cmd))
 	}
@@ -140,17 +140,16 @@ func TestLiveFullCatalogAndSharedMemory(t *testing.T) {
 	for _, v := range listed.Tools {
 		found[v.Name] = true
 	}
-	original := []string{
-		"read_file", "write_file", "import_host_file", "export_host_file", "run_command",
-		"git_status", "show_changes", "git_push", "git_commit", "git_log", "glob", "grep",
-		"list_directory", "tree", "apply_patch", "exec_command", "write_stdin", "view_image",
-		"update_plan", "clock_curr_time", "clock_sleep", "get_environment", "get_project_doc",
-		"get_agent_brief", "remember", "recall", "skills_list", "skills_read",
-		"mcp_list_sources", "mcp_search_tools", "mcp_get_tool", "mcp_call_tool",
-	}
-	for _, name := range original {
+	// The catalogue is a name set, not a count: a live deployment must serve
+	// exactly the thirteen merged tools and nothing else.
+	for _, name := range mergedToolNames() {
 		if !found[name] {
-			t.Errorf("missing original tool: %s", name)
+			t.Errorf("missing merged tool: %s", name)
+		}
+	}
+	for name := range found {
+		if v2ToolAnnotations(name) == nil {
+			t.Errorf("live catalogue advertises an unmapped tool: %s", name)
 		}
 	}
 	if t.Failed() {
@@ -167,7 +166,7 @@ func TestLiveFullCatalogAndSharedMemory(t *testing.T) {
 		}
 	}
 	var sources SourcesOut
-	invoke("mcp_list_sources", map[string]any{}, &sources)
+	invoke("mcp", map[string]any{"action": "sources"}, &sources)
 	var sourceID string
 	for _, candidate := range sources.Sources {
 		if candidate.ID == source || candidate.Name == source {
@@ -180,7 +179,7 @@ func TestLiveFullCatalogAndSharedMemory(t *testing.T) {
 	}
 
 	var search SearchMCPOut
-	invoke("mcp_search_tools", map[string]any{"source": sourceID, "query": tool}, &search)
+	invoke("mcp", map[string]any{"action": "tools", "source": sourceID, "query": tool}, &search)
 	matched := false
 	for _, match := range search.Matches {
 		if match.SourceId == sourceID && match.Name == tool {
@@ -193,7 +192,7 @@ func TestLiveFullCatalogAndSharedMemory(t *testing.T) {
 	}
 
 	var schema GetMCPOut
-	invoke("mcp_get_tool", map[string]any{"source": sourceID, "tool": tool}, &schema)
+	invoke("mcp", map[string]any{"action": "schema", "source": sourceID, "tool": tool}, &schema)
 	if _, ok := schema.Tool["inputSchema"].(map[string]any); !ok || schema.Source.ID != sourceID || schema.Tool["name"] != tool {
 		t.Fatalf("missing exact input schema for tool %q in shared source %q", tool, sourceID)
 	}
@@ -228,8 +227,8 @@ func TestLiveUnscopedToolSearch(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer session.Close()
-	result, e := session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp_search_tools", Arguments: map[string]any{
-		"query": query, "limit": 8,
+	result, e := session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{
+		"action": "tools", "query": query, "limit": 8,
 	}})
 	if e != nil || result.IsError {
 		t.Fatalf("unscoped search failed: %v", e)
