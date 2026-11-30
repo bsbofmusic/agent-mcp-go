@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -394,6 +395,75 @@ func TestStatelessWithoutScopeSkipsReviewBaseline(t *testing.T) {
 	out := handoverOK(t, ctx, session, "edit_file", map[string]any{"mode": "write", "path": "noscope2.txt", "content": "y"}, "")
 	if !strings.Contains(out, "written") {
 		t.Fatalf("unscoped stateless write failed: %q", out)
+	}
+}
+
+// TestDegradedBaselineCanUpgrade is the regression for a repository pinned to a
+// HEAD-only baseline: returning early on any existing ref meant a skipped or
+// timed-out snapshot could never be replaced, and every later review reported
+// "no changes" against the current commit.
+func TestDegradedBaselineCanUpgrade(t *testing.T) {
+	app, _, _ := testApp(t)
+	root := app.config.Get().WorkRoot
+	repo := filepath.Join(root, "proj")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) error {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		return cmd.Run()
+	}
+	if err := git("init", "-q"); err != nil {
+		t.Skipf("git unavailable: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := git("add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := git("commit", "-qm", "init"); err != nil {
+		t.Fatal(err)
+	}
+	skip := []string{repo}
+	if _, err := app.config.Update(SettingsInput{ReviewBaselineSkipPaths: &skip}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := app.captureProjectBaseline(ctx, nil, "upgrade-scope", repo); err != nil {
+		t.Fatal(err)
+	}
+	state, err := app.existingScopeStatePath(nil, "upgrade-scope", "last-review.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := reviewRef(state, repo, ".") + "project-open"
+	tree := func() string {
+		out, err := app.parityGit(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{tree}")
+		if err != nil {
+			t.Fatalf("baseline ref missing: %v", err)
+		}
+		return strings.TrimSpace(out.Output)
+	}
+	degraded := tree()
+
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("two\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.config.Update(SettingsInput{ReviewBaselineSkipPaths: &[]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	// The cooldown is process-local and was never armed for a skip path, so the
+	// next capture should take a real snapshot and replace the cheap tree.
+	if err := app.captureProjectBaseline(ctx, nil, "upgrade-scope", repo); err != nil {
+		t.Fatal(err)
+	}
+	if upgraded := tree(); upgraded == degraded {
+		t.Fatal("degraded baseline was never upgraded")
 	}
 }
 

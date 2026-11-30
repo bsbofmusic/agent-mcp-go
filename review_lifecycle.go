@@ -116,8 +116,9 @@ func (a *App) captureProjectBaseline(ctx context.Context, req *mcp.CallToolReque
 		return err
 	}
 	ref := reviewRef(state, repo, ".") + "project-open"
-	if _, err := a.parityGit(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{tree}"); err == nil {
-		return nil
+	existing := ""
+	if out, err := a.parityGit(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{tree}"); err == nil {
+		existing = strings.TrimSpace(out.Output)
 	}
 	head, headErr := a.parityGit(ctx, repo, "rev-parse", "--verify", "HEAD^{tree}")
 	if headErr != nil {
@@ -128,7 +129,11 @@ func (a *App) captureProjectBaseline(ctx context.Context, req *mcp.CallToolReque
 	// degrade records the cheap HEAD/empty-tree baseline and starts the
 	// cooldown. Failures here only log: the pending mutation still proceeds.
 	degrade := func(reason string, cause error) error {
-		a.reviewBaselineCooldown.mark(repo)
+		// Skip-path degradation is not a failure: marking it would re-arm a
+		// cooldown and keep re-extending it on every call.
+		if reason != "skip_paths" {
+			a.reviewBaselineCooldown.mark(repo)
+		}
 		a.logReviewBaseline(repo, reason, cause)
 		tree := headTree
 		if tree == "" {
@@ -153,16 +158,39 @@ func (a *App) captureProjectBaseline(ctx context.Context, req *mcp.CallToolReque
 		if tree == "" {
 			return nil
 		}
+		// Only write a cheap baseline when none exists; never overwrite a real
+		// snapshot with a degraded one.
+		if existing != "" {
+			return nil
+		}
 		if _, refErr := a.parityGit(ctx, repo, "update-ref", ref, tree, strings.Repeat("0", len(tree))); refErr != nil {
 			a.logReviewBaseline(repo, "update_ref", refErr)
 		}
 		return nil
 	}
 
+	// A degraded baseline is a HEAD-only tree written when a full snapshot was
+	// skipped or failed. It must stay eligible for an upgrade: returning early
+	// on any existing ref would pin the repository to HEAD forever, and every
+	// later review would report "no changes" against the current commit.
+	degraded := existing != "" && existing == headTree
+
+	// An existing tree is authoritative only when it came from a real
+	// snapshot. Skipped paths never take one, so their cheap baseline is fine
+	// and final.
+	if existing != "" && !degraded {
+		return nil
+	}
 	if reviewBaselineSkipped(cfg, repo) {
+		if existing != "" {
+			return nil
+		}
 		return degrade("skip_paths", nil)
 	}
 	if a.reviewBaselineCooldown.active(repo) {
+		if existing != "" {
+			return nil
+		}
 		return degrade("cooldown", nil)
 	}
 	tmp, err := os.MkdirTemp("", "amg-review-baseline-")
@@ -187,8 +215,15 @@ func (a *App) captureProjectBaseline(ctx context.Context, req *mcp.CallToolReque
 		}
 		return degrade(reason, err)
 	}
-	if _, err := a.parityGit(ctx, repo, "update-ref", ref, tree, strings.Repeat("0", len(tree))); err != nil {
-		return degrade("update_ref", err)
+	// The upgrade path replaces a degraded ref in place (expected old value =
+	// the tree it is replacing), so a successful full snapshot is recorded
+	// even when a HEAD-only baseline already existed.
+	if _, err := a.parityGit(ctx, repo, "update-ref", ref, tree, existing); err != nil {
+		if existing == "" {
+			return degrade("update_ref", err)
+		}
+		a.logReviewBaseline(repo, "update_ref", err)
+		return nil
 	}
 	return nil
 }
