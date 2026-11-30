@@ -8,7 +8,7 @@
 
 ![AMG architecture: compatible MCP agents connect to the standalone core, with open extension contracts for Skills, external MCP routes, and workspace memory](assets/amg-open-architecture.svg)
 
-[Quick start](#quick-start) · [Core pillars](#why-amg) · [13 tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [v2.0.0 Release Notes](docs/releases/v2.0.0.md)
+[Quick start](#quick-start) · [Core pillars](#why-amg) · [13 tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [v2.0.1 Release Notes](docs/releases/v2.0.1.md)
 
 ## Why AMG
 
@@ -80,13 +80,13 @@ AMG does not install, bundle, or manage these providers. Leaving `skills_root` e
 ### 1. Download and verify
 
 ```sh
-mkdir amg-v2.0.0
-cd amg-v2.0.0
-release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.0
-curl -fLO "$release/agent-mcp-go-v2.0.0-linux-amd64.tar.gz"
+mkdir amg-v2.0.1
+cd amg-v2.0.1
+release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.1
+curl -fLO "$release/agent-mcp-go-v2.0.1-linux-amd64.tar.gz"
 curl -fLO "$release/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-tar -xzf agent-mcp-go-v2.0.0-linux-amd64.tar.gz
+tar -xzf agent-mcp-go-v2.0.1-linux-amd64.tar.gz
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
 

@@ -8,7 +8,7 @@
 
 ![AMG 架构：兼容 MCP 的 Agent 接入独立执行核心，通过开放契约按需挂载 Skills、外部 MCP 路由与工作区记忆](assets/amg-open-architecture.svg)
 
-[快速开始](#快速开始) · [核心架构](#核心理念公版统综满血) · [13 个工具](#满血工具矩阵13-个工具) · [开放生态](#开放扩展与推荐生态) · [配置说明](docs/configuration.md) · [安全模型](docs/security.md) · [v2.0.0 发行说明](docs/releases/v2.0.0.md)
+[快速开始](#快速开始) · [核心架构](#核心理念公版统综满血) · [13 个工具](#满血工具矩阵13-个工具) · [开放生态](#开放扩展与推荐生态) · [配置说明](docs/configuration.md) · [安全模型](docs/security.md) · [v2.0.1 发行说明](docs/releases/v2.0.1.md)
 
 > 本页为英文 [README](README.md) 的简体中文版。配置字段与协议细节以对应原始文档为准；修改英文 README 时同步更新本页。
 
@@ -80,13 +80,13 @@ AMG 不负责安装、捆绑或托管这些外部组件。将 `skills_root` 或 
 ### 1. 下载并校验
 
 ```sh
-mkdir amg-v2.0.0
-cd amg-v2.0.0
-release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.0
-curl -fLO "$release/agent-mcp-go-v2.0.0-linux-amd64.tar.gz"
+mkdir amg-v2.0.1
+cd amg-v2.0.1
+release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.1
+curl -fLO "$release/agent-mcp-go-v2.0.1-linux-amd64.tar.gz"
 curl -fLO "$release/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-tar -xzf agent-mcp-go-v2.0.0-linux-amd64.tar.gz
+tar -xzf agent-mcp-go-v2.0.1-linux-amd64.tar.gz
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
 
@@ -197,7 +197,7 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 - [配置参考](docs/configuration.md)：全部配置字段、OAuth 2.1 参数、资源上限与 systemd 单元示例。
 - [客户端与生态接入](docs/integrations.md)：Gemini 网页版、Claude 网页版、ChatGPT、本地 Skills、共享 MCP CLI 契约与任务连续性。
 - [安全模型](docs/security.md)：系统账户隔离、令牌管理、临时传输链接与并发限制。
-- [变更日志](CHANGELOG.md) 与 [v2.0.0 发行说明](docs/releases/v2.0.0.md)。
+- [变更日志](CHANGELOG.md) 与 [v2.0.1 发行说明](docs/releases/v2.0.1.md)。
 
 ## 许可证与致谢
 

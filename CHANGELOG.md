@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+- **Fix a model-facing string that named a deleted tool.** `find(mode=list)` ends a truncated listing with a hint; that hint said "use glob for a filtered view", and `glob` no longer exists, so a model that followed it got an unknown-tool error. It now says "use find with mode=glob and a pattern". One string and the version constant; the catalogue, schemas, annotations and every default are unchanged from 2.0.0. Found by an independent read-only audit of the frozen 2.0.0 tree, which otherwise passed all six checks. Published as a patch rather than moving the `v2.0.0` tag, because a published tag may already be pinned by digest.
+
+See [v2.0.1 release notes](docs/releases/v2.0.1.md).
+
 ## 2.0.0
 
 - **The advertised surface is now 13 tools, registered directly** (`shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer`, `import_attachment`, `settings`) instead of 40. This is a plain registration: each tool declares its own input struct and its own handler in `tools_v2.go`, and `tools/list` renders exactly what is registered. The 40-name surface is deleted, not shadowed — `tool_projection.go`, `tools_shared.go`, the old registration shells and the old structs are gone. `tools/list` drops from 34,486 bytes to about 17 KB and the model sees one discriminator plus flat parameters per tool instead of 40 overlapping descriptions.
