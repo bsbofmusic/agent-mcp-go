@@ -22,3 +22,7 @@ state/
 /scripts/*
 !/scripts/package-release.py
 !/scripts/verify-gemini-web.sh
+
+# local build output
+/agent-mcp-go
+/agent-mcp-go.exe
