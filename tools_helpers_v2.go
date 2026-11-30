@@ -134,7 +134,7 @@ func (a *App) listWorkspaceDirectory(ctx context.Context, in PathInput) (*mcp.Ca
 		shown++
 	}
 	if shown < len(visible) {
-		fmt.Fprintf(&b, "\n(showing %d of %d entries; use glob for a filtered view)", shown, len(visible))
+		fmt.Fprintf(&b, "\n(showing %d of %d entries; use find with mode=glob and a pattern for a filtered view)", shown, len(visible))
 	}
 	return nil, TextOut{strings.TrimSuffix(b.String(), "\n")}, nil
 
