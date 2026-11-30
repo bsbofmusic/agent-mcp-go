@@ -17,6 +17,7 @@
 - **`edit_file` can preflight.** `apply_patch` gained `dry_run`, which validates every path, hunk, mode and budget through the same code path and returns the plan without staging or writing.
 - **`skills` can be bounded.** `skills_list` gained `limit` and `compact`, so the 63 KB text listing no longer has to be paid in full.
 - **Fix the transfer contract text.** The upload note promised an `Upload-Complete` header the server never reads, and `docs/MAINTENANCE-LOG.md` recorded a 32 MiB chunk that the code caps at 16 MiB (`transfer_chunk.go`). The note now states the 16 MiB cap, the 409-with-authoritative-offset behaviour, and that SHA-256 is computed by the server and returned in the receipt rather than accepted from the client.
+- **The repository now ships a deployment-neutral Agent Skill** at `skills/agent-mcp-go/SKILL.md` (plus `references/tool-recipes.md`). It teaches discovery-first usage — read `tools/list` and `brief(sections=config)` for the live catalogue and limits — then the merged action/mode tools, the four dynamic levers, stateless `scope` handoff and chunked transfer. It hardcodes no tool count and contains no host-specific detail, so it applies to any deployment.
 - **Drop the stale CodexFree wording** from live descriptions (`list_directory`, `glob`, `apply_patch`, `view_image`, the environment comment) while historical parity comments that explain why a default exists stay.
 - Version number is `2.0.0`.
 
