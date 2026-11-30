@@ -23,6 +23,7 @@ state/
 !/scripts/package-release.py
 !/scripts/verify-gemini-web.sh
 
-# local build output
+
+# Local build output (never commit a compiled binary).
 /agent-mcp-go
 /agent-mcp-go.exe

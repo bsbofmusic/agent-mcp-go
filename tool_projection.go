@@ -363,10 +363,105 @@ func descriptionFor(description, profile string) string {
 	return description
 }
 
+// v2AllowedArgs is the closed parameter set per tool and action. The SDK
+// validates a call against the schema of the tool it is finally dispatched to,
+// which is the legacy tool, so a misspelled v2 parameter (workdirr) would be
+// dropped by that schema and the call would silently run somewhere else. This
+// table is the real validator: anything not listed is rejected.
+var v2AllowedArgs = map[string]map[string]bool{
+	"shell/exec":            setOf("action", "mode", "cmd", "workdir", "yield_time_ms", "timeout_seconds", "shell", "max_output_tokens", "scope"),
+	"shell/argv":            setOf("action", "mode", "command", "args", "workdir", "timeout_seconds", "scope"),
+	"shell/stdin":           setOf("action", "session_id", "chars", "yield_time_ms"),
+	"shell/stop":            setOf("action", "session_id"),
+	"read_file":             setOf("path", "offset", "limit"),
+	"edit_file/write":       setOf("mode", "path", "content", "dry_run", "scope"),
+	"edit_file/patch":       setOf("mode", "patch", "dry_run", "scope"),
+	"find/list":             setOf("mode", "path"),
+	"find/tree":             setOf("mode", "path", "depth"),
+	"find/glob":             setOf("mode", "pattern", "path"),
+	"search":                setOf("pattern", "path", "include", "context", "files_only", "ignore_case", "max_results"),
+	"skills/list":           setOf("action", "search", "limit", "compact"),
+	"skills/read":           setOf("action", "name", "resource", "offset", "max_lines"),
+	"mcp/sources":           setOf("action", "query", "limit"),
+	"mcp/tools":             setOf("action", "source", "query", "limit"),
+	"mcp/schema":            setOf("action", "source", "tool"),
+	"mcp/call":              setOf("action", "source", "tool", "arguments"),
+	"brief":                 setOf("sections", "directory", "scope", "max_bytes", "key", "prefix"),
+	"task_state/plan":       setOf("action", "explanation", "plan", "scope"),
+	"task_state/note":       setOf("action", "key", "value", "scope"),
+	"file_transfer/prepare": setOf("action", "direction", "path", "overwrite", "scope"),
+	"file_transfer/export":  setOf("action", "path"),
+	"file_transfer/import":  setOf("action", "path", "file", "scope"),
+	"import_attachment":     setOf("file", "path", "scope"),
+	"show_changes":          setOf("directory", "since", "advance", "include_patch", "scope"),
+	"settings":              setOf("reset", "max_file_bytes", "max_output_bytes", "command_timeout_seconds", "default_yield_ms", "max_yield_ms", "annotations_mode", "bootstrap_files", "max_shell_sessions", "max_search_entries", "max_search_depth", "max_search_file_bytes", "max_image_bytes", "mcp_discovery_timeout_seconds", "mcp_scan_workers", "review_baseline_timeout_seconds", "review_baseline_skip_paths", "skill_index_entry_bytes", "skill_index_max_bytes", "initialize_max_bytes", "tool_profile", "tool_description_profile", "debug_request_phases", "review_baseline_enabled"),
+}
+
+func countTrue(set map[string]bool) int {
+	n := 0
+	for _, on := range set {
+		if on {
+			n++
+		}
+	}
+	return n
+}
+
+func setOf(names ...string) map[string]bool {
+	out := make(map[string]bool, len(names))
+	for _, name := range names {
+		out[name] = true
+	}
+	return out
+}
+
+// rejectUnknownArgs fails the call when an argument is not part of the resolved
+// action's contract. A dropped parameter is worse than an error: the caller
+// believes it configured the call it asked for.
+// numericArg accepts either JSON number form. Decoded payloads carry float64,
+// while in-process callers and tests may pass an int.
+func numericArg(args map[string]any, key string) (float64, bool) {
+	switch v := args[key].(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case json.Number:
+		f, err := v.Float64()
+		return f, err == nil
+	}
+	return 0, false
+}
+
+func rejectUnknownArgs(key string, args map[string]any) error {
+	allowed := v2AllowedArgs[key]
+	if allowed == nil {
+		return nil
+	}
+	var bad []string
+	for name := range args {
+		if !allowed[name] {
+			bad = append(bad, name)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	want := make([]string, 0, len(allowed))
+	for name := range allowed {
+		want = append(want, name)
+	}
+	sort.Strings(want)
+	return fmt.Errorf("unknown argument(s) for %s: %s; accepted: %s", key, strings.Join(bad, ", "), strings.Join(want, ", "))
+}
+
 // translateToolCall maps one v2 call onto the original tool and argument shape.
 // Every branch validates what the merged schema cannot express (mode-dependent
-// required fields) before forwarding, so a vague call fails with an actionable
-// message instead of an obscure legacy error.
+// required fields, unknown keys) before forwarding, so a vague call fails with
+// an actionable message instead of an obscure legacy error or a silent drop.
 func translateToolCall(name string, args map[string]any) (string, map[string]any, error) {
 	text := func(key string) string { s, _ := args[key].(string); return strings.TrimSpace(s) }
 	value := func(key string) any { return args[key] }
@@ -375,16 +470,13 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 	case "shell":
 		action := text("action")
 		if action == "" {
-			if text("command") != "" {
-				action = "argv"
-			} else if value("session_id") != nil {
-				action = "stdin"
-			} else {
-				action = "exec"
-			}
+			return "", nil, errors.New("shell requires action (exec, stdin, stop or argv)")
 		}
 		if action == "exec" && text("mode") == "argv" {
 			action = "argv"
+		}
+		if err := rejectUnknownArgs("shell/"+action, args); err != nil {
+			return "", nil, err
 		}
 		switch action {
 		case "exec":
@@ -403,16 +495,20 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 				out["args"] = v
 			}
 			copyIfPresent(out, args, "workdir", "scope")
-			if ms, ok := args["timeout_seconds"].(float64); ok {
-				out["timeout"] = int(ms * 1000)
+			if seconds, ok := numericArg(args, "timeout_seconds"); ok {
+				// run_command takes milliseconds; the v2 field is seconds.
+				out["timeout"] = int(seconds * 1000)
 			}
 			return "run_command", out, nil
 		case "stdin":
 			if value("session_id") == nil {
 				return "", nil, errors.New("shell action=stdin requires session_id")
 			}
+			// write_stdin has no output-token budget of its own: the field is
+			// absent from its input struct and its handler never reads it, so
+			// forwarding it would advertise a limit that does nothing.
 			out := map[string]any{"session_id": args["session_id"]}
-			copyIfPresent(out, args, "chars", "yield_time_ms", "max_output_tokens")
+			copyIfPresent(out, args, "chars", "yield_time_ms")
 			return "write_stdin", out, nil
 		case "stop":
 			if value("session_id") == nil {
@@ -423,6 +519,9 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "", nil, fmt.Errorf("shell action must be exec, stdin, stop or argv; got %q", action)
 
 	case "read_file":
+		if err := rejectUnknownArgs("read_file", args); err != nil {
+			return "", nil, err
+		}
 		if text("path") == "" {
 			return "", nil, errors.New("read_file requires path")
 		}
@@ -434,10 +533,16 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "read_file", out, nil
 
 	case "edit_file":
+		if err := rejectUnknownArgs("edit_file/"+text("mode"), args); err != nil {
+			return "", nil, err
+		}
 		switch text("mode") {
 		case "write":
 			if text("path") == "" || value("content") == nil {
 				return "", nil, errors.New("edit_file mode=write requires path and content")
+			}
+			if dry, _ := args["dry_run"].(bool); dry {
+				return "", nil, errors.New("edit_file dry_run applies to mode=patch only; a whole-file write has no preflight")
 			}
 			out := map[string]any{"path": args["path"], "content": args["content"]}
 			copyIfPresent(out, args, "scope")
@@ -454,6 +559,9 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "", nil, errors.New("edit_file mode must be write or patch")
 
 	case "find":
+		if err := rejectUnknownArgs("find/"+text("mode"), args); err != nil {
+			return "", nil, err
+		}
 		switch text("mode") {
 		case "list":
 			out := map[string]any{}
@@ -474,6 +582,9 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "", nil, errors.New("find mode must be list, tree or glob")
 
 	case "search":
+		if err := rejectUnknownArgs("search", args); err != nil {
+			return "", nil, err
+		}
 		if text("pattern") == "" {
 			return "", nil, errors.New("search requires pattern")
 		}
@@ -485,6 +596,9 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "grep", out, nil
 
 	case "skills":
+		if err := rejectUnknownArgs("skills/"+text("action"), args); err != nil {
+			return "", nil, err
+		}
 		switch text("action") {
 		case "list":
 			out := map[string]any{}
@@ -502,9 +616,14 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "", nil, errors.New("skills action must be list or read")
 
 	case "mcp":
+		if err := rejectUnknownArgs("mcp/"+text("action"), args); err != nil {
+			return "", nil, err
+		}
 		switch text("action") {
 		case "sources":
-			return "mcp_list_sources", map[string]any{}, nil
+			out := map[string]any{}
+			copyIfPresent(out, args, "query", "limit")
+			return "mcp_list_sources", out, nil
 		case "tools":
 			out := map[string]any{}
 			copyIfPresent(out, args, "source", "query", "limit")
@@ -527,24 +646,43 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "", nil, errors.New("mcp action must be sources, tools, schema or call")
 
 	case "brief":
-		sections := parseBriefSections(text("sections"))
-		if text("sections") != "" {
-			switch {
-			case sections["config"] && !sections["identity"] && !sections["project"] && !sections["saved"] && !sections["skills"]:
-				return "settings_get", map[string]any{}, nil
-			case sections["notes"] && !sections["identity"] && !sections["project"] && !sections["saved"] && !sections["skills"]:
-				out := map[string]any{}
-				copyIfPresent(out, args, "scope", "key", "prefix")
-				return "recall", out, nil
-			case sections["time"] && !sections["identity"] && !sections["project"] && !sections["saved"] && !sections["skills"]:
-				return "clock_curr_time", map[string]any{}, nil
-			}
+		if err := rejectUnknownArgs("brief", args); err != nil {
+			return "", nil, err
 		}
-		out := map[string]any{"sections": text("sections")}
+		// config, notes and time are separate legacy calls. They are only
+		// reachable when the caller asked for exactly that one section;
+		// a mixed request renders the document and lets the caller read the
+		// other blocks from it, rather than silently dropping them.
+		requested := text("sections")
+		sections := parseBriefSections(requested)
+		only := func(name string) bool {
+			return sections[name] && countTrue(sections) == 1
+		}
+		switch {
+		case only("config"):
+			return "settings_get", map[string]any{}, nil
+		case only("notes"):
+			out := map[string]any{}
+			copyIfPresent(out, args, "scope", "key", "prefix")
+			return "recall", out, nil
+		case only("time"):
+			return "clock_curr_time", map[string]any{}, nil
+		case only("bootstrap"):
+			// The document builder can render bootstrap alone.
+		}
+		if requested == "" {
+			// The schema promises identity, project and saved; an empty
+			// sections value must not silently expand to the full catalogue.
+			requested = "identity,project,saved"
+		}
+		out := map[string]any{"sections": requested}
 		copyIfPresent(out, args, "directory", "scope", "max_bytes")
 		return "get_agent_brief", out, nil
 
 	case "task_state":
+		if err := rejectUnknownArgs("task_state/"+text("action"), args); err != nil {
+			return "", nil, err
+		}
 		switch text("action") {
 		case "plan":
 			out := map[string]any{}
@@ -564,6 +702,9 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "", nil, errors.New("task_state action must be plan or note")
 
 	case "file_transfer":
+		if err := rejectUnknownArgs("file_transfer/"+text("action"), args); err != nil {
+			return "", nil, err
+		}
 		switch text("action") {
 		case "prepare":
 			if text("path") == "" || (text("direction") != "upload" && text("direction") != "download") {
@@ -588,6 +729,9 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "", nil, errors.New("file_transfer action must be prepare, export or import")
 
 	case "import_attachment":
+		if err := rejectUnknownArgs("import_attachment", args); err != nil {
+			return "", nil, err
+		}
 		if text("path") == "" || value("file") == nil {
 			return "", nil, errors.New("import_attachment requires file and path")
 		}
@@ -596,6 +740,9 @@ func translateToolCall(name string, args map[string]any) (string, map[string]any
 		return "import_chatgpt_file", out, nil
 
 	case "settings":
+		if err := rejectUnknownArgs("settings", args); err != nil {
+			return "", nil, err
+		}
 		out := map[string]any{}
 		for key, val := range args {
 			switch key {

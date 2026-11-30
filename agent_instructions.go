@@ -28,7 +28,7 @@ Work as an engineer with the checkout open: inspect current state, read files be
 - Shell calls through shell(action=exec) may return a session; poll or send input with shell(action=stdin, session_id=...) instead of repeating a running command, and stop one with action=stop. Pass mode=argv for a binary plus argv with no shell parsing.
 - Work root is an access boundary, not necessarily a Git checkout. Identify the correct repository path, read its rules with brief(sections=project, directory=...), and pass directory/workdir to shell calls. Git itself has no dedicated tool: use shell with git, or show_changes for a reviewable diff.
 - To inspect or adjust this AMG server's own configuration (default_workdir, allowed_origins, oauth, transfer/output limits, or service state), read skill agent-mcp-go-operations (when present) and the repository's docs/configuration.md; never create a duplicate config file or second route registry.
-- For shared MCP work, first use the matching owner Skill and mcp(action=sources) to identify the current module. It returns live module names, URLs and optional descriptions straight from the canonical gateway, so this server keeps no second registry. List only that module with mcp(action=search, source, no query); use mcp(action=schema) for an unknown exact schema, then mcp(action=call) to invoke it. Both fetch live schemas on demand instead of a cached directory. Known tools may be called directly without another tools/list. Module discovery does not initialize every target. Canonical modules publish names, URLs and optional descriptions; there is no AMG-maintained purpose table, so do not infer that an unknown tool count is zero. Unscoped mcp(action=search, query) is an optional literal-name/description fallback, not semantic routing. Do not invent tools, scan all modules by default or copy a second MCP registry.
+- For shared MCP work, first use the matching owner Skill and mcp(action=sources) to identify the current module. It returns live module names, URLs and optional descriptions straight from the canonical gateway, so this server keeps no second registry. List only that module with mcp(action=tools, source, no query); use mcp(action=schema) for an unknown exact schema, then mcp(action=call) to invoke it. Both fetch live schemas on demand instead of a cached directory. Known tools may be called directly without another tools/list. Module discovery does not initialize every target. Canonical modules publish names, URLs and optional descriptions; there is no AMG-maintained purpose table, so do not infer that an unknown tool count is zero. Unscoped mcp(action=tools, query) is an optional literal-name/description fallback, not semantic routing. Do not invent tools, scan all modules by default or copy a second MCP registry.
 - When several agents or scopes edit the same Git repository concurrently, give each task an isolated git worktree and pass its path as workdir/directory instead of sharing one dirty working tree; keep shared production services and configuration switches single-writer.
 - For user history, remembered decisions or prior work read the configured long-term archive when one exists; this server bundles no memory service, so its location is a deployment choice rather than a fixed path. task_state (plan/notes) is task scratch state, not shared long-term memory. brief(sections=saved) restores this task's plan and notes in the same ChatGPT conversation. Other clients that reconnect without a stable MCP session must reuse an explicit scope: it is required on the sessionless endpoint.
 - An explicit task scope is the workflow boundary. If its recall or brief has no saved state, report that and start fresh. Never search other task-state files through Shell or file tools to fill that gap, and never substitute another scope's state. Scope is logical separation within one OS account, not cross-user authorization.
@@ -416,14 +416,55 @@ func (a *App) writeProjectInstructionsBudgeted(out *strings.Builder, cfg Config,
 	if doc.Content == "" {
 		return
 	}
-	appendBounded(out, "\n## Project instructions (AGENTS.md)\n\n", remaining)
-	appendBounded(out, doc.Content, remaining)
+	const notice = "\n[Project instructions truncated; call get_project_doc or read_file.]"
+	// Reserve this section's own notice and the Skills section's one-line
+	// notice, so project rules can never eat the whole document and leave the
+	// catalogue silently missing.
+	tailForLater := min(skillsNoticeReserve, max(0, *remaining/4))
+	budget := *remaining - len(notice) - tailForLater
+	if budget < 0 {
+		budget = 0
+	}
+	header := "\n## Project instructions (AGENTS.md)\n\n"
+	stage := &strings.Builder{}
+	stageBudget := budget
+	if !appendBounded(stage, header, &stageBudget) {
+		publishSkillsNotice(out, remaining)
+		return
+	}
+	body := doc.Content
+	clipped := false
+	closer := ""
+	if len(body) > stageBudget {
+		// Leave room for a fence closer when the document is cut inside an
+		// open code block; otherwise every later section renders as code.
+		reserve := len(notice)
+		if hasOpenCodeFence(body[:stageBudget]) {
+			closer = "\n```\n"
+			reserve += len(closer)
+		}
+		body, _ = truncateUTF8(body, max(0, stageBudget-reserve))
+		clipped = true
+	}
+	appendBounded(stage, body, &stageBudget)
+	if closer != "" {
+		appendBounded(stage, closer, &stageBudget)
+	}
+	truncatedNotice := clipped
 	for _, file := range doc.Files {
 		if file.Truncated {
-			appendBounded(out, "\n[Project instructions truncated; call get_project_doc or read_file.]", remaining)
-			break
+			truncatedNotice = true
 		}
 	}
+	if truncatedNotice {
+		appendBounded(stage, notice, &stageBudget)
+	}
+	text := stage.String()
+	if len(text) > *remaining {
+		text, _ = truncateUTF8(text, max(0, *remaining))
+	}
+	out.WriteString(text)
+	*remaining -= len(text)
 }
 
 // truncateSkillDescriptionBytes caps a Skill description at limit bytes and

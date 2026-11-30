@@ -51,6 +51,16 @@ AMG advertises 13 merged tools. Each is a projection over stable handlers, so th
 
 Legacy names (`exec_command`, `apply_patch`, `get_agent_brief`, …) stay callable during the transition and are re-advertised in full by `settings({"tool_profile":"legacy"})`.
 
+## Bundled agent Skill
+
+The repository ships a deployment-neutral Agent Skill at [`skills/agent-mcp-go/SKILL.md`](skills/agent-mcp-go/SKILL.md). It teaches a model to discover the live catalogue first, then use the merged action/mode tools, the dynamic parameters (`brief` sections, `skills` paging, `edit_file dry_run`, `settings` hot tuning), stateless `scope` handoff and chunked transfer. It hardcodes no tool count and no host detail, so it works against any AMG deployment:
+
+```sh
+cp -r skills/agent-mcp-go ~/.skills-manager/skills/   # or any directory your client scans
+```
+
+Deeper parameter recipes live in [`skills/agent-mcp-go/references/tool-recipes.md`](skills/agent-mcp-go/references/tool-recipes.md).
+
 ## Optional integrations
 
 AMG runs completely standalone. When you want shared Skills, external MCP servers, or cross-session memory, connect any provider that satisfies these open contracts:

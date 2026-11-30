@@ -172,12 +172,44 @@ func TestV2TranslationMatrix(t *testing.T) {
 	}
 }
 
+// TestV2RejectsUnknownArguments pins the rule that a dropped parameter is a
+// worse failure than an error: the legacy schema would silently ignore a
+// misspelled workdir and run the command somewhere else.
+func TestV2RejectsUnknownArguments(t *testing.T) {
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"shell", map[string]any{"action": "exec", "cmd": "pwd", "workdirr": "/tmp"}},
+		{"shell", map[string]any{"action": "stdin", "session_id": float64(1), "cmd": "x"}},
+		{"find", map[string]any{"mode": "list", "depth": float64(2)}},
+		{"search", map[string]any{"pattern": "x", "buffer": float64(2)}},
+		{"brief", map[string]any{"sections": "config", "bogus": true}},
+		{"settings", map[string]any{"nope": 1}},
+		{"read_file", map[string]any{"path": "a", "detail": "high"}},
+	} {
+		if _, _, err := translateToolCall(tc.tool, tc.args); err == nil {
+			t.Errorf("%s %v: unknown argument accepted", tc.tool, tc.args)
+		} else if !strings.Contains(err.Error(), "unknown argument") {
+			t.Errorf("%s %v: error does not name the unknown argument: %v", tc.tool, tc.args, err)
+		}
+	}
+	// A legitimate call with every accepted field must still pass.
+	if _, _, err := translateToolCall("shell", map[string]any{
+		"action": "exec", "cmd": "pwd", "workdir": "/tmp", "yield_time_ms": float64(100),
+		"timeout_seconds": float64(5), "shell": "/bin/sh", "max_output_tokens": float64(10), "scope": "s",
+	}); err != nil {
+		t.Fatalf("complete shell exec rejected: %v", err)
+	}
+}
+
 func TestV2TranslationRejectsIncompleteCalls(t *testing.T) {
 	for _, tc := range []struct {
 		tool string
 		args map[string]any
 	}{
 		{"shell", map[string]any{"action": "exec"}},
+		{"shell", map[string]any{"cmd": "pwd"}},
 		{"shell", map[string]any{"action": "argv"}},
 		{"shell", map[string]any{"action": "stdin"}},
 		{"shell", map[string]any{"action": "sideways"}},
@@ -192,6 +224,7 @@ func TestV2TranslationRejectsIncompleteCalls(t *testing.T) {
 		{"mcp", map[string]any{"action": "call", "source": "agw"}},
 		{"task_state", map[string]any{"action": "note"}},
 		{"file_transfer", map[string]any{"action": "prepare", "path": "/tmp/a"}},
+		{"edit_file", map[string]any{"mode": "write", "path": "/tmp/a", "content": "x", "dry_run": true}},
 	} {
 		if _, _, err := translateToolCall(tc.tool, tc.args); err == nil {
 			t.Errorf("%s %v: expected a validation error", tc.tool, tc.args)

@@ -51,6 +51,16 @@
 
 过渡期内旧名（`exec_command`、`apply_patch`、`get_agent_brief` 等）仍可直接调用；`settings({"tool_profile":"legacy"})` 会重新对外广告完整的 40 个旧名。
 
+## 仓内通用 Agent Skill
+
+仓库自带一份与部署无关的 Agent Skill：[`skills/agent-mcp-go/SKILL.md`](skills/agent-mcp-go/SKILL.md)。它教模型先发现实时目录，再用合并后的 action/mode 工具，并讲清动态传参（`brief` 的 sections、`skills` 分页、`edit_file` 的 dry_run、`settings` 热调）、无状态 `scope` 接力和大文件分片传输。它不写死工具数量，也不含任何本机信息，可直接用于任意 AMG 部署：
+
+```sh
+cp -r skills/agent-mcp-go ~/.skills-manager/skills/   # 或客户端扫描的任意目录
+```
+
+更细的参数组合见 [`skills/agent-mcp-go/references/tool-recipes.md`](skills/agent-mcp-go/references/tool-recipes.md)。
+
 ## 开放扩展与推荐生态
 
 AMG 核心完全独立运行。当你需要共享 Skill 库、外部 MCP 服务或跨会话长期记忆时，按以下开放契约接入任意兼容实现即可：

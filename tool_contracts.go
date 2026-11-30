@@ -272,13 +272,21 @@ func v2ToolAnnotations(name string) *mcp.ToolAnnotations {
 	case "read_file", "find", "search", "skills", "brief":
 		ann.ReadOnlyHint = true
 	case "show_changes":
-		// Read view plus an optional checkpoint write.
-		ann.ReadOnlyHint = false
-	case "edit_file", "settings", "task_state":
+		// Read view plus an optional checkpoint write, and advancing the
+		// checkpoint makes two identical calls return different diffs.
+		ann.ReadOnlyHint, ann.IdempotentHint = false, false
+	case "settings", "task_state":
 		ann.DestructiveHint, ann.IdempotentHint = &yes, true
+	case "edit_file":
+		// write is idempotent, patch is not: the merged tool advertises the
+		// worst of its modes.
+		ann.DestructiveHint, ann.IdempotentHint = &yes, false
 	case "shell", "mcp":
 		ann.DestructiveHint, ann.IdempotentHint, ann.OpenWorldHint = &yes, false, &yes
-	case "file_transfer", "import_attachment":
+	case "file_transfer":
+		// prepare(direction=upload, overwrite=true) replaces an existing file.
+		ann.DestructiveHint, ann.IdempotentHint, ann.OpenWorldHint = &yes, false, &yes
+	case "import_attachment":
 		ann.DestructiveHint, ann.IdempotentHint, ann.OpenWorldHint = &no, false, &yes
 	default:
 		return nil
