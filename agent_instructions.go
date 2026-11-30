@@ -196,7 +196,11 @@ func (a *App) buildInitializeInstructions() string {
 	remaining -= out.Len()
 
 	a.writeProjectInstructionsBudgeted(&out, cfg, &remaining)
-	a.appendBootstrapFilesBudgeted(&out, cfg, &remaining, true)
+	// Keep a tail for the Skills section's own one-line notice. Without it a
+	// bootstrap file can consume the last byte and the document ends with no
+	// hint that a catalogue exists at all.
+	tail := min(skillsNoticeReserve, max(0, remaining))
+	a.appendBootstrapFilesBudgeted(&out, cfg, &remaining, true, tail)
 	a.writeSkillsIndex(&out, cfg, &remaining)
 
 	// The fixed preamble alone can exceed a tiny configured ceiling; it is
@@ -220,60 +224,149 @@ func (a *App) writeSkillsIndex(out *strings.Builder, cfg Config, remaining *int)
 	if sectionLimit <= 0 {
 		sectionLimit = 24000
 	}
-	appendBounded(out, "\n## Available Skills\n\n", remaining)
+	// Stage the whole section against a local copy of the shared remainder,
+	// then commit it with a guaranteed notice. Writing straight into `out`
+	// would let a tight ceiling drop the omission marker itself, which is the
+	// one thing that must never disappear.
+	budget := *remaining
+	stage := &strings.Builder{}
+	if !appendBounded(stage, "\n## Available Skills\n\n", &budget) {
+		// Not even the heading fits. Say so in the reserved tail instead of
+		// ending the document with a silently missing section.
+		publishSkillsNotice(out, remaining)
+		return
+	}
 	if cfg.SkillsRoot == "" {
-		appendBounded(out, skillsNotConfiguredNotice, remaining)
+		appendBounded(stage, skillsNotConfiguredNotice, &budget)
+		commitSection(out, stage, remaining)
 		return
 	}
 	skills, err := a.listCanonicalSkills("")
 	switch {
 	case err != nil:
-		appendBounded(out, "Canonical Skills Manager could not be read; use skills_list to confirm the current state.\n", remaining)
+		appendBounded(stage, "Canonical Skills Manager could not be read; use skills_list to confirm the current state.\n", &budget)
+		commitSection(out, stage, remaining)
 		return
 	case len(skills.Skills) == 0:
-		appendBounded(out, "No Skills found; use skills_list when a matching owner is expected.\n", remaining)
+		appendBounded(stage, "No Skills found; use skills_list when a matching owner is expected.\n", &budget)
+		commitSection(out, stage, remaining)
 		return
 	}
-	appendBounded(out, "Compact index: descriptions are shortened and the list is capped, but every Skill name is present. Call skills_list for full descriptions and skills_read for a body.\n\n", remaining)
-
+	// Names are the routing key, so their cost is reserved before any
+	// description is written. Without that reservation a long description can
+	// consume the remainder and the name-only spine is dropped silently, which
+	// is exactly the blind spot this index exists to remove.
+	names := make([]string, len(skills.Skills))
+	totalSpine := 0
+	for i, sk := range skills.Skills {
+		names[i] = "- " + sk.Name + "\n"
+		totalSpine += len(names[i])
+	}
+	const spineHeaderBudget, spineNoticeBudget = 96, 160
+	// The prose note is only affordable when a name can follow it. Otherwise
+	// the section would spend its bytes explaining a list it could not print.
+	note := "Compact index: descriptions are shortened and the list is capped, but every Skill name is present. Call skills_list for full descriptions and skills_read for a body.\n\n"
+	if budget-len(note) >= len(names[0])+spineHeaderBudget+spineNoticeBudget {
+		appendBounded(stage, note, &budget)
+	}
 	var section strings.Builder
 	used, included := 0, 0
 	for _, sk := range skills.Skills {
 		entry := fmt.Sprintf("- %s (user) — %s\n", sk.Name, truncateSkillDescriptionBytes(sk.Description, entryLimit))
-		if used+len(entry) > sectionLimit {
+		// Reserve the names that are still to come plus their header and the
+		// omission notice, so the section can never end on a half entry with
+		// no explanation of what is missing.
+		stillNeeded := totalSpine - includedNameBytes(names, included)
+		// Charge against what the staged section has actually spent, not the
+		// running total alone: the two limits (section bytes and the shared
+		// remainder) must both hold for every entry.
+		// The staged section is appended only after the loop, so its own `used`
+		// bytes have to be subtracted explicitly.
+		if used+len(entry) > sectionLimit ||
+			budget-stage.Len()-used-len(entry) < stillNeeded+spineHeaderBudget+spineNoticeBudget {
 			break
 		}
 		section.WriteString(entry)
 		used += len(entry)
 		included++
 	}
-	appendBounded(out, section.String(), remaining)
+	appendBounded(stage, section.String(), &budget)
 
-	if included == len(skills.Skills) {
+	if included < len(skills.Skills) {
+		header := fmt.Sprintf("\nNames only (descriptions omitted for %d of %d Skills):\n", len(skills.Skills)-included, len(skills.Skills))
+		notice := fmt.Sprintf("[%d of %d Skill names omitted; raise initialize_max_bytes or call skills_list.]\n", len(skills.Skills)-included, len(skills.Skills))
+		// Header and notice are charged before any name: a spine without its
+		// header reads like a broken list, and a spine without its notice
+		// reads like a complete catalogue.
+		if !appendBounded(stage, header, &budget) {
+			publishSkillsNotice(out, remaining)
+			return
+		}
+		spineBudget := budget - len(notice)
+		omitted := 0
+		var spine strings.Builder
+		for _, line := range names[included:] {
+			if spineBudget < len(line) {
+				omitted++
+				continue
+			}
+			spine.WriteString(line)
+			spineBudget -= len(line)
+		}
+		appendBounded(stage, spine.String(), &budget)
+		if omitted > 0 {
+			notice = fmt.Sprintf("[%d of %d Skill names omitted; raise initialize_max_bytes or call skills_list.]\n", omitted, len(skills.Skills))
+		} else {
+			notice = ""
+		}
+		if notice != "" && !appendBounded(stage, notice, &budget) {
+			commitSection(out, stage, remaining)
+			return
+		}
+	}
+	commitSection(out, stage, remaining)
+}
+
+// commitSection moves a staged section into the document, keeping a truncation
+// notice if it does not fit the shared remainder.
+func commitSection(out *strings.Builder, stage *strings.Builder, remaining *int) {
+	text := stage.String()
+	if len(text) <= *remaining {
+		out.WriteString(text)
+		*remaining -= len(text)
 		return
 	}
-	// Name-only spine: names are the routing key, so they survive even when
-	// their descriptions do not fit. If the global ceiling runs out first, say
-	// exactly how many names are missing rather than pretending completeness.
-	var spine strings.Builder
-	missing := 0
-	for _, sk := range skills.Skills[included:] {
-		line := "- " + sk.Name + "\n"
-		if *remaining <= 0 || spine.Len()+len(line) > *remaining {
-			missing++
-			continue
-		}
-		spine.WriteString(line)
+	const notice = "\n[Skills index truncated to fit initialize_max_bytes; call skills_list for the complete inventory.]\n"
+	keep := *remaining - len(notice)
+	if keep < 0 {
+		keep = 0
 	}
-	if spine.Len() > 0 {
-		appendBounded(out, fmt.Sprintf("\nNames only (descriptions omitted for %d of %d Skills):\n", len(skills.Skills)-included, len(skills.Skills)), remaining)
-		appendBounded(out, spine.String(), remaining)
-	} else {
-		appendBounded(out, fmt.Sprintf("[Skills index truncated: %d of %d Skill names omitted; raise initialize_max_bytes or call skills_list.]\n", missing, len(skills.Skills)), remaining)
+	clipped, _ := truncateUTF8(text, keep)
+	out.WriteString(clipped)
+	out.WriteString(notice)
+	*remaining = 0
+}
+
+// skillsNoticeReserve is the byte tail kept for the Skills omission notice.
+const skillsNoticeReserve = 200
+
+const skillsOmittedNotice = "\n[Skills index omitted: initialize_max_bytes was exhausted before the catalogue; call skills_list for the complete inventory.]\n"
+
+// publishSkillsNotice writes the omission notice into whatever budget is left.
+func publishSkillsNotice(out *strings.Builder, remaining *int) {
+	if *remaining <= 0 {
+		return
 	}
-	if missing > 0 && spine.Len() > 0 {
-		appendBounded(out, fmt.Sprintf("[%d Skill names omitted; raise initialize_max_bytes or call skills_list.]\n", missing), remaining)
+	appendBounded(out, skillsOmittedNotice, remaining)
+}
+
+// includedNameBytes sums the name-only cost of the first n Skills.
+func includedNameBytes(names []string, n int) int {
+	total := 0
+	for i := 0; i < n && i < len(names); i++ {
+		total += len(names[i])
 	}
+	return total
 }
 
 // writeInstructionsPreamble writes the fixed brief and the live environment.
@@ -362,14 +455,14 @@ func (a *App) appendBootstrapFiles(out *strings.Builder, cfg Config) {
 	if remaining <= 0 {
 		remaining = 512 * 1024
 	}
-	a.appendBootstrapFilesBudgeted(out, cfg, &remaining, false)
+	a.appendBootstrapFilesBudgeted(out, cfg, &remaining, false, 0)
 }
 
 // appendBootstrapFilesBudgeted inlines bootstrap_files inside the caller's
 // remaining initialize budget. Bootstrap context now precedes the Skills index,
 // so a host that cuts the tail of instructions loses catalogue names instead of
 // the identity and preference files.
-func (a *App) appendBootstrapFilesBudgeted(out *strings.Builder, cfg Config, remaining *int, guardFence bool) {
+func (a *App) appendBootstrapFilesBudgeted(out *strings.Builder, cfg Config, remaining *int, guardFence bool, reserve int) {
 	// Bootstrap keeps its own max_output_bytes cap as well: the shared
 	// initialize ceiling must never let one bootstrap file spend the whole
 	// instruction budget, and the same file also appears in the brief.
@@ -377,11 +470,16 @@ func (a *App) appendBootstrapFilesBudgeted(out *strings.Builder, cfg Config, rem
 	if sectionBudget <= 0 {
 		sectionBudget = 512 * 1024
 	}
-	if *remaining < sectionBudget {
-		sectionBudget = *remaining
+	if *remaining-reserve < sectionBudget {
+		sectionBudget = max(0, *remaining-reserve)
 	}
+	// Callers own the shared remainder. Bootstrap is capped at its own
+	// sectionBudget but must still charge what it spends back to the caller,
+	// or the later Skills section believes the whole ceiling is still free.
+	shared := remaining
 	sectionRemaining := sectionBudget
 	remaining = &sectionRemaining
+	defer func() { *shared -= (sectionBudget - sectionRemaining) }()
 	var section strings.Builder
 	const truncation = "\n[Bootstrap file truncated; call read_file for full content.]\n"
 	if !appendBounded(&section, "\n\n## Bootstrap context\n", remaining) {

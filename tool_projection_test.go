@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -412,12 +413,54 @@ func TestInitializeMaxBytesCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 	instructions := app.buildInitializeInstructions()
-	if len(instructions) > ceiling+1024 {
+	if len(instructions) > ceiling {
 		t.Fatalf("initialize instructions = %d bytes, ceiling %d", len(instructions), ceiling)
 	}
 	if !strings.Contains(instructions, "## Bootstrap context") {
 		t.Error("bootstrap context was dropped instead of budgeted")
 	}
+}
+
+// TestInitializeCeilingChargesBootstrap is the regression that the earlier
+// ceiling test tolerated: bootstrap used to swap the shared budget pointer for
+// its own, so it spent up to its own max_output_bytes over the ceiling and the
+// Skills spine was then silently swallowed. The ceiling is now exact.
+func TestInitializeCeilingChargesBootstrap(t *testing.T) {
+	for _, size := range []int{1024, 4096, 20000} {
+		app, _, _ := testApp(t)
+		cfg := app.config.Get()
+		if err := os.MkdirAll(cfg.SkillsRoot, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 40; i++ {
+			writeTestSkill(t, cfg.SkillsRoot, fmt.Sprintf("skill-%02d", i), strings.Repeat("描述文字", 30))
+		}
+		bootstrap := filepath.Join(cfg.WorkRoot, "boot.md")
+		if err := os.WriteFile(bootstrap, []byte(strings.Repeat("B", size)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ceiling := 16384
+		if _, err := app.config.Update(SettingsInput{InitializeMaxBytes: &ceiling, BootstrapFiles: &[]string{bootstrap}}); err != nil {
+			t.Fatal(err)
+		}
+		instructions := app.buildInitializeInstructions()
+		if len(instructions) > ceiling {
+			t.Fatalf("bootstrap=%d: instructions %d bytes exceed ceiling %d", size, len(instructions), ceiling)
+		}
+		// Whatever fits, the payload must not end inside a half-written entry
+		// with no explanation: either every Skill is present or the omission is
+		// stated.
+		if !strings.Contains(instructions, "Skill names omitted") && !strings.Contains(instructions, "skill-39") {
+			t.Fatalf("bootstrap=%d: Skills section ended without a name spine or an omission notice: %q", size, tail(instructions, 200))
+		}
+	}
+}
+
+func tail(text string, n int) string {
+	if len(text) <= n {
+		return text
+	}
+	return text[len(text)-n:]
 }
 
 func TestCompactToolDescriptions(t *testing.T) {
