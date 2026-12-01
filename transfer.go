@@ -438,11 +438,12 @@ func (t *TransferManager) handler(a *App) http.Handler {
 		h := sha256.New()
 		body := t.newUploadBodyReader(w, r.Body, item.maxBytes)
 		n, err := io.Copy(io.MultiWriter(f, h), body)
-		body.clear()
 		if err != nil {
+			w.Header().Set("Connection", "close")
 			http.Error(w, "upload exceeds limit or interrupted", 413)
 			return
 		}
+		body.clear()
 		if err = f.Sync(); err != nil {
 			http.Error(w, "disk sync failed", 500)
 			return

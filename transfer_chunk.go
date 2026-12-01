@@ -71,9 +71,14 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 	}
 	body := t.newUploadBodyReader(w, r.Body, chunkLimit)
 	n, err := io.Copy(f, body)
-	body.clear()
+	if err == nil {
+		body.clear()
+	}
 	if err != nil || n == 0 || n > total-off {
 		_ = f.Truncate(off)
+		if err != nil {
+			w.Header().Set("Connection", "close")
+		}
 		http.Error(w, "chunk interrupted, oversized or empty", 413)
 		return
 	}

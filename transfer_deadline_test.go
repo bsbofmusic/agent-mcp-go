@@ -188,6 +188,9 @@ func TestTransferUploadIdleTimeoutAbortsStalledStreamAndRollsBack(t *testing.T) 
 		if resp2.StatusCode != http.StatusRequestEntityTooLarge {
 			t.Fatalf("stalled chunk status=%d body=%s", resp2.StatusCode, body2)
 		}
+		if !resp2.Close {
+			t.Fatalf("stalled chunk must set Connection: close to avoid body-drain hangs")
+		}
 		if elapsed > 2*time.Second {
 			t.Fatalf("stalled chunk took too long to time out: %s", elapsed)
 		}
@@ -265,6 +268,9 @@ func TestTransferUploadIdleTimeoutAbortsStalledStreamAndRollsBack(t *testing.T) 
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusRequestEntityTooLarge {
 			t.Fatalf("stalled PUT status=%d", resp.StatusCode)
+		}
+		if !resp.Close {
+			t.Fatalf("stalled PUT must set Connection: close to avoid body-drain hangs")
 		}
 		if elapsed > 2*time.Second {
 			t.Fatalf("stalled PUT took too long: %s", elapsed)
@@ -352,6 +358,9 @@ func TestTransferUploadMaxDurationCapsSlowDrip(t *testing.T) {
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("slow-drip status=%d elapsed=%s", resp2.StatusCode, elapsed)
+	}
+	if !resp2.Close {
+		t.Fatalf("slow-drip abort must set Connection: close to avoid body-drain hangs")
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("slow-drip was not capped by maxDuration: %s", elapsed)
