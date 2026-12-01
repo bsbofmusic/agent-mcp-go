@@ -2,10 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -21,7 +20,7 @@ type requestTraceKey struct{}
 type requestPhaseVerboseKey struct{}
 
 type requestTrace struct {
-	logger   *log.Logger
+	logger   *slog.Logger
 	id       string
 	parent   string
 	method   string
@@ -37,26 +36,28 @@ type requestTrace struct {
 // All labels come from server-owned constants, never arguments, headers, error
 // text, request IDs supplied by clients, results, paths or task scope values.
 func (t *requestTrace) emit(phase, outcome string) {
-	entry := struct {
-		Event   string `json:"event"`
-		ID      string `json:"request_id"`
-		Parent  string `json:"parent_id,omitempty"`
-		Method  string `json:"method"`
-		Tool    string `json:"tool,omitempty"`
-		Phase   string `json:"phase"`
-		Outcome string `json:"outcome,omitempty"`
-		Elapsed int64  `json:"elapsed_ms"`
-		Level   string `json:"level,omitempty"`
-		Stage   string `json:"stage,omitempty"`
-	}{"amg_request", t.id, t.parent, t.method, t.tool, phase, outcome, time.Since(t.started).Milliseconds(), "", ""}
+	level := slog.LevelInfo
 	if phase == "slow" {
-		entry.Level = "WARN"
+		level = slog.LevelWarn
 	}
-	if phase == "slow" || phase == "finished" || phase == "context_done" {
-		entry.Stage = t.stage
+	attrs := make([]slog.Attr, 0, 8)
+	attrs = append(attrs, slog.String("request_id", t.id))
+	if t.parent != "" {
+		attrs = append(attrs, slog.String("parent_id", t.parent))
 	}
-	encoded, _ := json.Marshal(entry)
-	t.logger.Print(string(encoded))
+	attrs = append(attrs, slog.String("method", t.method))
+	if t.tool != "" {
+		attrs = append(attrs, slog.String("tool", t.tool))
+	}
+	attrs = append(attrs, slog.String("phase", phase))
+	if outcome != "" {
+		attrs = append(attrs, slog.String("outcome", outcome))
+	}
+	attrs = append(attrs, slog.Int64("elapsed_ms", time.Since(t.started).Milliseconds()))
+	if (phase == "slow" || phase == "finished" || phase == "context_done") && t.stage != "" {
+		attrs = append(attrs, slog.String("stage", t.stage))
+	}
+	logEvent(t.logger, level, eventRequest, attrs...)
 }
 
 // warnSlow reports once per active RPC. It does not cancel, retry or change it.

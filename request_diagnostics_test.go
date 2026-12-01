@@ -8,8 +8,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"log"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +47,7 @@ func diagnosticEntries(t *testing.T, buffer *diagnosticBuffer) []map[string]any 
 
 func TestRequestDiagnosticsCancelBeforeHandlerReturns(t *testing.T) {
 	var buffer diagnosticBuffer
-	app := &App{requestLogger: log.New(&buffer, "", 0)}
+	app := &App{requestLogger: newRequestLogger(&buffer)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -112,7 +112,7 @@ func TestRequestDiagnosticsSafeErrorsAndUnknownNames(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
 			var buffer diagnosticBuffer
-			app := &App{requestLogger: log.New(&buffer, "", 0)}
+			app := &App{requestLogger: newRequestLogger(&buffer)}
 			handler := app.requestDiagnosticsMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) { return tc.result, tc.err })
 			_, _ = handler(context.Background(), "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "PRIVATE_UNKNOWN_TOOL"}})
 			_, _ = handler(context.Background(), "PRIVATE_UNKNOWN_METHOD", nil)
@@ -129,7 +129,7 @@ func TestRequestDiagnosticsSafeErrorsAndUnknownNames(t *testing.T) {
 
 func TestRequestDiagnosticsPanicDoesNotLogPanicPayload(t *testing.T) {
 	var buffer diagnosticBuffer
-	app := &App{requestLogger: log.New(&buffer, "", 0)}
+	app := &App{requestLogger: newRequestLogger(&buffer)}
 	handler := app.requestDiagnosticsMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) { panic("PRIVATE_PANIC") })
 	func() {
 		defer func() {
@@ -144,46 +144,57 @@ func TestRequestDiagnosticsPanicDoesNotLogPanicPayload(t *testing.T) {
 	}
 }
 
+// TestRequestDiagnosticsSingleSafeLoggerBoundary keeps every diagnostic on the
+// logEvent exit: production code may not use the legacy log package, write to
+// stderr, or call a method on a logger stored in a struct field, so a new
+// event cannot bypass the fixed event/level/attribute shape. The request
+// trace itself must emit through exactly one logEvent call.
 func TestRequestDiagnosticsSingleSafeLoggerBoundary(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "request_diagnostics.go", nil, 0)
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
-	ast.Inspect(file, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok {
-			return true
+	traceExits := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
 		}
-		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
 		}
-		owner, ok := selector.X.(*ast.SelectorExpr)
-		if !ok || owner.Sel.Name != "logger" {
-			return true
-		}
-		calls++
-		convert, valid := func() (*ast.CallExpr, bool) {
-			if len(call.Args) != 1 {
-				return nil, false
+		for _, spec := range file.Imports {
+			if spec.Path.Value == `"log"` {
+				t.Errorf("%s imports the legacy log package; use log/slog through logEvent", name)
 			}
-			x, ok := call.Args[0].(*ast.CallExpr)
-			return x, ok
-		}()
-		if !valid || selector.Sel.Name != "Print" || len(convert.Args) != 1 {
-			t.Error("diagnostics must use the single encoded event boundary")
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.SelectorExpr:
+				if pkg, ok := n.X.(*ast.Ident); ok && pkg.Name == "os" && n.Sel.Name == "Stderr" && name != "main.go" {
+					t.Errorf("%s writes to os.Stderr directly", name)
+				}
+			case *ast.CallExpr:
+				selector, ok := n.Fun.(*ast.SelectorExpr)
+				if ok {
+					if owner, ok := selector.X.(*ast.SelectorExpr); ok && (owner.Sel.Name == "logger" || owner.Sel.Name == "requestLogger") {
+						t.Errorf("%s calls %s.%s directly; emit through logEvent", name, owner.Sel.Name, selector.Sel.Name)
+					}
+				}
+				if ident, ok := n.Fun.(*ast.Ident); ok && ident.Name == "logEvent" && name == "request_diagnostics.go" {
+					traceExits++
+					if len(n.Args) < 3 {
+						t.Error("logEvent call lost its event argument")
+					} else if event, ok := n.Args[2].(*ast.Ident); !ok || event.Name != "eventRequest" {
+						t.Error("request diagnostics must emit the fixed eventRequest label")
+					}
+				}
+			}
 			return true
-		}
-		function, ok := convert.Fun.(*ast.Ident)
-		value, okValue := convert.Args[0].(*ast.Ident)
-		if !ok || !okValue || function.Name != "string" || value.Name != "encoded" {
-			t.Error("raw diagnostic value bypasses event encoding")
-		}
-		return true
-	})
-	if calls != 1 {
-		t.Fatalf("want one safe logger exit, got %d", calls)
+		})
+	}
+	if traceExits != 1 {
+		t.Fatalf("want one request trace exit, got %d", traceExits)
 	}
 }
 
@@ -197,7 +208,7 @@ func TestRequestDiagnosticsHTTPBothModesPreserveProtocolAndPrivacy(t *testing.T)
 				t.Fatal(err)
 			}
 			var buffer diagnosticBuffer
-			app.requestLogger = log.New(&buffer, "", 0)
+			app.requestLogger = newRequestLogger(&buffer)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			client := mcp.NewClient(&mcp.Implementation{Name: "PRIVATE_CLIENT_NAME", Version: "test"}, nil)
@@ -254,7 +265,7 @@ func TestRequestDiagnosticsHTTPBothModesPreserveProtocolAndPrivacy(t *testing.T)
 
 func TestRequestDiagnosticsSlowWarningIsBoundedAndPhaseAware(t *testing.T) {
 	var buffer diagnosticBuffer
-	app := &App{requestLogger: log.New(&buffer, "", 0)}
+	app := &App{requestLogger: newRequestLogger(&buffer)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ctx, finish := app.traceRequest(ctx, "rpc", "tools/call", "read_file")
@@ -301,7 +312,7 @@ func TestRequestDiagnosticsSlowWarningIsBoundedAndPhaseAware(t *testing.T) {
 
 func TestRequestDiagnosticsFinishedCannotEmitSlowOrLatePhase(t *testing.T) {
 	var buffer diagnosticBuffer
-	app := &App{requestLogger: log.New(&buffer, "", 0)}
+	app := &App{requestLogger: newRequestLogger(&buffer)}
 	ctx, finish := app.traceRequest(context.Background(), "rpc", "tools/call", "read_file")
 	finish("ok")
 	ctx.Value(requestTraceKey{}).(*requestTrace).warnSlow()

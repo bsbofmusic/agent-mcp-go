@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -165,7 +164,7 @@ func TestReviewBaselineTimeoutDegradesWithoutBlocking(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	app.requestLogger = log.New(&logs, "", 0)
+	app.requestLogger = newRequestLogger(&logs)
 
 	started := time.Now()
 	callStatelessTool(t, srv, token, "shell", map[string]any{"action": "exec", "cmd": "true", "workdir": repo})
@@ -259,7 +258,7 @@ func TestShowChangesSnapshotTimeoutReturnsBoundedError(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	app.requestLogger = log.New(&logs, "", 0)
+	app.requestLogger = newRequestLogger(&logs)
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "review-timeout-test", Version: "1"}, nil)
 	app.registerAllTools(server)

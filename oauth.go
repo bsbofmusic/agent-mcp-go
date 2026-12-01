@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -1004,23 +1005,16 @@ func (w *statusCaptureWriter) Unwrap() http.ResponseWriter { return w.ResponseWr
 // emitOAuthProbe logs only server-owned route/method/status constants (never
 // URIs, query strings, headers, client names, or tokens).
 func (a *App) emitOAuthProbe(route, method string, status int, reason string) {
-	if a.requestLogger == nil {
-		return
-	}
 	safeMethod := "OTHER"
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodOptions:
 		safeMethod = method
 	}
-	entry := struct {
-		Event  string `json:"event"`
-		Route  string `json:"route"`
-		Method string `json:"method"`
-		Status int    `json:"status"`
-		Reason string `json:"reason,omitempty"`
-	}{"amg_oauth", route, safeMethod, status, reason}
-	encoded, _ := json.Marshal(entry)
-	a.requestLogger.Print(string(encoded))
+	attrs := []slog.Attr{slog.String("route", route), slog.String("method", safeMethod), slog.Int("status", status)}
+	if reason != "" {
+		attrs = append(attrs, slog.String("reason", reason))
+	}
+	logEvent(a.requestLogger, slog.LevelInfo, eventOAuth, attrs...)
 }
 
 func (a *App) oauthHostGuard(route string, next http.Handler) http.Handler {
