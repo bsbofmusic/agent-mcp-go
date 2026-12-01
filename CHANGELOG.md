@@ -10,7 +10,7 @@
 - **Behaviour changes.** Paths in `search` output are relative to the searched path; binary files are skipped by NUL detection, not by extension; oversized files in a directory search are skipped silently; regex is Rust regex syntax; globs and `include` are ripgrep gitignore-style globs and re-include an ignored file they name; `.gitignore` is read only inside a git repository; a tree lists only directories that hold a listed file within `depth+1` levels; `find(mode=list)` no longer filters ignored entries. Details in the release notes.
 - **Breaking:** the server will not start without `rg`; a negated `ignore.custom_patterns` entry (`!pattern`) fails config validation; log lines are plain JSON without the old timestamp prefix.
 - **Module freeze.** `doublestar/v4` is removed, leaving four direct modules, and `go list -m -u` reports no update for any of them. Frozen snapshot: `go-sdk` v1.9.0, `jsonschema-go` v0.4.3, `yaml.v3` v3.0.1, `x/time` v0.16.0.
-- **Measured.** On `/home/agent/memory-vault` (1.9 GB, 49,511 files) `search` and `find(mode=glob)` are about 2 to 4 times faster and `files_only` no longer stops at the entry cap; on this repository every call stays within a few milliseconds.
+- **Measured.** On `/home/agent/memory-vault` (1.9 GB, 49,511 files) under the production unit limits, `search` takes 0.18 s against 1.5 to 2.6 s, `files_only` about 1.2 s against 9.5 to 11.8 s, and `find(mode=glob)` 0.4 s against 0.9 s; `tree` is unchanged and small repositories pay a few milliseconds for the process start. The live service sits near its own `MemoryHigh`, which throttles vault-wide scans in both versions; see the release notes.
 
 See [v2.2.0 release notes](docs/releases/v2.2.0.md).
 
