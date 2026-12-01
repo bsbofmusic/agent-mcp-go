@@ -16,7 +16,7 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
 
 1. **Upstream-Standard, Zero Reinvented Wheels**
    - Built directly on the official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`), standard Streamable HTTP (`/mcp` stateful and `/mcp/stateless`), and standard OAuth 2.1 + PKCE (`S256`) + RFC 7591 Dynamic Client Registration + RFC 9728/8414 discovery.
-   - Compiles into a single `CGO_ENABLED=0` static binary with 5 direct Go dependencies (`go-sdk`, `jsonschema-go`, `doublestar/v4`, `yaml.v3`, `x/time/rate`), executing real POSIX shells (`os/exec`) and native `git` commands.
+   - Compiles into a single `CGO_ENABLED=0` static binary with only four direct Go dependencies (`go-sdk`, `jsonschema-go`, `yaml.v3`, `x/time/rate`), executing real POSIX shells (`os/exec`) and the native `git` and `rg` (ripgrep) binaries.
    - Exposes open file and CLI contracts (`skills_root`, `shared_mcp_bin`, on-disk archive) instead of proprietary glue. Run it standalone or plug in your own tools with zero daemon sprawl.
 
 2. **Unified Orchestration Across Agents and Ecosystems**
@@ -25,7 +25,7 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
    - **Multi-agent concurrency with scope isolation:** Multiple agents can hit one server simultaneously. Per-scope locking isolates task plans, notes, and handover checkpoints (`scope`); per-repository locking and per-scope Git refs isolate change reviews; `git worktree` support keeps parallel code edits collision-free.
 
 3. **Full-Powered Execution, Hardened for Production**
-   - **12 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, chunked transfers up to 300 MiB (16 MiB PATCH chunks, server-side SHA-256, no-clobber default), and the MCP Review UI all live behind those 13 names.
+   - **12 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, chunked transfers up to 300 MiB (16 MiB PATCH chunks, server-side SHA-256, no-clobber default), and the MCP Review UI all live behind those 12 names.
    - **Zero-friction hosted client sign-in:** Built-in OAuth 2.1 server whose access and refresh tokens never expire server-side by default (both TTLs default to `0`; a positive TTL remains available as an optional limit), non-rotating refresh tokens, a one-year `expires_in` compatibility hint so no client invents a short lifetime of its own, CORS preflight support, and configurable `annotations_mode` (`default` semantic hints vs. `trusted` low-friction mode for private single-owner hosts) so browser clients like Gemini Web connect with empty Client ID/Secret and run smoothly.
    - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; bounded review baselines (`review_baseline_timeout_seconds` and `review_baseline_skip_paths`) degrade cleanly to `HEAD^{tree}` on multi-gigabyte repositories instead of stalling; concurrent shell calls no longer queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart. The surface is exactly these 12 directly registered tools — there is no second, legacy surface to switch between and no runtime tool-surface switch; rolling back means running the previous binary or Nix generation.
 
@@ -37,7 +37,6 @@ AMG is built on public wheels, not on reimplementations. Every row below is eith
 | --- | --- | --- |
 | MCP protocol, transports, auth middleware | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server, Streamable HTTP (`/mcp` stateful, `/mcp/stateless`), `auth.RequireBearerToken`, `oauthex` discovery and resource-metadata types. AMG adds handlers and policy, never a second protocol implementation. |
 | JSON Schema for tool contracts | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | Deriving each tool's input and output schema from its Go struct, and validating the advertised contract in tests. |
-| Glob matching | [`bmatcuk/doublestar/v4`](https://github.com/bmatcuk/doublestar/v4) | `**`-capable patterns for `find(mode=glob)`, `.gitignore` rules, and `search(include=…)`. |
 | YAML parsing | [`go-yaml/yaml`](https://github.com/go-yaml/yaml) (`gopkg.in/yaml.v3`) | Reading `SKILL.md` frontmatter for the canonical Skills index. |
 | Token-bucket rate limiting | [`golang.org/x/time/rate`](https://pkg.go.dev/golang.org/x/time/rate) | Bounding OAuth registration, consent-ticket, and passkey attempts. |
 
@@ -48,6 +47,8 @@ AMG is built on public wheels, not on reimplementations. Every row below is eith
 | `os.Root` confinement | Go standard library (`os`) | Filesystem sandboxing for `find`, `read_file`, `edit_file`, and workspace writes; symlink escapes are refused by the runtime, not by a hand-rolled path checker. |
 | Process execution | Go standard library (`os/exec`) | Spawning POSIX shells and argv binaries, process groups, and Ctrl-C delivery. |
 | Git | the host's native `git` | Change review baselines, per-scope `refs/amg/review/*`, and worktree workflows — invoked as the real binary, never reimplemented. |
+| File search and traversal | [`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`), a required host binary | `search`, `find(mode=glob)` and `find(mode=tree)`: ripgrep's own parallel traversal, regex engine, `.gitignore` handling, glob matching and binary-file detection. AMG adds the `os.OpenRoot` containment check before each run (never `--follow`) and the output bounds. There is no fallback engine: the service refuses to start without `rg`. |
+| Structured logging | Go standard library (`log/slog`) | One JSON object per line on stderr (collected by journald), including the MCP SDK's own logger at WARN and above. |
 
 **Dynamic public consumption.** Two integrations are discovered at runtime, not vendored: the **Skills Manager** library through the `skills_root` directory contract, and **AgentGateway**-owned MCP routes through the `shared_mcp_bin` stdio adapter contract. AMG holds no copy of either catalogue and no index of them.
 
@@ -62,8 +63,8 @@ AMG advertises 12 tools, each registered directly with its own handler. There is
 | `shell` | exec, stdin, stop, argv | POSIX shell execution, configurable yield windows, resumable background sessions, Ctrl-C / process-group termination, direct argv binary execution |
 | `read_file` | text, image | Line-bounded numbered reads and native MCP image blocks, chosen by extension; binary content under a text name is refused with an error |
 | `edit_file` | write, patch | Atomic whole-file write, surgical multi-file patch with rollback, `dry_run` preflight |
-| `find` | list, tree, glob | `os.OpenRoot` confinement, gitignore-aware, generated/vendor directories skipped |
-| `search` | grep | Regex search with include glob, case folding, context lines and bounded results |
+| `find` | list, tree, glob | `os.OpenRoot` confinement; tree and glob run on ripgrep (gitignore-aware, generated/vendor directories skipped), list shows the raw single-level directory |
+| `search` | grep | ripgrep-backed regex (Rust syntax) search with include glob, case folding, context lines, binary-file skipping and bounded results |
 | `show_changes` | review | Per-repo baseline serialization, per-scope `refs/amg/review/*` tracking, bounded snapshot deadlines, MCP Review UI resource |
 | `skills` | list, read | Stat-cached Skills discovery, on-demand support file reads, `limit`/`compact` |
 | `mcp` | sources, tools, schema, call | Live upstream MCP module discovery and native result passthrough; no second registry |

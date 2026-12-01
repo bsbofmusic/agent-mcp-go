@@ -18,7 +18,7 @@
 
 1. **公版底座，零重复造轮子**
    - 直接基于官方 Go MCP SDK（`github.com/modelcontextprotocol/go-sdk`）、标准 Streamable HTTP 传输协议（有状态 `/mcp` 与无状态 `/mcp/stateless`）以及标准 OAuth 2.1 + PKCE（`S256`）+ RFC 7591 动态客户端注册（DCR）+ RFC 9728/8414 自动发现构建，不魔改协议。
-   - 编译为单个 `CGO_ENABLED=0` 静态二进制，全库仅 5 个直接 Go 依赖（`go-sdk`、`jsonschema-go`、`doublestar/v4`、`yaml.v3`、`x/time/rate`），底层直接调用系统 POSIX Shell（`os/exec`）与原生 `git`。
+   - 编译为单个 `CGO_ENABLED=0` 静态二进制，全库仅 4 个直接 Go 依赖（`go-sdk`、`jsonschema-go`、`yaml.v3`、`x/time/rate`），底层直接调用系统 POSIX Shell（`os/exec`）与原生 `git`、`rg`（ripgrep）二进制。
    - 对外只暴露干净的文件与 CLI 开放契约（`skills_root`、`shared_mcp_bin`、磁盘归档），不捆绑外部组件。单二进制即可独立运行，也能随时接入你现有的工具链。
 
 2. **统综调度，单一真源不分裂**
@@ -27,7 +27,7 @@
    - **多 Agent 并发与隔离：** 支持多个 Agent 并发连接同一台 AMG 实例。按 `scope` 划分的互斥锁隔离各自的任务计划、笔记和跨连接交接状态；按仓库加锁并结合按 scope 隔离的 Git 引用（`refs/amg/review/*`）隔离变更审查；配合 `git worktree` 可让多个并发 Agent 在同一仓库并行改代码而不互相覆盖。
 
 3. **满血执行，生产级稳态加固**
-   - **开箱即用 12 个工具（直接注册）：** `shell`、`read_file`、`edit_file`、`find`、`search`、`show_changes`、`skills`、`mcp`、`brief`、`task_state`、`file_transfer`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、带 `dry_run` 预检与回滚的原子补丁、300 MiB 分块传输（16 MiB PATCH 分片、服务端 SHA-256、默认防覆盖）、MCP 变更审查界面，全部收在这 13 个名字之下。
+   - **开箱即用 12 个工具（直接注册）：** `shell`、`read_file`、`edit_file`、`find`、`search`、`show_changes`、`skills`、`mcp`、`brief`、`task_state`、`file_transfer`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、带 `dry_run` 预检与回滚的原子补丁、300 MiB 分块传输（16 MiB PATCH 分片、服务端 SHA-256、默认防覆盖）、MCP 变更审查界面，全部收在这 12 个名字之下。
    - **网页端零门槛丝滑授权：** 内置 OAuth 2.1 授权服务器，Access Token 与 Refresh Token 服务端默认均不设有效期（两个 TTL 默认均为 `0`，仍保留正数作为可选限时旋钮），Refresh Token 不轮换，并在响应中附带一年期 `expires_in` 兼容提示值以避免客户端自行脑补短 TTL，完整支持浏览器 CORS 预检，并提供 `annotations_mode` 切换（标准风险语义 `default` 与私有单人部署免频繁弹窗的 `trusted` 模式）。Gemini 网页版等托管客户端无需预先填写 Client ID/Secret 即可零配置动态注册并流畅执行。
    - **高负载下依然快、稳、有界：** `os.OpenRoot` 目录沙箱阻断符号链接越界；Skills 缓存通过 `(inode, size, mtime, ctime)` stat 快路径实现命中零文件打开；变更审查基线内置超时与大仓库跳过白名单（`review_baseline_timeout_seconds` 与 `review_baseline_skip_paths`），遇到数 GB 超大仓库时自动降级为 `HEAD^{tree}`，绝不拖死进程；并发 Shell 不再互相排在对方的 yield 窗口后面；运行时参数通过 `settings` 热更新无需重启。工具表面就是这 12 个直接注册的工具，不存在第二套旧工具面，也没有任何运行时工具面开关；需要回滚时，回退到上一个二进制或上一个 Nix 代际即可。
 
@@ -39,7 +39,6 @@ AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 
 | --- | --- | --- |
 | MCP 协议、传输、鉴权中间件 | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server、Streamable HTTP（有状态 `/mcp` 与无状态 `/mcp/stateless`）、`auth.RequireBearerToken`、`oauthex` 发现与资源元数据类型。AMG 只补 handler 与策略，绝不另写一套协议实现。 |
 | 工具契约的 JSON Schema | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | 从 Go 结构体推导每个工具的入参与出参 schema，并在测试中校验对外公布的契约。 |
-| 通配符匹配 | [`bmatcuk/doublestar/v4`](https://github.com/bmatcuk/doublestar/v4) | `find(mode=glob)`、`.gitignore` 规则与 `search(include=…)` 的 `**` 模式。 |
 | YAML 解析 | [`go-yaml/yaml`](https://github.com/go-yaml/yaml)（`gopkg.in/yaml.v3`） | 读取 `SKILL.md` frontmatter，构建规范 Skills 索引。 |
 | 令牌桶限流 | [`golang.org/x/time/rate`](https://pkg.go.dev/golang.org/x/time/rate) | 约束 OAuth 注册、同意票据与口令尝试频率。 |
 
@@ -50,6 +49,8 @@ AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 
 | `os.Root` 目录约束 | Go 标准库（`os`） | `find`、`read_file`、`edit_file` 与工作区写入的目录沙箱；符号链接越界由运行时拒绝，而不是手写路径检查。 |
 | 进程执行 | Go 标准库（`os/exec`） | 启动 POSIX Shell 与 argv 二进制、进程组管理、Ctrl-C 投递。 |
 | Git | 宿主机原生 `git` | 变更审查基线、按 scope 隔离的 `refs/amg/review/*` 与 worktree 流程——调真实二进制，不重写。 |
+| 文件搜索与遍历 | [`ripgrep`](https://github.com/BurntSushi/ripgrep)（`rg`），必需的宿主机二进制 | `search`、`find(mode=glob)`、`find(mode=tree)`：直接用 ripgrep 自带的并行遍历、正则引擎、`.gitignore` 处理、glob 匹配与二进制文件判定。AMG 只在每次调用前做 `os.OpenRoot` 越界校验（绝不传 `--follow`）并限定输出上限。没有回退引擎：缺 `rg` 时服务拒绝启动。 |
+| 结构化日志 | Go 标准库（`log/slog`） | stderr 上每行一个 JSON 对象（journald 采集），MCP SDK 自带的 logger 也以 WARN 及以上并入同一输出。 |
 
 **动态消费的公版。** 两项集成在运行时被发现，不随包内置：**Skills Manager** 通过 `skills_root` 目录契约接入，**AgentGateway** 托管的 MCP 路由通过 `shared_mcp_bin` stdio 适配器契约接入。AMG 既不复制这两份目录，也不维护它们的索引。
 
@@ -64,8 +65,8 @@ AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 
 | `shell` | 执行、stdin、停止、argv | POSIX Shell 执行、可调等待窗口、后台长任务续接、Ctrl-C 与进程组终止、无 Shell 解析的直连二进制执行 |
 | `read_file` | 文本、图片 | 带行号的窗口读取与原生 MCP 图片块，按扩展名判定；文本扩展名下的二进制内容直接报错 |
 | `edit_file` | 整写、补丁 | 原子整体写、带回滚的多文件手术级补丁、`dry_run` 预检 |
-| `find` | 列目录、树、glob | `os.OpenRoot` 越界防护、遵循 `.gitignore`、跳过生成/依赖目录 |
-| `search` | grep | 正则检索，支持 include、忽略大小写、上下文行与有界结果 |
+| `find` | 列目录、树、glob | `os.OpenRoot` 越界防护；tree 与 glob 跑在 ripgrep 上（遵循 `.gitignore`、跳过生成/依赖目录），list 为原样单层目录 |
+| `search` | grep | 基于 ripgrep 的正则检索（Rust 语法），支持 include、忽略大小写、上下文行、自动跳过二进制与有界结果 |
 | `show_changes` | 变更审查 | 按仓库串行化基线、按 `scope` 隔离 `refs/amg/review/*`、有界快照超时、MCP Review UI 资源 |
 | `skills` | 列表、读取 | stat 快路径缓存、按需读取附属文档、`limit`/`compact` |
 | `mcp` | sources、tools、schema、call | 实时发现上游 MCP 模块并原样透传，无第二注册表 |

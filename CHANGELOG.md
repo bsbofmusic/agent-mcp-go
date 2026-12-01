@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2.0
+
+- **`search` and `find(mode=glob|tree)` run on ripgrep.** The Go grep engine (`fs.WalkDir` + `regexp`), the hand-written `.gitignore` parser (`ignore_rules.go`, `ignore_selection.go`) and `github.com/bmatcuk/doublestar/v4` are deleted. `search` streams `rg --json`; `find(mode=glob)` and `find(mode=tree)` read `rg --files`; `find(mode=list)` stays a plain single-level read. The `ignore` config keys now translate to ripgrep flags in `ignore_config.go`.
+- **`rg` is required and there is no fallback.** `requireRipgrep` runs at start-up, a missing binary is an explicit error on every call, and the Nix package wraps `ripgrep` and `git` into the service PATH. CI installs `ripgrep` before the Go tests, which fail rather than skip without it.
+- **The sandbox check stays in Go.** Every run first opens the target through `os.OpenRoot(work_root)`, hands the verified directory to the child as an open descriptor, never passes `--follow`, and passes `--no-config`. The child runs in its own process group under `command_timeout_seconds` and is killed and reaped on a cap, timeout or cancellation.
+- **Logging is `log/slog`.** One JSON handler on stderr replaces `log.Printf`, `log.Fatal` and the hand-built `json.Marshal` lines. Field names of `amg_request`, `amg_review_baseline` and `amg_oauth` are unchanged; `time`, `level` and `msg` are added; the timestamp prefix is gone. The MCP SDK logger (`ServerOptions.Logger`, `StreamableHTTPOptions.Logger`) feeds the same handler at WARN and above. Tests assert that tokens, secrets, tickets and tool arguments never reach the output.
+- **The unwired `TTY` field is deleted.** `CommandInput.TTY` and its guard are gone; a test pins that neither the internal input nor the `shell` schema has a `tty` property.
+- **Behaviour changes.** Paths in `search` output are relative to the searched path; binary files are skipped by NUL detection, not by extension; oversized files in a directory search are skipped silently; regex is Rust regex syntax; globs and `include` are ripgrep gitignore-style globs and re-include an ignored file they name; `.gitignore` is read only inside a git repository; a tree lists only directories that hold a listed file within `depth+1` levels; `find(mode=list)` no longer filters ignored entries. Details in the release notes.
+- **Breaking:** the server will not start without `rg`; a negated `ignore.custom_patterns` entry (`!pattern`) fails config validation; log lines are plain JSON without the old timestamp prefix.
+- **Module freeze.** `doublestar/v4` is removed, leaving four direct modules, and `go list -m -u` reports no update for any of them. Frozen snapshot: `go-sdk` v1.9.0, `jsonschema-go` v0.4.3, `yaml.v3` v3.0.1, `x/time` v0.16.0.
+- **Measured.** On `/home/agent/memory-vault` (1.9 GB, 49,511 files) `search` and `find(mode=glob)` are about 2 to 4 times faster and `files_only` no longer stops at the entry cap; on this repository every call stays within a few milliseconds.
+
+See [v2.2.0 release notes](docs/releases/v2.2.0.md).
+
 ## 2.1.0
 
 - **`import_attachment` is removed; the surface is 12 tools.** It was the only tool declaring ChatGPT Web's `openai/fileParams`, and the owner no longer maintains that channel. File import goes through `file_transfer(action=import)`, which keeps the same file object, `staged:<name>` references, no-overwrite and SSRF rules. A new `_meta` key-set table (`v2ToolMetaKeys`) pins every tool's meta keys, so a host file parameter cannot return unnoticed. Calling `import_attachment` now fails as an unknown tool.
