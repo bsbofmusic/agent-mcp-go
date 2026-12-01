@@ -69,7 +69,9 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "staging unavailable", 500)
 		return
 	}
-	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, chunkLimit))
+	body := t.newUploadBodyReader(w, r.Body, chunkLimit)
+	n, err := io.Copy(f, body)
+	body.clear()
 	if err != nil || n == 0 || n > total-off {
 		_ = f.Truncate(off)
 		http.Error(w, "chunk interrupted, oversized or empty", 413)

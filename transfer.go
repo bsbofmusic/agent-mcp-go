@@ -77,12 +77,80 @@ func (r *transferResource) close() {
 }
 
 type TransferManager struct {
-	mu          sync.Mutex
-	tickets     map[string]ticket
-	uploadLocks map[string]*sync.Mutex
+	mu                sync.Mutex
+	tickets           map[string]ticket
+	uploadLocks       map[string]*sync.Mutex
+	uploadIdleTimeout time.Duration // 0 uses transferUploadIdleTimeout
+	uploadMaxDuration time.Duration // 0 uses transferUploadMaxDuration
 }
 
-const transferUploadReadTimeout = 90 * time.Second
+const (
+	// transferUploadIdleTimeout is the maximum silence allowed between
+	// successful body reads on an upload request (PUT or PATCH chunk).
+	transferUploadIdleTimeout = 60 * time.Second
+	// transferUploadMaxDuration caps a single upload request (PUT or PATCH
+	// chunk) even while bytes keep arriving, aligned below Nginx's 900s
+	// client_body_timeout to prevent indefinite slow-drip resource tie-up.
+	transferUploadMaxDuration = 600 * time.Second
+)
+
+func (t *TransferManager) uploadReadTimeouts() (idle, maxDur time.Duration) {
+	idle = t.uploadIdleTimeout
+	if idle <= 0 {
+		idle = transferUploadIdleTimeout
+	}
+	maxDur = t.uploadMaxDuration
+	if maxDur <= 0 {
+		maxDur = transferUploadMaxDuration
+	}
+	return idle, maxDur
+}
+
+// uploadDeadlineReader extends the connection read deadline after each Read
+// that makes progress, while enforcing a hard per-request duration ceiling.
+type uploadDeadlineReader struct {
+	src      io.Reader
+	rc       *http.ResponseController
+	idle     time.Duration
+	hardStop time.Time
+}
+
+func (t *TransferManager) newUploadBodyReader(w http.ResponseWriter, body io.ReadCloser, maxBytes int64) *uploadDeadlineReader {
+	idle, maxDur := t.uploadReadTimeouts()
+	now := time.Now()
+	r := &uploadDeadlineReader{
+		src:      http.MaxBytesReader(w, body, maxBytes),
+		rc:       http.NewResponseController(w),
+		idle:     idle,
+		hardStop: now.Add(maxDur),
+	}
+	r.arm(now)
+	return r
+}
+
+func (r *uploadDeadlineReader) arm(now time.Time) {
+	d := now.Add(r.idle)
+	if d.After(r.hardStop) {
+		d = r.hardStop
+	}
+	_ = r.rc.SetReadDeadline(d)
+}
+
+func (r *uploadDeadlineReader) clear() {
+	_ = r.rc.SetReadDeadline(time.Time{})
+}
+
+func (r *uploadDeadlineReader) Read(p []byte) (int, error) {
+	if !time.Now().Before(r.hardStop) {
+		_ = r.rc.SetReadDeadline(r.hardStop)
+		return 0, os.ErrDeadlineExceeded
+	}
+	n, err := r.src.Read(p)
+	if n > 0 && err == nil {
+		r.arm(time.Now())
+	}
+	return n, err
+}
 
 func NewTransferManager() *TransferManager {
 	return &TransferManager{tickets: map[string]ticket{}, uploadLocks: map[string]*sync.Mutex{}}
@@ -332,7 +400,6 @@ func (t *TransferManager) handler(a *App) http.Handler {
 			http.ServeContent(w, r, name, fi.ModTime(), file)
 			return
 		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(transferUploadReadTimeout))
 		if r.Method == "PATCH" {
 			t.chunkedUpload(w, r, id)
 			return
@@ -369,7 +436,9 @@ func (t *TransferManager) handler(a *App) http.Handler {
 		defer resource.parent.Remove(staged)
 		defer f.Close()
 		h := sha256.New()
-		n, err := io.Copy(io.MultiWriter(f, h), http.MaxBytesReader(w, r.Body, item.maxBytes))
+		body := t.newUploadBodyReader(w, r.Body, item.maxBytes)
+		n, err := io.Copy(io.MultiWriter(f, h), body)
+		body.clear()
 		if err != nil {
 			http.Error(w, "upload exceeds limit or interrupted", 413)
 			return
