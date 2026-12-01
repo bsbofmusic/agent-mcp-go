@@ -46,6 +46,17 @@ const (
 	oauthMaxBodySmall  = 16 << 10
 	oauthMaxBodyTokens = 32 << 10
 
+	// oauthCompatExpiresIn is what the token endpoint advertises as
+	// expires_in when the server keeps tokens forever (TTL 0). The token
+	// itself really never expires; the number exists only because some MCP
+	// OAuth clients refuse to accept a missing expires_in and invent a very
+	// short internal lifetime when it is absent (for example Claude Code
+	// issue #26281), dropping the connection long before a refresh is due.
+	// One year is far longer than any client's proactive-refresh window, so
+	// a correct client refreshes on its own schedule and the refresh grant
+	// keeps returning the same never-expiring refresh token.
+	oauthCompatExpiresIn = 365 * 24 * 60 * 60
+
 	oauthLoopbackPattern127       = "http://127.0.0.1:*"
 	oauthLoopbackPatternLocalhost = "http://localhost:*"
 )
@@ -99,20 +110,25 @@ type oauthClientRecord struct {
 	CreatedAt               time.Time `json:"created_at"`
 }
 
+// ExpiresAt marks when the record dies. The zero time means "never" — the
+// default when no TTL is configured — and every reader treats it that way.
+// omitzero keeps the zero value out of the state file instead of writing the
+// year-1 timestamp, because encoding/json's omitempty never omits a struct.
 type oauthAccessToken struct {
 	TokenSHA256        string    `json:"token_sha256"`
 	ClientID           string    `json:"client_id"`
 	Scopes             []string  `json:"scopes,omitempty"`
-	ExpiresAt          time.Time `json:"expires_at"`
+	ExpiresAt          time.Time `json:"expires_at,omitzero"`
 	CreatedAt          time.Time `json:"created_at"`
 	RefreshTokenSHA256 string    `json:"refresh_token_sha256,omitempty"`
 }
 
+// ExpiresAt uses the same zero-means-never convention as oauthAccessToken.
 type oauthRefreshToken struct {
 	TokenSHA256 string    `json:"token_sha256"`
 	ClientID    string    `json:"client_id"`
 	Scopes      []string  `json:"scopes,omitempty"`
-	ExpiresAt   time.Time `json:"expires_at"`
+	ExpiresAt   time.Time `json:"expires_at,omitzero"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
@@ -221,12 +237,13 @@ func (o *oauthServer) saveLocked() error {
 }
 
 // sweepLocked drops expired access and refresh tokens, plus access tokens whose
-// refresh token was dropped. It reports whether the state changed.
+// refresh token was dropped. A zero ExpiresAt means the record never expires,
+// so it is kept. It reports whether the state changed.
 func (o *oauthServer) sweepLocked(now time.Time) bool {
 	changed := false
 	access := make([]oauthAccessToken, 0, len(o.state.AccessTokens))
 	for _, t := range o.state.AccessTokens {
-		if now.Before(t.ExpiresAt) {
+		if t.ExpiresAt.IsZero() || now.Before(t.ExpiresAt) {
 			access = append(access, t)
 		} else {
 			changed = true
@@ -234,7 +251,7 @@ func (o *oauthServer) sweepLocked(now time.Time) bool {
 	}
 	refresh := make([]oauthRefreshToken, 0, len(o.state.RefreshTokens))
 	for _, t := range o.state.RefreshTokens {
-		if now.Before(t.ExpiresAt) {
+		if t.ExpiresAt.IsZero() || now.Before(t.ExpiresAt) {
 			refresh = append(refresh, t)
 		} else {
 			changed = true
@@ -671,16 +688,39 @@ func (o *oauthServer) verifyAccessToken(raw string) (*oauthAccessToken, error) {
 		_ = o.saveLocked()
 	}
 	o.mu.Unlock()
-	if found == nil || !now.Before(found.ExpiresAt) {
+	if found == nil || (!found.ExpiresAt.IsZero() && !now.Before(found.ExpiresAt)) {
 		return nil, auth.ErrInvalidToken
 	}
 	return found, nil
 }
 
+// expiryAfter returns the absolute expiry for a lifetime measured from now.
+// A non-positive lifetime is the "never expires" sentinel: the zero time.
+func expiryAfter(now time.Time, lifetime time.Duration) time.Time {
+	if lifetime <= 0 {
+		return time.Time{}
+	}
+	return now.Add(lifetime)
+}
+
+// advertisedExpiresIn is the expires_in hint sent to the OAuth client. A server
+// TTL of 0 keeps the token forever, but the response still carries a long
+// finite number so clients that cannot handle a missing expires_in do not
+// invent a short lifetime of their own. See oauthCompatExpiresIn.
+func advertisedExpiresIn(ttlSec int) int {
+	if ttlSec <= 0 {
+		return oauthCompatExpiresIn
+	}
+	return ttlSec
+}
+
 func (o *oauthServer) issueTokens(clientID string, scopes []string) (string, string, int, error) {
 	c := o.app.config.Get()
-	ttlSec := 30 * 86400
-	refreshDays := 90
+	// Zero is the default and means "never expires"; a positive value is the
+	// optional operator-set limit. The returned int is the raw configured TTL,
+	// and the handler advertises it through advertisedExpiresIn.
+	ttlSec := 0
+	refreshDays := 0
 	if c.OAuth != nil && c.OAuth.AccessTokenTTLSec > 0 {
 		ttlSec = c.OAuth.AccessTokenTTLSec
 	}
@@ -699,14 +739,14 @@ func (o *oauthServer) issueTokens(clientID string, scopes []string) (string, str
 	}
 	o.state.RefreshTokens = append(o.state.RefreshTokens, oauthRefreshToken{
 		TokenSHA256: rtHash, ClientID: clientID, Scopes: scopes,
-		ExpiresAt: now.Add(time.Duration(refreshDays) * 24 * time.Hour), CreatedAt: now,
+		ExpiresAt: expiryAfter(now, time.Duration(refreshDays)*24*time.Hour), CreatedAt: now,
 	})
 	if len(o.state.AccessTokens) >= oauthMaxAccessTokens {
 		o.evictOldestAccessLocked()
 	}
 	o.state.AccessTokens = append(o.state.AccessTokens, oauthAccessToken{
 		TokenSHA256: sha256Hex(rawAT), ClientID: clientID, Scopes: scopes,
-		ExpiresAt: now.Add(time.Duration(ttlSec) * time.Second), CreatedAt: now,
+		ExpiresAt: expiryAfter(now, time.Duration(ttlSec)*time.Second), CreatedAt: now,
 		RefreshTokenSHA256: rtHash,
 	})
 	err := o.saveLocked()
@@ -721,8 +761,8 @@ func (o *oauthServer) issueTokens(clientID string, scopes []string) (string, str
 // mints a new access token for it. The refresh token itself is never rotated.
 func (o *oauthServer) refreshAccessToken(rawRT, clientID string) (string, []string, int, error) {
 	c := o.app.config.Get()
-	ttlSec := 30 * 86400
-	refreshDays := 90
+	ttlSec := 0
+	refreshDays := 0
 	if c.OAuth != nil && c.OAuth.AccessTokenTTLSec > 0 {
 		ttlSec = c.OAuth.AccessTokenTTLSec
 	}
@@ -746,14 +786,14 @@ func (o *oauthServer) refreshAccessToken(rawRT, clientID string) (string, []stri
 		o.mu.Unlock()
 		return "", nil, 0, errInvalidGrant
 	}
-	o.state.RefreshTokens[matched].ExpiresAt = now.Add(time.Duration(refreshDays) * 24 * time.Hour)
+	o.state.RefreshTokens[matched].ExpiresAt = expiryAfter(now, time.Duration(refreshDays)*24*time.Hour)
 	scopes := append([]string(nil), o.state.RefreshTokens[matched].Scopes...)
 	if len(o.state.AccessTokens) >= oauthMaxAccessTokens {
 		o.evictOldestAccessLocked()
 	}
 	o.state.AccessTokens = append(o.state.AccessTokens, oauthAccessToken{
 		TokenSHA256: sha256Hex(rawAT), ClientID: clientID, Scopes: scopes,
-		ExpiresAt: now.Add(time.Duration(ttlSec) * time.Second), CreatedAt: now,
+		ExpiresAt: expiryAfter(now, time.Duration(ttlSec)*time.Second), CreatedAt: now,
 		RefreshTokenSHA256: hash,
 	})
 	err := o.saveLocked()
@@ -762,6 +802,20 @@ func (o *oauthServer) refreshAccessToken(rawRT, clientID string) (string, []stri
 		return "", nil, 0, err
 	}
 	return rawAT, scopes, ttlSec, nil
+}
+
+// refreshRecord returns the stored refresh token for a plaintext value, using
+// the same digest-only comparison as the token endpoint.
+func (o *oauthServer) refreshRecord(raw string) (oauthRefreshToken, bool) {
+	hash := sha256Hex(raw)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, t := range o.state.RefreshTokens {
+		if digestEqual(t.TokenSHA256, hash) {
+			return t, true
+		}
+	}
+	return oauthRefreshToken{}, false
 }
 
 func (o *oauthServer) revokeToken(clientID, raw string) error {
@@ -1434,7 +1488,7 @@ func (o *oauthServer) handleAuthorizationCodeGrant(w http.ResponseWriter, r *htt
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token": rawAT, "token_type": "Bearer", "expires_in": ttlSec,
+		"access_token": rawAT, "token_type": "Bearer", "expires_in": advertisedExpiresIn(ttlSec),
 		"refresh_token": rawRT, "scope": strings.Join(rec.Scopes, " "),
 	})
 }
@@ -1456,7 +1510,7 @@ func (o *oauthServer) handleRefreshGrant(w http.ResponseWriter, r *http.Request,
 	}
 	// Gemini requires the refresh token to stay stable across refreshes.
 	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token": rawAT, "token_type": "Bearer", "expires_in": ttlSec,
+		"access_token": rawAT, "token_type": "Bearer", "expires_in": advertisedExpiresIn(ttlSec),
 		"refresh_token": rawRT, "scope": strings.Join(scopes, " "),
 	})
 }

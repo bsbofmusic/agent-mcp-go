@@ -112,8 +112,8 @@ Hosted MCP clients that cannot send a static header — Google Gemini Web Connec
   "oauth": {
     "enabled": true,
     "allow_dynamic_registration": true,
-    "access_token_ttl_seconds": 2592000,
-    "refresh_token_ttl_days": 90,
+    "access_token_ttl_seconds": 0,
+    "refresh_token_ttl_days": 0,
     "clients": [
       {
         "client_id": "gemini-web",
@@ -131,13 +131,31 @@ Hosted MCP clients that cannot send a static header — Google Gemini Web Connec
 | `enabled` | Turns the OAuth endpoints on. `public_url` must then be a valid `http://` or `https://` base URL without query or fragment; a trailing `/` is removed. |
 | `allowed_redirect_uris` | Optional redirect URI patterns. When empty, AMG supplies defaults for Google Gemini Web (`https://*.googleusercontent.com/*`, `https://*.google.com/*`, `https://gemini.google.com/*`), `https://claude.ai/*`, `https://*.anthropic.com/*`, `https://chatgpt.com/*`, `https://*.openai.com/*`, `http://127.0.0.1:*`, and `http://localhost:*`. Set `["https://*"]` to explicitly opt into any clean HTTPS callback. |
 | `allow_dynamic_registration` | Optional, default `true`. When `false`, `/oauth/register` answers 403 and every client must be listed in `clients`. |
-| `access_token_ttl_seconds` | Optional, default `2592000` (30 days), allowed **60–31,536,000**. |
-| `refresh_token_ttl_days` | Optional, default `90`, allowed **1–365**. |
+| `access_token_ttl_seconds` | Optional, default **`0` = the server never expires the token**. A positive value is the optional time limit and must be in **60–31,536,000**. |
+| `refresh_token_ttl_days` | Optional, default **`0` = the server never expires the token**. A positive value is the optional time limit and must be in **1–365**. |
 | `clients` | Optional pre-registered clients. `client_id` must be unique and non-empty; `client_secret_sha256` is the SHA-256 of the client secret in hex; `redirect_uris` further restricts that client. |
 
 A redirect URI pattern is an exact URI, a prefix wildcard ending in `/*`, or the loopback forms `http://127.0.0.1:*` and `http://localhost:*`. `https` is required everywhere except loopback. Fragments, credentials, and `..` path segments are rejected, and an unmatched `redirect_uri` produces a 400 instead of a redirect to the attacker.
 
-OAuth state lives in `<state_dir>/oauth/state.json` (mode `0600`). It stores only SHA-256 digests of access tokens, refresh tokens and client secrets — never plaintext credentials. Access tokens, refresh tokens and dynamically registered clients are bounded (512/256/128) and expired material is swept on every request; the authorization code and consent ticket caches are in memory, single-use, and capped at 256 entries.
+### Token lifetime: never expires by default
+
+Both TTL keys default to `0`, which means **the server never expires that token**. The issued record stores the zero time as its expiry (`expires_at` is omitted from the state file rather than written as year 1), and `verifyAccessToken`, the refresh grant and the on-request sweep all treat that zero value as "no deadline". A token issued under this default stays valid for the life of the state file.
+
+Nothing about the bearer check changes: the token is verified on every request against its stored digest, so a revoked or deleted grant stops working immediately. A never-expiring token is therefore not a permanent credential in the security sense — it is a credential the server will not age out on its own. Three ways to end one remain:
+
+- `POST /oauth/revoke` with the access token or the refresh token (revoking a refresh token also revokes the access tokens minted from it).
+- Replacing or deleting `<state_dir>/oauth/state.json` while the service is stopped.
+- Rotating the owner Bearer token, which invalidates only the static token, not OAuth grants.
+
+Set a positive value when a bounded lifetime is wanted. The range check is unchanged: `access_token_ttl_seconds` accepts **60–31,536,000** and `refresh_token_ttl_days` accepts **1–365**; only `0` is special-cased, and any value between `1` and the floor is rejected instead of silently rounded. Changing the setting affects newly issued tokens; tokens already in the state file keep the absolute expiry they were minted with, so an upgrade or a setting change never invalidates a live grant.
+
+### Why the token response still carries `expires_in`
+
+When the server TTL is `0`, `/oauth/token` returns `"expires_in": 31536000` (one year). The access token itself still never expires. The number exists only for the client: several MCP OAuth clients cannot handle a response without `expires_in` and substitute a very short internal lifetime of their own — the reported range runs from 30 minutes to 24 hours (for example Claude Code issue #26281) — which drops the connection long before a refresh is due. One year is longer than any client's proactive-refresh window, so a well-behaved client refreshes on its own schedule, the refresh grant returns the same non-rotating refresh token, and the new access token never expires either. A client that ignores `expires_in` entirely is unaffected, because the server never enforces it.
+
+### State and limits
+
+OAuth state lives in `<state_dir>/oauth/state.json` (mode `0600`). It stores only SHA-256 digests of access tokens, refresh tokens and client secrets — never plaintext credentials. Access tokens, refresh tokens and dynamically registered clients are bounded (512/256/128); expired material is swept on every request, while never-expiring records are kept. The authorization code and consent ticket caches are in memory, single-use, and capped at 256 entries.
 
 The owner Bearer token remains the consent password: the consent page asks for it before any code is issued, and it always keeps full access. Refresh tokens do not rotate — the token endpoint returns the same refresh token with a new access token for the same client, so a hosted client can refresh hourly without re-consent. Revoking a refresh token also revokes the access tokens minted from it. See the [Gemini Web setup](integrations.md#gemini-web-and-oauth-clients).
 

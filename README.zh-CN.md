@@ -28,7 +28,7 @@
 
 3. **满血执行，生产级稳态加固**
    - **开箱即用 13 个工具（直接注册）：** `shell`、`read_file`、`edit_file`、`find`、`search`、`show_changes`、`skills`、`mcp`、`brief`、`task_state`、`file_transfer`、`import_attachment`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、带 `dry_run` 预检与回滚的原子补丁、300 MiB 分块传输（16 MiB PATCH 分片、服务端 SHA-256、默认防覆盖）、MCP 变更审查界面，全部收在这 13 个名字之下。
-   - **网页端零门槛丝滑授权：** 内置 OAuth 2.1 授权服务器，默认签发 30 天 Access Token 与不轮换的 90 天 Refresh Token，完整支持浏览器 CORS 预检，并提供 `annotations_mode` 切换（标准风险语义 `default` 与私有单人部署免频繁弹窗的 `trusted` 模式）。Gemini 网页版等托管客户端无需预先填写 Client ID/Secret 即可零配置动态注册并流畅执行。
+   - **网页端零门槛丝滑授权：** 内置 OAuth 2.1 授权服务器，Access Token 与 Refresh Token 服务端默认均不设有效期（两个 TTL 默认均为 `0`，仍保留正数作为可选限时旋钮），Refresh Token 不轮换，并在响应中附带一年期 `expires_in` 兼容提示值以避免客户端自行脑补短 TTL，完整支持浏览器 CORS 预检，并提供 `annotations_mode` 切换（标准风险语义 `default` 与私有单人部署免频繁弹窗的 `trusted` 模式）。Gemini 网页版等托管客户端无需预先填写 Client ID/Secret 即可零配置动态注册并流畅执行。
    - **高负载下依然快、稳、有界：** `os.OpenRoot` 目录沙箱阻断符号链接越界；Skills 缓存通过 `(inode, size, mtime, ctime)` stat 快路径实现命中零文件打开；变更审查基线内置超时与大仓库跳过白名单（`review_baseline_timeout_seconds` 与 `review_baseline_skip_paths`），遇到数 GB 超大仓库时自动降级为 `HEAD^{tree}`，绝不拖死进程；并发 Shell 不再互相排在对方的 yield 窗口后面；运行时参数通过 `settings` 热更新无需重启。工具表面就是这 13 个直接注册的工具，不存在第二套旧工具面，也没有任何运行时工具面开关；需要回滚时，回退到上一个二进制或上一个 Nix 代际即可。
 
 ## 公版模块与原生能力登记表
@@ -186,7 +186,7 @@ curl -fsS http://127.0.0.1:3100/healthz
 
 1. 通过 HTTPS 反向代理或隧道将 `127.0.0.1:3100` 暴露到公网，在 `config.json` 中将 `public_url` 设为对应的 HTTPS 源站地址，把客户端源站加入 `allowed_origins`，并设置 `"oauth": { "enabled": true }`。
 2. 在客户端的自定义 MCP 连接器中填入 `<public_url>/mcp/stateless`（Gemini 网页版强烈推荐）或 `<public_url>/mcp`，`客户端 ID` 与 `客户端密钥` 留空即可自动走零配置动态注册（DCR）。
-3. 在弹出的授权确认页输入 `mcp-token` 文件内容完成放行。默认 Access Token 有效期 30 天，Refresh Token 有效期 90 天。
+3. 在弹出的授权确认页输入 `mcp-token` 文件内容完成放行。Access Token 与 Refresh Token 服务端默认永不过期；`/oauth/revoke`（或替换 `oauth-state.json`）仍可立即吊销。如需限时，将 `access_token_ttl_seconds` / `refresh_token_ttl_days` 设为正数。
 
 **Gemini 网页版接入关键注意事项（实测避坑清单）：**
 

@@ -359,17 +359,14 @@ func normalizeOAuthConfig(c *Config) error {
 		}
 	}
 
-	if o.AccessTokenTTLSec == 0 {
-		o.AccessTokenTTLSec = 30 * 86400
+	// TTL 0 is the default and means the server never expires the token.
+	// A positive value keeps the optional time limit; anything between the
+	// documented floor and ceiling is accepted.
+	if o.AccessTokenTTLSec != 0 && (o.AccessTokenTTLSec < 60 || o.AccessTokenTTLSec > 365*86400) {
+		return errors.New("oauth access_token_ttl_seconds must be 0 (never expires) or between 60 and 31536000")
 	}
-	if o.AccessTokenTTLSec < 60 || o.AccessTokenTTLSec > 365*86400 {
-		return errors.New("oauth access_token_ttl_seconds must be between 60 and 31536000")
-	}
-	if o.RefreshTokenTTLDays == 0 {
-		o.RefreshTokenTTLDays = 90
-	}
-	if o.RefreshTokenTTLDays < 1 || o.RefreshTokenTTLDays > 365 {
-		return errors.New("oauth refresh_token_ttl_days must be between 1 and 365")
+	if o.RefreshTokenTTLDays != 0 && (o.RefreshTokenTTLDays < 1 || o.RefreshTokenTTLDays > 365) {
+		return errors.New("oauth refresh_token_ttl_days must be 0 (never expires) or between 1 and 365")
 	}
 
 	seen := make(map[string]bool, len(o.Clients))

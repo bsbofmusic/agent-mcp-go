@@ -26,7 +26,7 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
 
 3. **Full-Powered Execution, Hardened for Production**
    - **13 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer`, `import_attachment` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, chunked transfers up to 300 MiB (16 MiB PATCH chunks, server-side SHA-256, no-clobber default), and the MCP Review UI all live behind those 13 names.
-   - **Zero-friction hosted client sign-in:** Built-in OAuth 2.1 server with 30-day access tokens, non-rotating 90-day refresh tokens, CORS preflight support, and configurable `annotations_mode` (`default` semantic hints vs. `trusted` low-friction mode for private single-owner hosts) so browser clients like Gemini Web connect with empty Client ID/Secret and run smoothly.
+   - **Zero-friction hosted client sign-in:** Built-in OAuth 2.1 server whose access and refresh tokens never expire server-side by default (both TTLs default to `0`; a positive TTL remains available as an optional limit), non-rotating refresh tokens, a one-year `expires_in` compatibility hint so no client invents a short lifetime of its own, CORS preflight support, and configurable `annotations_mode` (`default` semantic hints vs. `trusted` low-friction mode for private single-owner hosts) so browser clients like Gemini Web connect with empty Client ID/Secret and run smoothly.
    - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; bounded review baselines (`review_baseline_timeout_seconds` and `review_baseline_skip_paths`) degrade cleanly to `HEAD^{tree}` on multi-gigabyte repositories instead of stalling; concurrent shell calls no longer queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart. The surface is exactly these 13 directly registered tools — there is no second, legacy surface to switch between and no runtime tool-surface switch; rolling back means running the previous binary or Nix generation.
 
 ## Public modules and native capabilities
@@ -186,7 +186,7 @@ For persistent background operation with cgroup memory guardrails (`MemoryHigh=4
 
 1. Expose `127.0.0.1:3100` behind your HTTPS reverse proxy or tunnel, set `public_url` to that HTTPS origin, add the client origin to `allowed_origins`, and enable `"oauth": { "enabled": true }` in `config.json`.
 2. In the client's custom MCP connector, enter `<public_url>/mcp/stateless` (recommended for Gemini Web) or `<public_url>/mcp`, and leave Client ID and Client Secret blank to use zero-credential Dynamic Client Registration.
-3. Approve the consent prompt using your `mcp-token` file contents. Access tokens last 30 days and refresh tokens last 90 days by default.
+3. Approve the consent prompt using your `mcp-token` file contents. Access and refresh tokens never expire server-side by default; `/oauth/revoke` (or replacing `oauth-state.json`) still ends a grant immediately. Set `access_token_ttl_seconds` / `refresh_token_ttl_days` to a positive value if you want a bounded lifetime.
 
 **Gemini Web connection checklist (battle-tested notes):**
 

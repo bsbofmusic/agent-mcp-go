@@ -19,7 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "2.0.2"
+const version = "2.0.3"
 
 // versionString is the one-line build identity printed by --version. It reads
 // the same version constant the MCP serverInfo and startup log use, so a
@@ -188,10 +188,19 @@ func (a *App) verifyBearerToken(ctx context.Context, token string, _ *http.Reque
 	}
 	if a.oauth != nil {
 		if rec, err := a.oauth.verifyAccessToken(token); err == nil {
+			// A never-expiring OAuth token stores the zero time. The SDK's
+			// RequireBearerToken rejects a zero Expiration, so mirror the
+			// static owner token and report a rolling 24-hour window. The
+			// window is display-only: verifyAccessToken is consulted on every
+			// request and rejects a token the moment it is revoked.
+			expiration := rec.ExpiresAt
+			if expiration.IsZero() {
+				expiration = time.Now().Add(24 * time.Hour)
+			}
 			return &auth.TokenInfo{
 				UserID:     "oauth:" + rec.ClientID,
 				Scopes:     rec.Scopes,
-				Expiration: rec.ExpiresAt,
+				Expiration: expiration,
 			}, nil
 		}
 	}

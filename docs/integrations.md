@@ -47,8 +47,8 @@ Point `public_url` at a stable HTTPS origin first, then enable OAuth and restart
   "oauth": {
     "enabled": true,
     "allow_dynamic_registration": true,
-    "access_token_ttl_seconds": 2592000,
-    "refresh_token_ttl_days": 90,
+    "access_token_ttl_seconds": 0,
+    "refresh_token_ttl_days": 0,
     "clients": []
   }
 }
@@ -116,7 +116,7 @@ Some hosts require pre-provisioned credentials, including the Gemini client ID a
 
 The consent page shows the client name, client ID, callback, and scopes. Approval requires the owner Bearer token as the authorization password; on success AMG returns a 303 redirect to the callback with a single-use authorization code valid for five minutes, bound to the client, `redirect_uri`, and PKCE `code_verifier`.
 
-The access token lifetime comes from `access_token_ttl_seconds` (default 2592000 seconds) and the refresh token lifetime from `refresh_token_ttl_days` (default 90 days). Refresh tokens do not rotate and can mint access tokens repeatedly. The identity is recorded as `oauth:<client_id>`, so a stateful `Mcp-Session-Id` stays valid across a refresh; a different token gets 403 session user mismatch. Revoking a refresh token also revokes the access tokens it issued. Deleting `<state_dir>/oauth/state.json` while the service is stopped clears all grants and dynamic clients.
+Both token lifetimes come from `access_token_ttl_seconds` and `refresh_token_ttl_days`, and both default to `0`, which means the server never expires the token: the stored record carries no deadline, the sweep keeps it, and the token stays valid for the life of the state file. Set a positive value when a bounded lifetime is wanted (60–31,536,000 seconds, 1–365 days). The token response still advertises `expires_in: 31536000` when the TTL is `0`, because some MCP clients refuse a response without that field and invent a short lifetime of their own; the number is a client-side hint only and the server never enforces it. Refresh tokens do not rotate and can mint access tokens repeatedly, so a hosted client that refreshes on its own schedule never loses access. Tokens already issued keep the absolute expiry they were minted with, so changing the setting or upgrading never invalidates a live connection. The identity is recorded as `oauth:<client_id>`, so a stateful `Mcp-Session-Id` stays valid across a refresh; a different token gets 403 session user mismatch. Revoking a refresh token also revokes the access tokens it issued. Deleting `<state_dir>/oauth/state.json` while the service is stopped clears all grants and dynamic clients.
 
 ### Tool descriptions and naming rules
 

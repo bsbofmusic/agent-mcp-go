@@ -180,8 +180,16 @@ func TestOAuthGeminiStaticClientFlow(t *testing.T) {
 		if scope, _ := tokens["scope"].(string); !strings.Contains(scope, "mcp") {
 			t.Fatalf("granted scope %q must include mcp", scope)
 		}
-		if expires, _ := tokens["expires_in"].(float64); int(expires) != 30*86400 {
-			t.Fatalf("expires_in %v", tokens["expires_in"])
+		// The default server TTL is 0 = never expires. The token response still
+		// carries the long compatibility hint so no client invents a short
+		// lifetime, and the stored record keeps the zero time.
+		if expires, _ := tokens["expires_in"].(float64); int(expires) != oauthCompatExpiresIn {
+			t.Fatalf("expires_in %v, want compatibility %d", tokens["expires_in"], oauthCompatExpiresIn)
+		}
+		if rec, err := app.oauth.verifyAccessToken(accessToken); err != nil {
+			t.Fatalf("default access token must verify: %v", err)
+		} else if !rec.ExpiresAt.IsZero() {
+			t.Fatalf("default access token expires_at = %v, want zero (never)", rec.ExpiresAt)
 		}
 
 		t.Run("state file keeps digests only", func(t *testing.T) {
@@ -1176,7 +1184,8 @@ func TestOAuthGeminiSixRedirectDCRAndDiscoveryProbes(t *testing.T) {
 		_ = oauthBody(t, badResp)
 	}
 
-	// 4. Complete PKCE S256 on autopush URI and verify 30-day default access_token TTL.
+	// 4. Complete PKCE S256 on autopush URI and verify the default
+	// never-expiring lifetime with its compatibility expires_in hint.
 	verifier, challenge := oauthPKCEPair()
 	targetURI := geminiURIs[3]
 	authURL := base + "/oauth/authorize?" + url.Values{
@@ -1204,7 +1213,7 @@ func TestOAuthGeminiSixRedirectDCRAndDiscoveryProbes(t *testing.T) {
 		t.Fatalf("token status %d: %s", tokResp.StatusCode, oauthBody(t, tokResp))
 	}
 	tokObj := oauthJSON(t, tokResp)
-	if gotTTL, _ := tokObj["expires_in"].(float64); int(gotTTL) != 30*86400 {
-		t.Fatalf("default expires_in = %v, want %d", gotTTL, 30*86400)
+	if gotTTL, _ := tokObj["expires_in"].(float64); int(gotTTL) != oauthCompatExpiresIn {
+		t.Fatalf("default expires_in = %v, want %d", gotTTL, oauthCompatExpiresIn)
 	}
 }
