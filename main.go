@@ -322,6 +322,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if err := requireRipgrep(app.config.Get()); err != nil {
+		log.Fatal(err)
+	}
 	app.requestLogger = log.Default()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

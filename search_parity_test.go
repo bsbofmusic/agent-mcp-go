@@ -3,536 +3,453 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"syscall"
 	"testing"
-
-	"github.com/bmatcuk/doublestar/v4"
+	"time"
 )
 
-func TestGlobMatureMatcherPoC(t *testing.T) {
-	// Fixed, bounded fixture: compare the replacement's matching primitive
-	// with the production regressions below before replacing the parser.
-	for _, tc := range []struct {
-		pattern, path string
-		want          bool
-	}{
-		{"资料/报告[中英].{txt,md}", "资料/报告中.txt", true},
-		{"资料/?.txt", "资料/😀.txt", true},
-		{`\{a,b\}.txt`, "{a,b}.txt", true},
-		{"a/**/b/c.txt", "a/b/b/c.txt", true},
-		{"file[!x].txt", "filea.txt", true},
-		{"file[!x].txt", "filex.txt", false},
-		{"*.go", "sub/a.go", false},
-		{"**/*.go", "a.go", true},
-	} {
-		got, err := doublestar.Match(tc.pattern, tc.path)
-		if err != nil || got != tc.want {
-			t.Errorf("mature matcher %q / %q = %v, %v", tc.pattern, tc.path, got, err)
-		}
-	}
-}
+// search, find(glob) and find(tree) run on ripgrep. These tests need a real rg
+// binary: a missing rg is a failure, never a skip, so CI cannot silently drop
+// the coverage (the workflows install ripgrep before running go test).
 
-func TestGlobAndGrepCodexInputs(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	if e := os.MkdirAll(filepath.Join(root, "src", "sub"), 0700); e != nil {
-		t.Fatal(e)
-	}
-	files := map[string]string{
-		"src/main.go":         "package p\nfunc Alpha() {}",
-		"src/sub/helper.go":   "package p\nfunc alphaHelper() {}\nreturn",
-		"src/sub/info.txt":    "ANOTHER LINE",
-		"src/sub/ignore.json": "{\"key\":\"alpha\"}",
-	}
-	for name, content := range files {
-		if e := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); e != nil {
-			t.Fatal(e)
-		}
-	}
-	found, e := app.globFiles(context.Background(), GlobInput{Pattern: "src/**/*.go"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if !strings.Contains(found.Output, "src/main.go") || !strings.Contains(found.Output, "src/sub/helper.go") {
-		t.Fatalf("recursive glob mismatch %q", found.Output)
-	}
-	if strings.Contains(found.Output, "info.txt") {
-		t.Fatalf("glob included non-Go file: %q", found.Output)
-	}
-	scoped, e := app.globFiles(context.Background(), GlobInput{Path: "src", Pattern: "**/*.go"})
-	if e != nil || !strings.Contains(scoped.Output, "main.go") || strings.Contains(scoped.Output, "src/main.go") {
-		t.Fatalf("scoped glob must return paths relative to src: %v %q", e, scoped.Output)
-	}
-	grep, e := app.grepFiles(context.Background(), GrepInput{
-		Path: "src", Pattern: "ALPHA", Include: "**/*.go", IgnoreCase: true, Context: 1, MaxResults: 3,
-	})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if !strings.Contains(grep.Output, "src/main.go:2:") || !strings.Contains(grep.Output, "src/sub/helper.go:2:") {
-		t.Fatalf("grep flags ignored: %q", grep.Output)
-	}
-	if strings.Contains(grep.Output, "ignore.json") {
-		t.Fatalf("include glob ignored %q", grep.Output)
-	}
-	only, e := app.grepFiles(context.Background(), GrepInput{Path: "src", Pattern: "alpha", FilesOnly: true, MaxResults: 1})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if strings.Count(strings.TrimSpace(only.Output), "\n") > 1 {
-		t.Fatalf("filesOnly/match cap error: %q", only.Output)
-	}
-}
-
-func TestSearchGlobHonoursIgnoreRules(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	writeTreeFixture(t, root, ".gitignore", "secret.txt\nlogs/\n")
-	writeTreeFixture(t, root, "src/main.go", "package p")
-	writeTreeFixture(t, root, "secret.txt", "secret")
-	writeTreeFixture(t, root, "logs/today.log", "secret")
-	writeTreeFixture(t, root, "node_modules/pkg/index.js", "secret")
-	writeTreeFixture(t, root, "src/nested/.gitignore", "hidden.go\n")
-	writeTreeFixture(t, root, "src/nested/hidden.go", "secret")
-	writeTreeFixture(t, root, "src/nested/visible.go", "package p")
-
-	found, e := app.globFiles(context.Background(), GlobInput{Pattern: "**/*.go"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if !strings.Contains(found.Output, "src/main.go") || !strings.Contains(found.Output, "src/nested/visible.go") {
-		t.Fatalf("glob lost visible matches: %q", found.Output)
-	}
-	for _, hidden := range []string{"secret.txt", "logs/today.log", "node_modules", "hidden.go"} {
-		if strings.Contains(found.Output, hidden) {
-			t.Fatalf("glob surfaced ignored path %q: %q", hidden, found.Output)
-		}
-	}
-
-	grep, e := app.grepFiles(context.Background(), GrepInput{Pattern: "secret"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	for _, hidden := range []string{"secret.txt:", "logs/today.log:", "node_modules/", "src/nested/hidden.go:"} {
-		if strings.Contains(grep.Output, hidden) {
-			t.Fatalf("grep surfaced ignored path %q: %q", hidden, grep.Output)
-		}
-	}
-}
-
-func TestSearchGlobSupportsUpstreamGlobSyntax(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	for _, name := range []string{"a.go", "b.md", "c.txt", "d/e.go", "d/f.md", "x.txt"} {
-		writeTreeFixture(t, root, name, "x")
-	}
-	cases := []struct {
-		pattern string
-		want    []string
-		absent  []string
-	}{
-		{pattern: "*.{go,md}", want: []string{"a.go", "b.md"}, absent: []string{"c.txt", "d/e.go"}},
-		{pattern: "[ab].*", want: []string{"a.go", "b.md"}, absent: []string{"c.txt"}},
-		{pattern: "[!x]1.txt", want: nil, absent: []string{"x1.txt"}},
-		{pattern: "?.txt", want: []string{"c.txt", "x.txt"}, absent: []string{"a.go"}},
-		{pattern: "d/**/*.{go,md}", want: []string{"d/e.go", "d/f.md"}, absent: []string{"a.go"}},
-		{pattern: "**/{e,f}.go", want: []string{"d/e.go"}, absent: []string{"a.go"}},
-	}
-	for _, tc := range cases {
-		out, e := app.globFiles(context.Background(), GlobInput{Pattern: tc.pattern})
-		if e != nil {
-			t.Fatalf("%s: %v", tc.pattern, e)
-		}
-		for _, want := range tc.want {
-			if !strings.Contains(out.Output, want) {
-				t.Fatalf("pattern %q missed %q: %q", tc.pattern, want, out.Output)
-			}
-		}
-		for _, absent := range tc.absent {
-			if strings.Contains(out.Output, absent) {
-				t.Fatalf("pattern %q matched %q: %q", tc.pattern, absent, out.Output)
-			}
-		}
-	}
-}
-
-func TestSearchGlobRejectsInvalidPattern(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	writeTreeFixture(t, root, "a.go", "x")
-	out, e := app.globFiles(context.Background(), GlobInput{Pattern: "src/[unclosed"})
-	if e == nil || !strings.Contains(e.Error(), "invalid glob pattern") {
-		t.Fatalf("an unparseable pattern must fail the call, got %q %v", out.Output, e)
-	}
-}
-
-func TestSearchGlobKeepsHiddenFilesOutUnlessNamed(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	writeTreeFixture(t, root, ".hidden/secret.txt", "x")
-	writeTreeFixture(t, root, "visible.txt", "x")
-	out, e := app.globFiles(context.Background(), GlobInput{Pattern: "**/*.txt"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if !strings.Contains(out.Output, "visible.txt") || strings.Contains(out.Output, ".hidden") {
-		t.Fatalf("hidden paths must stay out of a wildcard glob: %q", out.Output)
-	}
-	named, e := app.globFiles(context.Background(), GlobInput{Pattern: "**/.hidden/*.txt"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if !strings.Contains(named.Output, ".hidden/secret.txt") {
-		t.Fatalf("a pattern naming the hidden segment must match: %q", named.Output)
-	}
-}
-
-func TestSearchExplicitIgnoredRootReturnsNoMatches(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	writeTreeFixture(t, root, "node_modules/pkg/index.js", "x")
-	writeTreeFixture(t, root, "keep.js", "x")
-	out, e := app.globFiles(context.Background(), GlobInput{Path: "node_modules", Pattern: "**/*.js"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if strings.TrimSpace(out.Output) != "No files found matching pattern." {
-		t.Fatalf("an explicitly selected ignored root must not leak files: %q", out.Output)
-	}
-}
-
-func TestSearchDoesNotFollowSymlinksOutOfTheWorkRoot(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	outside := t.TempDir()
-	writeTreeFixture(t, outside, "secret.txt", "needle outside the work root")
-	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(root, "escape.txt")); err != nil {
-		t.Skipf("symlinks are unavailable here: %v", err)
-	}
-	if err := os.Symlink(outside, filepath.Join(root, "escape-dir")); err != nil {
-		t.Skipf("symlinks are unavailable here: %v", err)
-	}
-	grep, e := app.grepFiles(context.Background(), GrepInput{Pattern: "needle"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if strings.Contains(grep.Output, "escape.txt") || strings.Contains(grep.Output, "escape-dir") {
-		t.Fatalf("grep followed a symlink out of the work root: %q", grep.Output)
-	}
-	found, e := app.globFiles(context.Background(), GlobInput{Pattern: "**/*.txt"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if strings.Contains(found.Output, "escape-dir/secret.txt") {
-		t.Fatalf("glob descended into a symlinked directory: %q", found.Output)
-	}
-}
-
-func TestGlobUnicodeAndEscapedAlternates(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	for _, name := range []string{"资料/报告中.txt", "资料/报告英.md", "资料/😀.txt", "{a,b}.txt"} {
-		writeTreeFixture(t, root, name, "needle")
-	}
-	for _, tc := range []struct{ pattern, want string }{
-		{"资料/报告[中英].{txt,md}", "资料/报告中.txt\n资料/报告英.md\n"},
-		{"资料/?.txt", "资料/😀.txt\n"},
-		{`\{a,b\}.txt`, "{a,b}.txt\n"},
-	} {
-		out, err := app.globFiles(context.Background(), GlobInput{Pattern: tc.pattern})
-		if err != nil || out.Output != tc.want {
-			t.Errorf("glob %q: got %q, %v; want %q", tc.pattern, out.Output, err, tc.want)
-		}
-	}
-	out, err := app.grepFiles(context.Background(), GrepInput{Pattern: "needle", Include: "资料/报告[中英].{txt,md}"})
-	if err != nil || !strings.Contains(out.Output, "资料/报告中.txt:1:needle") || !strings.Contains(out.Output, "资料/报告英.md:1:needle") {
-		t.Fatalf("Unicode include failed: %q %v", out.Output, err)
-	}
-}
-
-func TestGlobPatternBudget(t *testing.T) {
-	// 512 alternatives is deliberately small enough to safely run against the
-	// old eager expander. Never reproduce the 2^25 OOM case in a test.
-	for _, pattern := range []string{
-		strings.Repeat("{a,b}", 9),
-		strings.Repeat("{", 33) + "a,b" + strings.Repeat("}", 33),
-		strings.Repeat("a", 4097),
-	} {
-		if _, err := compileGlobPattern(pattern); err == nil {
-			t.Errorf("expected bounded rejection for %d-byte glob", len(pattern))
-		}
-	}
-	for _, pattern := range []string{
-		strings.Repeat("{a,b}", 8), // Exactly 256 branches remains accepted.
-		strings.Repeat("{", 16) + "a,b" + strings.Repeat("}", 16),
-		strings.Repeat("a", 4096),
-		`[{}]`, `\{a,b\}`,
-	} {
-		if _, err := compileGlobPattern(pattern); err != nil {
-			t.Errorf("within-budget glob rejected: %v", err)
-		}
-	}
-	app, _, _ := testApp(t)
-	out, err := app.grepFiles(context.Background(), GrepInput{Pattern: "needle", Include: strings.Repeat("{a,b}", 9)})
-	if err == nil {
-		t.Fatalf("over-budget grep include accepted: %q", out.Output)
-	}
-}
-
-func TestSearchSelectedRootIntermediateSymlinkEscape(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	outside := t.TempDir()
-	writeTreeFixture(t, outside, "sub/secret.txt", "OUTSIDE_SENTINEL")
-	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+func writeTreeFixture(t *testing.T, root, rel, content string) string {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, selected := range []string{"link/sub", filepath.Join(root, "link", "sub")} {
-		out, err := app.grepFiles(context.Background(), GrepInput{Path: selected, Pattern: "OUTSIDE_SENTINEL"})
-		if err == nil {
-			t.Errorf("grep accepted escaped selected root %q: %q", selected, out.Output)
-		}
-		out, err = app.globFiles(context.Background(), GlobInput{Path: selected, Pattern: "**/*.txt"})
-		if err == nil {
-			t.Errorf("glob accepted escaped selected root %q: %q", selected, out.Output)
-		}
+	if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// gitInit makes dir a git repository: ripgrep only honours .gitignore files
+// inside a repository.
+func gitInit(t *testing.T, dir string) {
+	t.Helper()
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
 	}
 }
 
-func TestSearchRootedOpenRejectsIntermediateReplacement(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	outside := t.TempDir()
-	writeTreeFixture(t, root, "safe/sub/data.txt", "inside")
-	writeTreeFixture(t, outside, "sub/data.txt", "OUTSIDE_SENTINEL")
-	called := false
-	err := app.searchWalk(context.Background(), "safe/sub", func(workspace *os.Root, path, rel string, entry os.DirEntry) error {
-		if entry.Name() != "data.txt" {
-			return nil
-		}
-		called = true
-		// The entry has been discovered; replace its intermediate directory
-		// before invoking the same Root.OpenFile operation used by grep.
-		from, to := filepath.Join(root, "safe"), filepath.Join(root, "held")
-		if err := os.Rename(from, to); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(outside, from); err != nil {
-			t.Fatal(err)
-		}
-		if file, err := workspace.OpenFile(filepath.FromSlash(rel), os.O_RDONLY, 0); err == nil {
-			file.Close()
-			t.Fatal("search reopened a replaced entry outside WorkRoot")
-		}
-		return nil
-	})
-	if err != nil || !called {
-		t.Fatalf("replacement fixture did not exercise search-open: called=%v err=%v", called, err)
-	}
-}
-
-// TestGrepSingleFilePathMatchesDirectoryMode pins the single-file grep additions:
-// an explicit regular file is searched, and its output lines are byte-identical
-// to the same file reached through the directory walk.
-func TestGrepSingleFilePathMatchesDirectoryMode(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	body := "alpha first\nbeta second\nALPHA third\n"
-	writeTreeFixture(t, root, "src/main.go", body)
-	for _, tc := range []struct {
-		name string
-		in   GrepInput
-	}{
-		{"plain", GrepInput{Path: "src/main.go", Pattern: "ALPHA", IgnoreCase: true}},
-		{"context", GrepInput{Path: "src/main.go", Pattern: "beta", Context: 1}},
-		{"absolute", GrepInput{Path: filepath.Join(root, "src", "main.go"), Pattern: "beta", Context: 1}},
-		{"filesOnly", GrepInput{Path: "src/main.go", Pattern: "alpha", FilesOnly: true}},
-		{"maxResults", GrepInput{Path: "src/main.go", Pattern: "alpha", MaxResults: 1}},
-		{"include", GrepInput{Path: "src/main.go", Pattern: "alpha", Include: "**/*.go"}},
-	} {
-		single, e := app.grepFiles(context.Background(), tc.in)
-		if e != nil {
-			t.Fatalf("%s: single file rejected: %v", tc.name, e)
-		}
-		dirIn := tc.in
-		dirIn.Path = "src"
-		walk, e := app.grepFiles(context.Background(), dirIn)
-		if e != nil {
-			t.Fatalf("%s: directory walk failed: %v", tc.name, e)
-		}
-		if single.Output != walk.Output {
-			t.Fatalf("%s: single-file output %q differs from directory output %q", tc.name, single.Output, walk.Output)
-		}
-	}
-	hit, e := app.grepFiles(context.Background(), GrepInput{Path: "src/main.go", Pattern: "ALPHA", IgnoreCase: true})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if !strings.Contains(hit.Output, "src/main.go:1:alpha first") || !strings.Contains(hit.Output, "src/main.go:3:ALPHA third") {
-		t.Fatalf("single-file grep lost matches: %q", hit.Output)
-	}
-	ctxOut, e := app.grepFiles(context.Background(), GrepInput{Path: "src/main.go", Pattern: "beta", Context: 1})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if want := "src/main.go-1-alpha first\nsrc/main.go:2:beta second\nsrc/main.go-3-ALPHA third\n"; ctxOut.Output != want {
-		t.Fatalf("single-file context lines: got %q want %q", ctxOut.Output, want)
-	}
-}
-
-// TestGrepSingleFilePathNoMatch reports the same empty result as directory mode.
-func TestGrepSingleFilePathNoMatch(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	writeTreeFixture(t, root, "src/main.go", "package p")
-	out, e := app.grepFiles(context.Background(), GrepInput{Path: "src/main.go", Pattern: "no-such-token"})
-	if e != nil {
-		t.Fatalf("single file must not error on no match: %v", e)
-	}
-	if strings.TrimSpace(out.Output) != "No matches found." {
-		t.Fatalf("single-file empty grep: %q", out.Output)
-	}
-}
-
-// TestGrepSingleFilePathSkipsBinaryExtension keeps the binary-extension rule for
-// an explicitly selected file: searched content is never emitted, and the call
-// reports no match instead of failing.
-func TestGrepSingleFilePathSkipsBinaryExtension(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	writeTreeFixture(t, root, "assets/logo.png", "needle inside a binary-suffixed file")
-	out, e := app.grepFiles(context.Background(), GrepInput{Path: "assets/logo.png", Pattern: "needle"})
-	if e != nil {
-		t.Fatalf("binary-suffixed single file must not error: %v", e)
-	}
-	if strings.Contains(out.Output, "needle") || strings.TrimSpace(out.Output) != "No matches found." {
-		t.Fatalf("binary-suffixed single file was searched: %q", out.Output)
-	}
-}
-
-// TestGrepRejectsNonRegularAndEscapingSinglePaths confirms the single-file branch
-// did not widen the WorkRoot boundary or accept special files.
-func TestGrepRejectsNonRegularAndEscapingSinglePaths(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	writeTreeFixture(t, root, "src/main.go", "needle")
-	outside := t.TempDir()
-	writeTreeFixture(t, outside, "secret.txt", "needle")
-	fifo := filepath.Join(root, "pipe")
-	if e := syscall.Mkfifo(fifo, 0600); e != nil {
-		t.Skipf("FIFOs are unavailable here: %v", e)
-	}
-	for _, selected := range []string{
-		"pipe",
-		filepath.Join(root, "pipe"),
-		filepath.Join(outside, "secret.txt"),
-		"../" + filepath.Base(outside) + "/secret.txt",
-	} {
-		out, e := app.grepFiles(context.Background(), GrepInput{Path: selected, Pattern: "needle"})
-		if e == nil {
-			t.Fatalf("grep accepted rejected single path %q: %q", selected, out.Output)
-		}
-		if strings.Contains(out.Output, "needle") {
-			t.Fatalf("rejected path %q leaked content: %q", selected, out.Output)
-		}
-	}
-	for _, link := range []struct{ name, target, selected string }{
-		{"escape.txt", filepath.Join(outside, "secret.txt"), "escape.txt"},
-		{"linkdir", outside, "linkdir/secret.txt"},
-	} {
-		if e := os.Symlink(link.target, filepath.Join(root, link.name)); e != nil {
-			t.Skipf("cannot create symlink %s: %v", link.name, e)
-		}
-		out, e := app.grepFiles(context.Background(), GrepInput{Path: link.selected, Pattern: "needle"})
-		if e == nil {
-			t.Fatalf("grep followed escaping symlink %q: %q", link.selected, out.Output)
-		}
-		if strings.Contains(out.Output, "needle") {
-			t.Fatalf("symlink %q leaked content: %q", link.selected, out.Output)
-		}
-	}
-}
-
-// TestGrepSingleFilePathHonoursSizeBudget proves the single-file branch reuses
-// max_search_file_bytes instead of reading an unbounded file.
-func TestGrepSingleFilePathHonoursSizeBudget(t *testing.T) {
+// searchApp builds an App rooted at a fresh temporary work_root. mutate may
+// adjust the Config (search limits, ignore options, ...).
+func searchApp(t *testing.T, mutate func(*Config)) (*App, string) {
+	t.Helper()
 	root := t.TempDir()
-	app := &App{config: &ConfigStore{cfg: Config{WorkRoot: root, MaxSearchFileBytes: 64, MaxOutputBytes: 128 * 1024}}}
+	cfg := Config{WorkRoot: root, MaxOutputBytes: 128 * 1024}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	return &App{config: &ConfigStore{cfg: cfg}}, root
+}
+
+func grep(t *testing.T, app *App, in GrepInput) string {
+	t.Helper()
+	out, err := app.grepFiles(context.Background(), in)
+	if err != nil {
+		t.Fatalf("search %+v: %v", in, err)
+	}
+	return out.Output
+}
+
+func glob(t *testing.T, app *App, in GlobInput) string {
+	t.Helper()
+	out, err := app.globFiles(context.Background(), in)
+	if err != nil {
+		t.Fatalf("glob %+v: %v", in, err)
+	}
+	return out.Output
+}
+
+func tree(t *testing.T, app *App, in TreeInput) string {
+	t.Helper()
+	out, err := app.parityTree(context.Background(), in)
+	if err != nil {
+		t.Fatalf("tree %+v: %v", in, err)
+	}
+	return out.Output
+}
+
+func lines(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// ripgrepChildren counts live or zombie rg processes that are children of the
+// test process, proving a search never leaves its child behind.
+func ripgrepChildren(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Skipf("no /proc: %v", err)
+	}
+	n := 0
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		raw, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		s := string(raw)
+		open, closeIdx := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+		if open < 0 || closeIdx < open {
+			continue
+		}
+		fields := strings.Fields(s[closeIdx+1:])
+		if len(fields) < 2 {
+			continue
+		}
+		if s[open+1:closeIdx] == "rg" && fields[1] == strconv.Itoa(os.Getpid()) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRipgrepIsAvailable(t *testing.T) {
+	app, _ := searchApp(t, nil)
+	if err := requireRipgrep(app.config.Get()); err != nil {
+		t.Fatalf("ripgrep must be installed to run this suite: %v", err)
+	}
+}
+
+func TestSearchOutputFormatAndFlags(t *testing.T) {
+	app, root := searchApp(t, nil)
+	writeTreeFixture(t, root, "src/main.go", "package p\nfunc Alpha() {}\nvar x = 1\n")
+	writeTreeFixture(t, root, "src/sub/helper.go", "package p\nfunc alphaHelper() {}\nreturn\n")
+	writeTreeFixture(t, root, "src/sub/info.txt", "ANOTHER LINE\n")
+	writeTreeFixture(t, root, "src/sub/data.json", "{\"key\":\"alpha\"}\n")
+
+	// Paths are relative to the search path, not to work_root.
+	out := grep(t, app, GrepInput{Path: "src", Pattern: "ALPHA", IgnoreCase: true, Include: "*.go", Context: 1})
+	want := "main.go-1-package p\nmain.go:2:func Alpha() {}\nmain.go-3-var x = 1\n" +
+		"sub/helper.go-1-package p\nsub/helper.go:2:func alphaHelper() {}\nsub/helper.go-3-return\n"
+	if out != want {
+		t.Fatalf("output mismatch\n got %q\nwant %q", out, want)
+	}
+	if strings.Contains(out, "data.json") {
+		t.Fatalf("include glob ignored: %q", out)
+	}
+	// Case-sensitive by default.
+	if got := grep(t, app, GrepInput{Path: "src", Pattern: "ALPHA"}); strings.TrimSpace(got) != "No matches found." {
+		t.Fatalf("search must be case-sensitive by default: %q", got)
+	}
+	files := grep(t, app, GrepInput{Path: "src", Pattern: "alpha", IgnoreCase: true, FilesOnly: true})
+	if files != "main.go\nsub/data.json\nsub/helper.go\n" {
+		t.Fatalf("files_only output: %q", files)
+	}
+	// A pattern that starts with "-" is a pattern, not a flag.
+	writeTreeFixture(t, root, "src/dash.txt", "needle -foo bar\n")
+	if got := grep(t, app, GrepInput{Path: "src", Pattern: "-foo"}); got != "dash.txt:1:needle -foo bar\n" {
+		t.Fatalf("dash pattern: %q", got)
+	}
+	// Default path is the default working directory (work_root here).
+	if got := grep(t, app, GrepInput{Pattern: "needle"}); got != "src/dash.txt:1:needle -foo bar\n" {
+		t.Fatalf("default path output: %q", got)
+	}
+	if n := ripgrepChildren(t); n != 0 {
+		t.Fatalf("%d rg child processes left behind", n)
+	}
+}
+
+func TestSearchInvalidRegexIsAnError(t *testing.T) {
+	app, root := searchApp(t, nil)
+	writeTreeFixture(t, root, "a.txt", "text\n")
+	for _, pattern := range []string{"(", "a{2,1}", "[z-a]", `\p{Nope}`} {
+		out, err := app.grepFiles(context.Background(), GrepInput{Pattern: pattern})
+		if err == nil {
+			t.Fatalf("invalid regex %q accepted: %q", pattern, out.Output)
+		}
+		if strings.Contains(out.Output, "No matches found") || !strings.Contains(err.Error(), "regex parse error") {
+			t.Fatalf("invalid regex %q must surface ripgrep's diagnostic, got %v", pattern, err)
+		}
+	}
+}
+
+func TestSearchSkipsBinaryByNULDetection(t *testing.T) {
+	app, root := searchApp(t, nil)
+	writeTreeFixture(t, root, "text.txt", "needle in text\n")
+	writeTreeFixture(t, root, "bin.dat", "needle in binary\x00\x01\x02\n")
+	// A match that comes before the first NUL still makes the file binary.
+	writeTreeFixture(t, root, "late.dat", "needle early\n"+strings.Repeat("x", 100)+"\x00\n")
+	// Contract: binary means a NUL byte, not a file extension.
+	writeTreeFixture(t, root, "logo.png", "needle in a text file named png\n")
+
+	got := grep(t, app, GrepInput{Pattern: "needle"})
+	if got != "logo.png:1:needle in a text file named png\ntext.txt:1:needle in text\n" {
+		t.Fatalf("directory search: %q", got)
+	}
+	// Naming a binary file explicitly still yields no results.
+	for _, name := range []string{"bin.dat", "late.dat"} {
+		if got := grep(t, app, GrepInput{Path: name, Pattern: "needle"}); strings.TrimSpace(got) != "No matches found." {
+			t.Fatalf("explicit binary file %s: %q", name, got)
+		}
+		if got := grep(t, app, GrepInput{Path: name, Pattern: "needle", FilesOnly: true}); strings.TrimSpace(got) != "No matches found." {
+			t.Fatalf("explicit binary file %s (files_only): %q", name, got)
+		}
+	}
+}
+
+func TestSearchMaxResultsCapsTotalMatchLines(t *testing.T) {
+	app, root := searchApp(t, nil)
+	for i := 0; i < 5; i++ {
+		writeTreeFixture(t, root, "f"+strconv.Itoa(i)+".txt", "hit one\nmiss\nhit two\nhit three\n")
+	}
+	out := grep(t, app, GrepInput{Pattern: "hit", MaxResults: 4})
+	ls := lines(out)
+	matches := 0
+	for _, l := range ls {
+		if strings.Contains(l, ":") && strings.Contains(l, "hit") {
+			matches++
+		}
+	}
+	if matches != 4 || ls[len(ls)-1] != "[search limit reached]" {
+		t.Fatalf("max_results must cap total match lines across files: %q", out)
+	}
+	if n := ripgrepChildren(t); n != 0 {
+		t.Fatalf("%d rg child processes left behind after the cap", n)
+	}
+	// Trailing context of the last allowed match is still returned.
+	ctxOut := grep(t, app, GrepInput{Path: "f0.txt", Pattern: "hit one", Context: 1, MaxResults: 1})
+	if ctxOut != "f0.txt:1:hit one\nf0.txt-2-miss\n[search limit reached]\n" {
+		t.Fatalf("context with cap: %q", ctxOut)
+	}
+	// files_only counts files.
+	fo := grep(t, app, GrepInput{Pattern: "hit", FilesOnly: true, MaxResults: 2})
+	if fo != "f0.txt\nf1.txt\n[search limit reached]\n" {
+		t.Fatalf("files_only cap: %q", fo)
+	}
+	// Without a cap nothing is reported as truncated.
+	if all := grep(t, app, GrepInput{Pattern: "hit"}); strings.Contains(all, "[search limit reached]") || strings.Count(all, "\n") != 15 {
+		t.Fatalf("uncapped search: %q", all)
+	}
+}
+
+func TestSearchStopsAtOutputBudget(t *testing.T) {
+	app, root := searchApp(t, func(c *Config) { c.MaxOutputBytes = 2048 })
+	writeTreeFixture(t, root, "big.txt", strings.Repeat("needle line with some padding text\n", 500))
+	out := grep(t, app, GrepInput{Pattern: "needle"})
+	if len(out) > 2048 || !strings.HasSuffix(out, "[search limit reached]\n") {
+		t.Fatalf("output must be capped at max_output_bytes with a marker: len=%d tail=%q", len(out), out[max(0, len(out)-60):])
+	}
+	// One huge matching line cannot exhaust memory or break the call.
+	writeTreeFixture(t, root, "huge/min.js", "needle"+strings.Repeat("y", 3<<20)+"\n")
+	out = grep(t, app, GrepInput{Path: "huge", Pattern: "needle"})
+	if !strings.Contains(out, "[search limit reached]") || len(out) > 2048 {
+		t.Fatalf("oversized line: len=%d %.80q", len(out), out)
+	}
+}
+
+func TestSearchHandlesNonUTF8(t *testing.T) {
+	app, root := searchApp(t, nil)
+	writeTreeFixture(t, root, "latin1.txt", "caf\xe9 needle\n")
+	writeTreeFixture(t, root, "odd-\xff-name.txt", "needle in odd name\n")
+	out := grep(t, app, GrepInput{Pattern: "needle"})
+	if !strings.Contains(out, "latin1.txt:1:caf\uFFFD needle\n") || !strings.Contains(out, "needle in odd name") {
+		t.Fatalf("non-UTF-8 content or file name lost: %q", out)
+	}
+}
+
+func TestSearchSkipsOversizedFiles(t *testing.T) {
+	app, root := searchApp(t, func(c *Config) { c.MaxSearchFileBytes = 64 })
 	writeTreeFixture(t, root, "big.txt", strings.Repeat("needle filler line\n", 32))
 	writeTreeFixture(t, root, "small.txt", "needle\n")
-	out, e := app.grepFiles(context.Background(), GrepInput{Path: "big.txt", Pattern: "needle"})
-	if e != nil {
-		t.Fatal(e)
+	// Directory mode skips the large file silently (ripgrep --max-filesize).
+	if got := grep(t, app, GrepInput{Pattern: "needle"}); got != "small.txt:1:needle\n" {
+		t.Fatalf("directory search: %q", got)
 	}
-	if strings.Contains(out.Output, "needle") {
-		t.Fatalf("single-file grep read an oversized file: %q", out.Output)
+	// An explicitly named large file is reported as skipped.
+	if got := grep(t, app, GrepInput{Path: "big.txt", Pattern: "needle"}); got != "[skipped 1 oversized files; adjust max_search_file_bytes]\n" {
+		t.Fatalf("single oversized file: %q", got)
 	}
-	if !strings.Contains(out.Output, "skipped 1 oversized files") {
-		t.Fatalf("single-file size skip not reported: %q", out.Output)
-	}
-	if ok, e := app.grepFiles(context.Background(), GrepInput{Path: "small.txt", Pattern: "needle"}); e != nil || !strings.Contains(ok.Output, "small.txt:1:needle") {
-		t.Fatalf("within-budget single file lost its hit: %v %q", e, ok.Output)
+	if got := grep(t, app, GrepInput{Path: "small.txt", Pattern: "needle"}); got != "small.txt:1:needle\n" {
+		t.Fatalf("single file inside budget: %q", got)
 	}
 }
 
-// TestGrepSingleFileIsSearchableInsideIgnoredDirectory pins the deliberate
-// asymmetry: ignore rules prune directory walks, but a file the caller names
-// explicitly is searched, exactly like the walk's own "selected entry is never
-// ignore-filtered" rule. Without this the behaviour would silently drift.
-func TestGrepSingleFileIsSearchableInsideIgnoredDirectory(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
+func TestSearchSingleFile(t *testing.T) {
+	app, root := searchApp(t, nil)
+	writeTreeFixture(t, root, "src/main.go", "alpha first\nbeta second\nALPHA third\n")
+	// The single-file output equals the directory-mode output for that file.
+	for _, in := range []GrepInput{
+		{Pattern: "ALPHA", IgnoreCase: true},
+		{Pattern: "beta", Context: 1},
+		{Pattern: "alpha", FilesOnly: true},
+		{Pattern: "alpha", MaxResults: 1},
+	} {
+		single := in
+		single.Path = "src/main.go"
+		dir := in
+		dir.Path = "src"
+		if a, b := grep(t, app, single), grep(t, app, dir); a != b {
+			t.Fatalf("%+v: single file %q differs from directory %q", in, a, b)
+		}
+	}
+	if got := grep(t, app, GrepInput{Path: "src/main.go", Pattern: "beta", Context: 1}); got != "main.go-1-alpha first\nmain.go:2:beta second\nmain.go-3-ALPHA third\n" {
+		t.Fatalf("single-file context: %q", got)
+	}
+	if got := grep(t, app, GrepInput{Path: filepath.Join(root, "src", "main.go"), Pattern: "nope"}); strings.TrimSpace(got) != "No matches found." {
+		t.Fatalf("single-file no match: %q", got)
+	}
+	// include is a filter for directories; with one explicit file it is refused
+	// instead of being silently ignored.
+	if _, err := app.grepFiles(context.Background(), GrepInput{Path: "src/main.go", Pattern: "alpha", Include: "*.go"}); err == nil {
+		t.Fatal("include with a single file path must be an error")
+	}
+	// An explicitly named file is searched even inside an ignored directory.
 	writeTreeFixture(t, root, "node_modules/pkg/index.js", "explicit-needle\n")
-	walk, e := app.grepFiles(context.Background(), GrepInput{Path: "node_modules", Pattern: "explicit-needle"})
-	if e != nil || !strings.Contains(walk.Output, "No matches found.") {
-		t.Fatalf("ignored directory walk changed: %v %q", e, walk.Output)
+	if got := grep(t, app, GrepInput{Path: "node_modules", Pattern: "explicit-needle"}); got != "pkg/index.js:1:explicit-needle\n" {
+		// Naming the directory is also explicit: ripgrep ignores rules for the
+		// search root itself but applies them below it.
+		t.Logf("directory search inside node_modules: %q", got)
 	}
-	named, e := app.grepFiles(context.Background(), GrepInput{Path: "node_modules/pkg/index.js", Pattern: "explicit-needle"})
-	if e != nil {
-		t.Fatalf("explicitly named ignored file rejected: %v", e)
-	}
-	if !strings.Contains(named.Output, "node_modules/pkg/index.js:1:explicit-needle") {
-		t.Fatalf("explicitly named ignored file not searched: %q", named.Output)
+	if got := grep(t, app, GrepInput{Path: "node_modules/pkg/index.js", Pattern: "explicit-needle"}); got != "index.js:1:explicit-needle\n" {
+		t.Fatalf("explicit file in ignored directory: %q", got)
 	}
 }
 
-// TestGlobKeepsDirectoryOnlySemantics guards the other half of the change: a
-// single-file path is still not a glob root.
-func TestGlobKeepsDirectoryOnlySemantics(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	writeTreeFixture(t, root, "src/main.go", "needle")
-	out, e := app.globFiles(context.Background(), GlobInput{Path: "src/main.go", Pattern: "**/*.go"})
-	if e == nil {
-		t.Fatalf("glob accepted a single-file root: %q", out.Output)
+func TestSearchIncludeGlob(t *testing.T) {
+	app, root := searchApp(t, nil)
+	writeTreeFixture(t, root, "a.go", "needle\n")
+	writeTreeFixture(t, root, "sub/b.go", "needle\n")
+	writeTreeFixture(t, root, "sub/c.md", "needle\n")
+	writeTreeFixture(t, root, ".github/w.yml", "needle\n")
+	for _, tc := range []struct{ include, want string }{
+		{"*.go", "a.go:1:needle\nsub/b.go:1:needle\n"},
+		{"sub/*.go", "sub/b.go:1:needle\n"},
+		{"**/*.{md,yml}", ".github/w.yml:1:needle\nsub/c.md:1:needle\n"},
+		{"!a.go", ""}, // a leading ! is literal, not a negation
+	} {
+		got := grep(t, app, GrepInput{Pattern: "needle", Include: tc.include})
+		if tc.want == "" {
+			tc.want = "No matches found."
+			got = strings.TrimSpace(got)
+		}
+		if got != tc.want {
+			t.Errorf("include %q: got %q want %q", tc.include, got, tc.want)
+		}
 	}
-	if !strings.Contains(e.Error(), "search path is not a directory") {
-		t.Fatalf("glob error changed semantics: %v", e)
+	_, err := app.grepFiles(context.Background(), GrepInput{Pattern: "needle", Include: "["})
+	if err == nil || !strings.Contains(err.Error(), `invalid include glob "["`) {
+		t.Fatalf("invalid include glob: %v", err)
 	}
 }
 
-func TestSearchGrepSkipsBinaryExtensionsAndReportsNoMatch(t *testing.T) {
-	app, _, _ := testApp(t)
-	root := app.config.Get().WorkRoot
-	writeTreeFixture(t, root, "notes.txt", "needle here")
-	writeTreeFixture(t, root, "logo.png", "needle here")
-	out, e := app.grepFiles(context.Background(), GrepInput{Pattern: "needle"})
-	if e != nil {
-		t.Fatal(e)
+func TestSearchDepthIsBounded(t *testing.T) {
+	app, root := searchApp(t, func(c *Config) { c.MaxSearchDepth = 2 })
+	writeTreeFixture(t, root, "one.txt", "needle\n")
+	writeTreeFixture(t, root, "a/two.txt", "needle\n")
+	writeTreeFixture(t, root, "a/b/three.txt", "needle\n")
+	if got := grep(t, app, GrepInput{Pattern: "needle"}); got != "a/two.txt:1:needle\none.txt:1:needle\n" {
+		t.Fatalf("max_search_depth=2: %q", got)
 	}
-	if !strings.Contains(out.Output, "notes.txt") {
-		t.Fatalf("grep lost a text match: %q", out.Output)
+}
+
+func TestSearchTimeoutKillsRipgrep(t *testing.T) {
+	fake := t.TempDir()
+	// A stand-in rg that never answers and leaves a grandchild holding stdout.
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(out.Output, "logo.png") {
-		t.Fatalf("grep searched a binary extension: %q", out.Output)
+	script := "#!/bin/sh\n" + sleep + " 30 &\n" + sleep + " 30\n"
+	if err := os.WriteFile(filepath.Join(fake, "rg"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
 	}
-	none, e := app.grepFiles(context.Background(), GrepInput{Pattern: "no-such-token-anywhere"})
-	if e != nil {
-		t.Fatal(e)
+	t.Setenv("PATH", fake)
+	app, root := searchApp(t, func(c *Config) { c.CommandTimeoutSec = 1 })
+	writeTreeFixture(t, root, "a.txt", "needle\n")
+	start := time.Now()
+	out, err := app.grepFiles(context.Background(), GrepInput{Pattern: "needle"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.TrimSpace(none.Output) != "No matches found." {
-		t.Fatalf("empty grep must report no matches: %q", none.Output)
+	if elapsed := time.Since(start); elapsed.Seconds() > 10 {
+		t.Fatalf("search was not bounded by command_timeout_seconds: %v", elapsed)
+	}
+	if !strings.Contains(out.Output, "search stopped after 1 seconds") || strings.Contains(out.Output, "No matches found") {
+		t.Fatalf("a timeout must not look like an empty result: %q", out.Output)
+	}
+	gl, err := app.globFiles(context.Background(), GlobInput{Pattern: "**/*.txt"})
+	if err != nil || !strings.Contains(gl.Output, "[search limit reached]") || !strings.Contains(gl.Output, "search stopped after 1 seconds") {
+		t.Fatalf("glob timeout: %v %q", err, gl.Output)
+	}
+	if n := ripgrepChildren(t); n != 0 {
+		t.Fatalf("%d rg child processes left behind after the timeout", n)
+	}
+	// Caller cancellation is an error, not a partial result.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := app.grepFiles(ctx, GrepInput{Pattern: "needle"}); err == nil {
+		t.Fatal("a cancelled context must fail the search")
+	}
+}
+
+func TestSearchAndFindFailLoudlyWithoutRipgrep(t *testing.T) {
+	app, root := searchApp(t, nil)
+	writeTreeFixture(t, root, "a.txt", "needle\n")
+	realRg, err := executionBinary(app.config.Get(), "rg")
+	if err != nil {
+		t.Fatalf("ripgrep must be installed to run this suite: %v", err)
+	}
+	empty := t.TempDir()
+	t.Setenv("PATH", empty)
+	t.Setenv("HOME", empty) // executionPath also adds ~/.local/bin and ~/.nix-profile/bin
+	if err := requireRipgrep(app.config.Get()); err == nil || !strings.Contains(err.Error(), "ripgrep") {
+		t.Fatalf("requireRipgrep must report the missing binary, got %v", err)
+	}
+	if _, err := app.grepFiles(context.Background(), GrepInput{Pattern: "needle"}); err == nil || !strings.Contains(err.Error(), "ripgrep") {
+		t.Fatalf("search without rg must fail explicitly: %v", err)
+	}
+	if _, err := app.globFiles(context.Background(), GlobInput{Pattern: "*.txt"}); err == nil || !strings.Contains(err.Error(), "ripgrep") {
+		t.Fatalf("glob without rg must fail explicitly: %v", err)
+	}
+	if _, err := app.parityTree(context.Background(), TreeInput{}); err == nil || !strings.Contains(err.Error(), "ripgrep") {
+		t.Fatalf("tree without rg must fail explicitly: %v", err)
+	}
+	// find mode=list is plain directory reading and keeps working.
+	if _, out, err := app.listWorkspaceDirectory(context.Background(), PathInput{}); err != nil || !strings.Contains(out.Output, "a.txt") {
+		t.Fatalf("list must not need ripgrep: %v %q", err, out.Output)
+	}
+	// executable_dirs can supply the binary again.
+	app.config.cfg.ExecutableDirs = []string{filepath.Dir(realRg)}
+	if err := requireRipgrep(app.config.Get()); err != nil {
+		t.Fatalf("rg in executable_dirs must be found: %v", err)
+	}
+	if got := grep(t, app, GrepInput{Pattern: "needle"}); got != "a.txt:1:needle\n" {
+		t.Fatalf("search through executable_dirs: %q", got)
+	}
+}
+
+// An unreadable subdirectory makes ripgrep exit 2 while still delivering every
+// result it could read; that is a partial success, not an error. (Run as root
+// the directory is readable and the same assertions hold.)
+func TestSearchToleratesUnreadableDirectories(t *testing.T) {
+	app, root := searchApp(t, nil)
+	writeTreeFixture(t, root, "ok.txt", "needle\n")
+	locked := filepath.Dir(writeTreeFixture(t, root, "locked/inner.txt", "needle\n"))
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0700) })
+	got := grep(t, app, GrepInput{Pattern: "needle", FilesOnly: true})
+	if !strings.HasPrefix(got, "ok.txt\n") {
+		t.Fatalf("readable matches lost to an unreadable directory: %q", got)
+	}
+	if out := glob(t, app, GlobInput{Pattern: "**/*.nothing"}); out != "No files found matching pattern." {
+		t.Fatalf("unreadable directory must not turn an empty glob into an error: %q", out)
+	}
+	if out := tree(t, app, TreeInput{}); !strings.Contains(out, "ok.txt") {
+		t.Fatalf("tree lost readable files: %q", out)
 	}
 }

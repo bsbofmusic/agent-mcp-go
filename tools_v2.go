@@ -219,14 +219,14 @@ func (a *App) registerEditFile(s *mcp.Server) {
 type FindInput struct {
 	Mode    string `json:"mode" jsonschema:"list, tree or glob."`
 	Path    string `json:"path,omitempty" jsonschema:"Directory to list or search; defaults to the default working directory."`
-	Pattern string `json:"pattern,omitempty" jsonschema:"Glob pattern for mode=glob, e.g. **/*.go."`
+	Pattern string `json:"pattern,omitempty" jsonschema:"Glob pattern for mode=glob, relative to path, e.g. **/*.go. An invalid glob is an error."`
 	Depth   int    `json:"depth,omitempty" jsonschema:"Maximum depth for mode=tree."`
 }
 
 func (a *App) registerFind(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "find", Title: "Find",
-		Description: "Locate files without shelling out. mode=list lists one directory with sizes, mode=tree renders a bounded ASCII tree, mode=glob matches a doublestar pattern. All skip ignored and generated directories.",
+		Description: "Locate files. mode=list lists one directory as-is (sizes, no ignore filtering). mode=tree renders a bounded ASCII tree and mode=glob matches a glob below the path; both run on ripgrep, skip .gitignore'd and generated directories (node_modules, dist, build, ...) and never follow symlinks. The tree shows a directory only if it holds at least one non-ignored file, so empty directories are omitted. A glob is relative to the path: *.go matches one level, **/*.go any depth, {a,b} alternates; dot files and directories are reached only by a pattern that names the dot segment (e.g. .github/**).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FindInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Mode {
 		case "list":
@@ -258,9 +258,9 @@ func (a *App) registerFind(s *mcp.Server) {
 // ---- search --------------------------------------------------------------
 
 type SearchFileInput struct {
-	Pattern    string `json:"pattern" jsonschema:"Go regular expression to match."`
+	Pattern    string `json:"pattern" jsonschema:"Regular expression in Rust regex syntax (RE2 family: no lookaround or backreferences). An invalid regex is an error."`
 	Path       string `json:"path,omitempty" jsonschema:"Directory or file to search; defaults to the default working directory."`
-	Include    string `json:"include,omitempty" jsonschema:"Only search files matching this glob."`
+	Include    string `json:"include,omitempty" jsonschema:"Only search files matching this gitignore-style glob, relative to the search path (a pattern without / matches a file name at any depth). Not allowed when path is a single file."`
 	Context    int    `json:"context,omitempty" jsonschema:"Lines of context around each match."`
 	FilesOnly  bool   `json:"files_only,omitempty" jsonschema:"Return matching file names only."`
 	IgnoreCase bool   `json:"ignore_case,omitempty" jsonschema:"Case-insensitive matching."`
@@ -270,7 +270,7 @@ type SearchFileInput struct {
 func (a *App) registerSearch(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "search", Title: "Search",
-		Description: "Regex search of file contents with bounded results. Optional include glob, case folding, context lines and files-only mode. Skips binary and ignored files.",
+		Description: "Regex search of file contents, run by ripgrep, with bounded results. Output is path:line:text for matches and path-line-text for context, with paths relative to the search path. Optional include glob, case folding, context lines and files-only mode. Skips binary files (NUL detection), .gitignore'd and generated directories, files larger than max_search_file_bytes, and never follows symlinks; a single file can be searched directly.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SearchFileInput) (*mcp.CallToolResult, TextOut, error) {
 		if strings.TrimSpace(in.Pattern) == "" {
 			return nil, TextOut{}, errors.New("search requires pattern")

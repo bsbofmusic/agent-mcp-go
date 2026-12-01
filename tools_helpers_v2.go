@@ -130,14 +130,7 @@ func (a *App) listWorkspaceDirectory(ctx context.Context, in PathInput) (*mcp.Ca
 	if e != nil {
 		return nil, TextOut{}, e
 	}
-	matcher := NewIgnoreMatcher(projectIgnoreRoot(c.WorkRoot, p), c.ignoreOptions())
-	targetIgnored := matcher.IsIgnored(p, true)
-	visible := make([]os.DirEntry, 0, len(entries))
-	for _, ent := range entries {
-		if targetIgnored || !matcher.IsIgnored(filepath.Join(p, ent.Name()), ent.IsDir()) {
-			visible = append(visible, ent)
-		}
-	}
+	visible := entries
 	if len(visible) == 0 {
 		return nil, TextOut{"Directory is empty."}, nil
 	}
@@ -171,7 +164,7 @@ func (a *App) listWorkspaceDirectory(ctx context.Context, in PathInput) (*mcp.Ca
 		shown++
 	}
 	if shown < len(visible) {
-		fmt.Fprintf(&b, "\n(showing %d of %d entries; use find with mode=glob and a pattern for a filtered view)", shown, len(visible))
+		fmt.Fprintf(&b, "\n(showing %d of %d entries; use find with mode=glob and a pattern to narrow the listing)", shown, len(visible))
 	}
 	return nil, TextOut{strings.TrimSuffix(b.String(), "\n")}, nil
 

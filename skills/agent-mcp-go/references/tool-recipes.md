@@ -87,8 +87,9 @@ Preflight, then apply:
 {"pattern": "deprecated", "path": "/srv/app", "files_only": true}
 ```
 
-Both skip `.gitignore` paths and generated/vendor directories, and `search` skips binary files. An
-invalid glob such as `[` is a validation error, not "no matches". If a
+Both run on ripgrep, skip `.gitignore` paths and generated/vendor directories, and `search` skips binary
+files (a NUL byte, not a file extension). An invalid glob such as `[` or an invalid regex is an error,
+not "no matches". If a
 result looks truncated, narrow the pattern or path rather than raising `max_results` first — the
 entry ceiling is a runtime setting and raising it has a cost on large trees.
 

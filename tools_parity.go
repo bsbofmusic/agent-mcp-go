@@ -115,11 +115,21 @@ func (a *App) parityRunCommand(ctx context.Context, in RunCommandInput) (TextOut
 	return TextOut{output}, err != nil, nil
 }
 
+// treeNode is one directory or file of the rendered tree.
+type treeNode struct {
+	name string
+	dir  bool
+	kids map[string]*treeNode
+}
+
+// parityTree renders the tree from `rg --files`, so a directory appears only
+// when ripgrep lists at least one non-ignored file at or below it within
+// depth+1 levels of the root; empty directories never appear. Entries are
+// shown to `depth` levels. The listing is sorted by ripgrep and again here, so
+// the output is deterministic.
 func (a *App) parityTree(ctx context.Context, in TreeInput) (TextOut, error) {
 	c := a.config.Get()
-	base := in.Path
-	root, err := resolveConfigPath(c, base)
-	if err != nil {
+	if _, err := resolveConfigPath(c, in.Path); err != nil {
 		return TextOut{}, err
 	}
 	depth := in.Depth
@@ -129,73 +139,82 @@ func (a *App) parityTree(ctx context.Context, in TreeInput) (TextOut, error) {
 	if depth > c.MaxSearchDepth {
 		return TextOut{}, errors.New("depth exceeds max_search_depth; adjust settings or narrow the root")
 	}
+	target, err := openRgTarget(c, in.Path, false)
+	if err != nil {
+		return TextOut{}, err
+	}
+	defer target.Close()
+	listing, err := rgListFiles(ctx, c, target, rgListOptions{
+		hidden: true, maxDepth: depth + 1, maxPaths: c.MaxSearchEntries,
+	})
+	if err != nil {
+		return TextOut{}, err
+	}
+	top := &treeNode{dir: true, kids: map[string]*treeNode{}}
+	for _, p := range listing.paths {
+		parts := strings.Split(p, "/")
+		node := top
+		for i, part := range parts {
+			if i >= depth {
+				break
+			}
+			isDir := i < len(parts)-1
+			child := node.kids[part]
+			if child == nil {
+				child = &treeNode{name: part, dir: isDir}
+				if isDir {
+					child.kids = map[string]*treeNode{}
+				}
+				node.kids[part] = child
+			}
+			node = child
+		}
+	}
 	nodes := 0
 	stopped := false
 	var b strings.Builder
 	fmt.Fprintln(&b, ".")
-	matcher := NewIgnoreMatcher(projectIgnoreRoot(c.WorkRoot, root), c.ignoreOptions())
-	var rec func(string, int, string) error
-	rec = func(path string, level int, prefix string) error {
-		if level >= depth || stopped {
-			return nil
+	var render func(*treeNode, string)
+	render = func(dir *treeNode, prefix string) {
+		kids := make([]*treeNode, 0, len(dir.kids))
+		for _, k := range dir.kids {
+			kids = append(kids, k)
 		}
-		entries, e := readWorkspaceDirectory(c, path)
-		if e != nil {
-			return e
-		}
-		var selected []os.DirEntry
-		for _, ent := range entries {
-			abs := filepath.Join(path, ent.Name())
-			ignored := matcher.IsIgnored(abs, ent.IsDir())
-			if ent.IsDir() {
-				ignored = matcher.ShouldPrune(ent.Name(), abs)
+		sort.Slice(kids, func(i, j int) bool {
+			if kids[i].dir != kids[j].dir {
+				return kids[i].dir
 			}
-			if !ignored {
-				selected = append(selected, ent)
-			}
-		}
-		sort.Slice(selected, func(i, j int) bool {
-			if selected[i].IsDir() != selected[j].IsDir() {
-				return selected[i].IsDir()
-			}
-			return selected[i].Name() < selected[j].Name()
+			return kids[i].name < kids[j].name
 		})
-		for i, ent := range selected {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		for i, ent := range kids {
+			if stopped {
+				return
 			}
 			if nodes >= c.MaxSearchEntries || b.Len() >= c.MaxOutputBytes-150 {
 				stopped = true
-				break
+				return
 			}
-			marker := "├── "
-			childPrefix := "│   "
-			if i == len(selected)-1 {
-				marker = "└── "
-				childPrefix = "    "
+			marker, childPrefix := "├── ", "│   "
+			if i == len(kids)-1 {
+				marker, childPrefix = "└── ", "    "
 			}
-			name := ent.Name()
-			if ent.IsDir() {
+			name := ent.name
+			if ent.dir {
 				name += "/"
 			}
 			if b.Len()+len(prefix)+len(marker)+len(name)+151 > c.MaxOutputBytes {
 				stopped = true
-				break
+				return
 			}
 			nodes++
 			fmt.Fprintln(&b, prefix+marker+name)
-			if ent.IsDir() {
-				if err := rec(filepath.Join(path, ent.Name()), level+1, prefix+childPrefix); err != nil {
-					return err
-				}
+			if ent.dir {
+				render(ent, prefix+childPrefix)
 			}
 		}
-		return nil
 	}
-	if err = rec(root, 0, ""); err != nil {
-		return TextOut{}, err
-	}
-	if stopped {
+	render(top, "")
+	if stopped || listing.limited || listing.timedOut {
 		fmt.Fprintf(&b, "\n(stopped at %d nodes; lower depth or select a subdirectory)\n", nodes)
 	}
 	return TextOut{strings.TrimSuffix(b.String(), "\n")}, nil

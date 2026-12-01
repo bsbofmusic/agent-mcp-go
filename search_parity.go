@@ -1,18 +1,16 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"regexp"
 	"sort"
+	"strconv"
 	"strings"
-
-	"github.com/bmatcuk/doublestar/v4"
 )
 
 // Search inputs intentionally retain CodexFree's names and optional defaults.
@@ -30,101 +28,106 @@ type GrepInput struct {
 	MaxResults int    `json:"maxResults,omitempty"`
 }
 
-// CodexFree v1.9.1 src/ignore_rules.rs default names. Share the same
-// lightweight defaults across the tree, directory, glob and content search paths.
-var defaultIgnoredNames = map[string]bool{
-	"node_modules": true, ".git": true, "dist": true, "build": true,
-	"out": true, ".next": true, ".nuxt": true, ".svelte-kit": true,
-	".turbo": true, "coverage": true, "__pycache__": true,
-	".venv": true, "venv": true, ".cache": true,
-}
-
-// binaryExtensions are never searched by grep, mirroring CodexFree v1.9.1
-// src/tools/grep.rs.
-var binaryExtensions = map[string]bool{
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".bmp": true,
-	".ico": true, ".svg": true, ".woff": true, ".woff2": true, ".ttf": true,
-	".eot": true, ".zip": true, ".tar": true, ".gz": true, ".br": true,
-	".7z": true, ".exe": true, ".dll": true, ".so": true, ".dylib": true,
-	".pdf": true, ".doc": true, ".docx": true, ".mp3": true, ".mp4": true,
-	".avi": true, ".mov": true, ".wasm": true, ".o": true, ".a": true,
-	".lib": true,
-}
-
-// Bound both validation and doublestar's recursive alternate matching before
-// filesystem traversal. The branch count is computed without expanding strings.
 const (
+	// A glob longer than this is rejected before ripgrep is started.
 	maxGlobPatternBytes = 4096
-	maxGlobBraceDepth   = 16
-	maxGlobBranches     = 256
+	// Longest single path record read from `rg --files --null`.
+	rgPathRecordMax = 1 << 20
 )
 
-type globPattern string
+// ---- shared file listing (find glob / find tree) -------------------------
 
-func compileGlobPattern(pattern string) (globPattern, error) {
-	if pattern == "" || len(pattern) > maxGlobPatternBytes {
-		return "", errors.New("glob pattern is empty or exceeds 4096 bytes")
-	}
-	type budget struct{ sum, product int }
-	stack := []budget{{product: 1}}
-	inClass := false
-	for i := 0; i < len(pattern); i++ {
-		ch := pattern[i]
-		if ch == '\\' {
-			i++ // Budget syntax is ASCII; preserve escaped UTF-8 bytes verbatim.
-			continue
-		}
-		if inClass {
-			if ch == ']' {
-				inClass = false
-			}
-			continue
-		}
-		frame := &stack[len(stack)-1]
-		switch ch {
-		case '[':
-			inClass = true
-		case '{':
-			if len(stack) > maxGlobBraceDepth {
-				return "", errors.New("glob alternate nesting exceeds budget")
-			}
-			stack = append(stack, budget{product: 1})
-		case ',':
-			if len(stack) > 1 {
-				frame.sum += frame.product
-				frame.product = 1
-			}
-		case '}':
-			if len(stack) == 1 {
-				return "", doublestar.ErrBadPattern
-			}
-			branches := frame.sum + frame.product
-			stack = stack[:len(stack)-1]
-			parent := &stack[len(stack)-1]
-			if branches > maxGlobBranches || parent.product > maxGlobBranches/branches {
-				return "", errors.New("glob alternate branches exceed budget")
-			}
-			parent.product *= branches
-		}
-		frame = &stack[len(stack)-1]
-		if frame.sum+frame.product > maxGlobBranches {
-			return "", errors.New("glob alternate branches exceed budget")
-		}
-	}
-	if len(stack) != 1 || !doublestar.ValidatePattern(pattern) {
-		return "", doublestar.ErrBadPattern
-	}
-	return globPattern(pattern), nil
+type rgListOptions struct {
+	// include is a ripgrep glob (already in rg dialect) that selects files.
+	include string
+	// hidden lists dot files and directories; otherwise dot paths are excluded
+	// even when include would match them.
+	hidden bool
+	// maxDepth bounds the walk; maxPaths bounds the number of listed files.
+	maxDepth int
+	maxPaths int
+	// globLabel/userGlob name the caller's glob in "invalid <label> %q" errors.
+	globLabel string
+	userGlob  string
 }
 
-func globMatches(pattern globPattern, path string) bool {
-	return doublestar.MatchUnvalidated(string(pattern), path)
+type rgListing struct {
+	paths    []string
+	limited  bool // maxPaths was exceeded and rg was stopped
+	timedOut bool // command_timeout_seconds elapsed; the list is partial
 }
 
-// patternAllowsDot mirrors the upstream fast-glob dot:false rule: a wildcard
-// segment never matches a leading dot, so a pattern only reaches hidden
-// files and directories when it names them with a literal dot.
-func patternAllowsDot(pattern string) bool {
+// rgListFiles runs `rg --files` below target and returns slash-separated paths
+// relative to it in rg's deterministic (--sort=path) walk order.
+func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOptions) (rgListing, error) {
+	var out rgListing
+	args := []string{"--no-config", "--files", "--null", "--sort=path"}
+	if opt.maxDepth > 0 {
+		args = append(args, "--max-depth="+strconv.Itoa(opt.maxDepth))
+	}
+	if opt.hidden {
+		args = append(args, "--hidden")
+	}
+	if opt.include != "" {
+		args = append(args, "--glob="+opt.include)
+	}
+	args = append(args, c.ripgrepIgnoreArgs()...)
+	if !opt.hidden {
+		// Last glob wins: keep dot paths out even when include would match them.
+		args = append(args, "--glob=!.*")
+	}
+	args = append(args, "--", ".")
+	var buf bytes.Buffer
+	res, err := runRipgrep(ctx, c, target, args, func(r *bufio.Reader) (bool, error) {
+		for {
+			rec, tooLong, err := readRecord(r, 0, rgPathRecordMax, &buf)
+			if err == io.EOF {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			if tooLong {
+				return true, nil
+			}
+			if len(out.paths) >= opt.maxPaths {
+				out.limited = true
+				return true, nil
+			}
+			out.paths = append(out.paths, rgDisplayPath(string(rec)))
+		}
+	})
+	if err != nil {
+		return out, err
+	}
+	out.timedOut = res.timedOut
+	if !res.stopped && !res.timedOut && rgFatal(res) {
+		if opt.globLabel != "" {
+			if gerr, ok := rgGlobError(res, opt.globLabel, opt.userGlob, opt.include); ok {
+				return out, gerr
+			}
+		}
+		return out, rgFailure(res)
+	}
+	return out, nil
+}
+
+// ---- find mode=glob ------------------------------------------------------
+
+// globToRg converts the find-glob contract (a pattern is relative to the search
+// root) to ripgrep's gitignore dialect, where a pattern without a slash would
+// match a base name at any depth. Anchoring it to the root keeps "*.go" at one
+// level; "**/*.go" already contains a slash and reaches every depth.
+func globToRg(pattern string) string {
+	if !strings.Contains(pattern, "/") {
+		pattern = "/" + pattern
+	}
+	return globArgument(pattern)
+}
+
+// globReachesDot reports whether the pattern names a dot segment explicitly.
+// Only then may it reach hidden files and directories; wildcards never do.
+func globReachesDot(pattern string) bool {
 	for _, segment := range strings.Split(pattern, "/") {
 		if strings.HasPrefix(segment, ".") {
 			return true
@@ -133,140 +136,55 @@ func patternAllowsDot(pattern string) bool {
 	return false
 }
 
-// dotOK applies that rule to a candidate relative path.
-func dotOK(rel string, allowDot bool) bool {
-	if allowDot {
-		return true
+// globDepth is the deepest level a pattern can match, or 0 when it is unbounded
+// or cannot be proven cheaply. A bound lets rg stop descending early.
+func globDepth(pattern string) int {
+	if strings.ContainsAny(pattern, "{[\\") || strings.Contains(pattern, "**") {
+		return 0
 	}
-	for _, segment := range strings.Split(rel, "/") {
-		if strings.HasPrefix(segment, ".") {
-			return false
-		}
-	}
-	return true
-}
-
-// searchWalk walks through the configured root's filesystem. The same Root
-// owns enumeration and grep opens, so selected-root symlinks and replacements
-// cannot escape WorkRoot between discovery and reading.
-func (a *App) searchWalk(ctx context.Context, rootInput string, callback func(*os.Root, string, string, os.DirEntry) error) error {
-	c := a.config.Get()
-	root, e := resolveConfigPath(c, rootInput)
-	if e != nil {
-		return e
-	}
-	workspace, selected, e := openWorkspaceRoot(c, root)
-	if e != nil {
-		return e
-	}
-	defer workspace.Close()
-	fi, e := workspace.Stat(selected)
-	if e != nil {
-		return e
-	}
-	if !fi.IsDir() {
-		return errors.New("search path is not a directory")
-	}
-	matcher := NewIgnoreMatcher(projectIgnoreRoot(c.WorkRoot, root), c.ignoreOptions())
-	matcher.workspace, matcher.workRoot = workspace, c.WorkRoot
-	visited := 0
-	depthLimited := false
-	selected = filepath.ToSlash(selected)
-	err := fs.WalkDir(workspace.FS(), selected, func(name string, ent os.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			if name == selected {
-				return err
-			}
-			return nil // Unreadable descendants do not abort the entire search.
-		}
-		visited++
-		if visited > c.MaxSearchEntries {
-			return io.EOF
-		}
-		absPath := filepath.Join(c.WorkRoot, filepath.FromSlash(name))
-		if name != selected {
-			if ent.IsDir() {
-				if matcher.ShouldPrune(ent.Name(), absPath) {
-					return fs.SkipDir
-				}
-				local, err := filepath.Rel(root, absPath)
-				if err != nil {
-					return err
-				}
-				if strings.Count(filepath.ToSlash(local), "/") >= c.MaxSearchDepth-1 {
-					depthLimited = true
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if matcher.IsIgnored(absPath, false) {
-				return nil
-			}
-		}
-		return callback(workspace, absPath, name, ent)
-	})
-	if err == nil && depthLimited {
-		return io.EOF
-	}
-	return err
+	return strings.Count(strings.Trim(pattern, "/"), "/") + 1
 }
 
 func (a *App) globFiles(ctx context.Context, in GlobInput) (TextOut, error) {
 	if in.Pattern == "" {
 		return TextOut{}, errors.New("glob pattern is required")
 	}
-	patterns, e := compileGlobPattern(in.Pattern)
-	if e != nil {
-		// An unparseable pattern is the caller's error. Reporting it as "no
-		// match" (the CodexFree behaviour) made a typo look like an empty tree.
-		return TextOut{}, fmt.Errorf("invalid glob pattern %q: %w", in.Pattern, e)
+	if len(in.Pattern) > maxGlobPatternBytes {
+		return TextOut{}, fmt.Errorf("invalid glob pattern: exceeds %d bytes", maxGlobPatternBytes)
 	}
 	c := a.config.Get()
-	// A basename-only glob is scoped to the selected directory, as in Rust
-	// CodexFree; **/*.go discovers nested files.
-	base := in.Path
-	root, e := resolveConfigPath(c, base)
-	if e != nil {
-		return TextOut{}, e
-	}
-	allowDot := patternAllowsDot(in.Pattern)
-	maxBytes := c.MaxOutputBytes
-	var paths []string
-	pathBytes := 0
-	limitReached := false
-	err := a.searchWalk(ctx, base, func(_ *os.Root, path, rel string, ent os.DirEntry) error {
-		local, e := filepath.Rel(root, path)
-		if e != nil {
-			return e
-		}
-		local = filepath.ToSlash(local)
-		if !globMatches(patterns, local) {
-			return nil
-		}
-		if !dotOK(local, allowDot) {
-			return nil
-		}
-		// CodexFree returns results relative to the selected search root,
-		// not the server's unrelated global work_root (/ on this VPS).
-		if pathBytes+len(local)+31 > maxBytes {
-			return io.EOF
-		}
-		paths = append(paths, local)
-		pathBytes += len(local) + 1
-		return nil
-	})
-	if err == io.EOF {
-		limitReached = true
-	} else if err != nil {
+	target, err := openRgTarget(c, in.Path, false)
+	if err != nil {
 		return TextOut{}, err
+	}
+	defer target.Close()
+	depth := c.MaxSearchDepth + 1 // one extra level reveals depth truncation
+	if d := globDepth(in.Pattern); d > 0 && d < depth {
+		depth = d
+	}
+	include := globToRg(in.Pattern)
+	listing, err := rgListFiles(ctx, c, target, rgListOptions{
+		include: include, hidden: globReachesDot(in.Pattern),
+		maxDepth: depth, maxPaths: c.MaxSearchEntries,
+		globLabel: "glob pattern", userGlob: in.Pattern,
+	})
+	if err != nil {
+		return TextOut{}, err
+	}
+	limitReached := listing.limited || listing.timedOut
+	paths := listing.paths[:0:0]
+	for _, p := range listing.paths {
+		if strings.Count(p, "/") >= c.MaxSearchDepth {
+			limitReached = true // deeper than max_search_depth
+			continue
+		}
+		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	if len(paths) == 0 && !limitReached {
 		return TextOut{Output: "No files found matching pattern."}, nil
 	}
+	maxBytes := c.MaxOutputBytes
 	var b strings.Builder
 	for _, p := range paths {
 		if b.Len()+len(p)+30 > maxBytes {
@@ -278,137 +196,127 @@ func (a *App) globFiles(ctx context.Context, in GlobInput) (TextOut, error) {
 	if limitReached && b.Len()+28 <= maxBytes {
 		b.WriteString("[search limit reached]\n")
 	}
+	if listing.timedOut {
+		b.WriteString(timeoutNote(c))
+	}
 	return TextOut{Output: b.String()}, nil
 }
 
-// grepScan carries one grep call's compiled pattern plus the output, match and
-// per-file reading bounds. Directory walks and the single-file path share it so
-// both modes emit exactly one line format under one set of limits.
-type grepScan struct {
-	re           *regexp.Regexp
-	include      globPattern
-	filesOnly    bool
-	context      int
-	maxResults   int
-	maxBytes     int
-	maxFileBytes int
-	out          strings.Builder
-	matches      int
-	skippedLarge int
+func timeoutNote(c Config) string {
+	return fmt.Sprintf("[search stopped after %d seconds (command_timeout_seconds); results are partial, narrow the path or pattern]\n", c.CommandTimeoutSec)
 }
 
-// scanRegularFile searches one regular workspace entry. rel is the
-// workspace-relative slash path used in the output line prefix and name is the
-// entry basename used for the binary-extension and include checks. It returns
-// io.EOF once a result or output bound is reached so the caller can flag a
-// truncated response; entry-level problems stay silent, as in directory mode.
-func (g *grepScan) scanRegularFile(ctx context.Context, workspace *os.Root, rel, name string, expected os.FileInfo) error {
-	if g.maxResults > 0 && g.matches >= g.maxResults {
-		return io.EOF
+// ---- search --------------------------------------------------------------
+
+// grepCollector turns ripgrep's JSON stream into the `rel:line:text` /
+// `rel-line-text` output. It buffers one file at a time so a file in which rg
+// detects a NUL byte (binary) contributes nothing, and it stops the stream as
+// soon as a result or output bound is reached.
+type grepCollector struct {
+	maxBytes   int
+	maxResults int
+	context    int
+	filesOnly  bool
+	display    string // fixed display name for single-file search
+
+	out     strings.Builder
+	pending strings.Builder // current file's lines, committed on a text `end`
+	path    string
+
+	matches     int // committed + pending match count (files in files_only)
+	fileMatches int
+	lastMatch   int
+	capped      bool // max_results reached, collecting trailing context
+	overflow    bool // output budget exhausted
+	summary     bool
+}
+
+func (g *grepCollector) full(extra int) bool {
+	return g.out.Len()+g.pending.Len()+extra > g.maxBytes-128
+}
+
+func (g *grepCollector) flush() {
+	g.out.WriteString(g.pending.String())
+	g.pending.Reset()
+}
+
+// add appends a line to the current file's buffer; false means the output
+// budget is exhausted (the buffer is flushed so what fits is returned).
+func (g *grepCollector) add(line string) bool {
+	if g.full(len(line)) {
+		g.overflow = true
+		g.flush()
+		return false
 	}
-	if binaryExtensions[filepath.Ext(name)] {
-		return nil
-	}
-	if g.include != "" {
-		if !globMatches(g.include, rel) && !globMatches(g.include, name) {
-			return nil
+	g.pending.WriteString(line)
+	return true
+}
+
+func (g *grepCollector) format(sep string, m *rgMessage) string {
+	text := strings.TrimSuffix(m.Data.Lines.String(), "\n")
+	return g.path + sep + strconv.Itoa(m.Data.LineNumber) + sep + text + "\n"
+}
+
+func (g *grepCollector) handle(m *rgMessage) (stop bool) {
+	switch m.Type {
+	case "begin":
+		g.path = g.display
+		if g.path == "" {
+			g.path = rgDisplayPath(m.Data.Path.String())
 		}
-	}
-	if expected == nil || !expected.Mode().IsRegular() {
-		return nil
-	}
-	f, info, e := openRootRegularFile(workspace, filepath.FromSlash(rel), expected)
-	if e != nil {
-		return nil
-	}
-	if info.Size() > int64(g.maxFileBytes) {
-		f.Close()
-		g.skippedLarge++
-		return nil
-	}
-	// Keep bounded memory. This also avoids scanner line-length errors on
-	// minified assets and makes line context deterministic.
-	raw, e := io.ReadAll(io.LimitReader(f, int64(g.maxFileBytes)+1))
-	f.Close()
-	if len(raw) > g.maxFileBytes {
-		g.skippedLarge++
-		return nil
-	}
-	if e != nil || strings.ContainsRune(string(raw), '\x00') {
-		return nil
-	}
-	lines := strings.Split(string(raw), "\n")
-	if g.filesOnly {
-		for _, line := range lines {
-			if g.re.MatchString(line) {
-				if g.out.Len()+len(rel)+128 > g.maxBytes {
-					return io.EOF
-				}
-				fmt.Fprintln(&g.out, rel)
-				g.matches++
-				break
-			}
+		g.pending.Reset()
+		g.fileMatches, g.lastMatch = 0, 0
+	case "match":
+		if g.capped {
+			g.flush()
+			return true
 		}
-		return nil
-	}
-	lastPrinted := -1
-	for i, line := range lines {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		line := g.path + "\n"
+		if !g.filesOnly {
+			line = g.format(":", m)
 		}
-		if !g.re.MatchString(line) {
-			continue
-		}
-		from := i - min(i, g.context)
-		if from < 0 {
-			from = 0
-		}
-		to := i + min(g.context, len(lines)-i-1) + 1
-		if to > len(lines) {
-			to = len(lines)
-		}
-		for j := from; j < to; j++ {
-			if j <= lastPrinted {
-				continue
-			}
-			text := lines[j]
-			sep := ":"
-			if j != i {
-				sep = "-"
-			}
-			next := fmt.Sprintf("%s%s%d%s%s\n", rel, sep, j+1, sep, text)
-			if g.out.Len()+len(next) > g.maxBytes-128 {
-				return io.EOF
-			}
-			g.out.WriteString(next)
-			lastPrinted = j
+		if !g.add(line) {
+			return true
 		}
 		g.matches++
+		g.fileMatches++
+		g.lastMatch = m.Data.LineNumber
 		if g.maxResults > 0 && g.matches >= g.maxResults {
-			return io.EOF
+			g.capped = true
+			if g.filesOnly || g.context == 0 {
+				g.flush()
+				return true
+			}
 		}
+	case "context":
+		if g.capped {
+			// Only the trailing context of the last allowed match is kept.
+			n := m.Data.LineNumber
+			if n <= g.lastMatch || n-g.lastMatch > g.context {
+				g.flush()
+				return true
+			}
+		}
+		if !g.add(g.format("-", m)) {
+			return true
+		}
+	case "end":
+		if m.Data.BinaryOffset != nil {
+			// ripgrep found a NUL byte: binary files are not search results.
+			g.pending.Reset()
+			g.matches -= g.fileMatches
+			g.capped = false
+		} else {
+			g.flush()
+		}
+		g.fileMatches = 0
+		if g.capped {
+			return true
+		}
+	case "summary":
+		g.summary = true
 	}
-	return nil
-}
-
-// grepSingleFile searches one explicitly selected regular file inside WorkRoot.
-// An explicitly named file is searched directly, matching the directory mode
-// rule that the selected entry itself is never ignore-filtered; ignore rules
-// still govern every directory walk. Lstat mirrors the walk, which never
-// follows symlinked entries: a symlinked path is refused instead of being
-// resolved, so the branch cannot walk out of WorkRoot even if the link is
-// created after inspection. The file is then opened through the same Root and
-// descriptor check used by directory mode.
-func (a *App) grepSingleFile(ctx context.Context, workspace *os.Root, selected string, scan *grepScan) error {
-	info, e := workspace.Lstat(selected)
-	if e != nil {
-		return e
-	}
-	rel := filepath.ToSlash(selected)
-	if !info.Mode().IsRegular() || rel == "." || rel == "" {
-		return errors.New("search path is not a directory or regular file")
-	}
-	return scan.scanRegularFile(ctx, workspace, rel, info.Name(), info)
+	return false
 }
 
 func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
@@ -421,74 +329,104 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 	if in.MaxResults < 0 {
 		return TextOut{}, errors.New("maxResults must be nonnegative")
 	}
-	pattern := in.Pattern
-	if in.IgnoreCase {
-		pattern = "(?i)" + pattern
+	if len(in.Include) > maxGlobPatternBytes {
+		return TextOut{}, fmt.Errorf("invalid include glob: exceeds %d bytes", maxGlobPatternBytes)
 	}
-	re, e := regexp.Compile(pattern)
-	if e != nil {
-		return TextOut{}, e
-	}
-	var include globPattern
-	if in.Include != "" {
-		include, e = compileGlobPattern(in.Include)
-		if e != nil {
-			return TextOut{}, fmt.Errorf("invalid include glob %q: %w", in.Include, e)
-		}
-	}
-	cfg := a.config.Get()
-	maxBytes := cfg.MaxOutputBytes
-	scan := &grepScan{
-		re: re, include: include, filesOnly: in.FilesOnly, context: in.Context,
-		maxResults: in.MaxResults, maxBytes: maxBytes, maxFileBytes: cfg.MaxSearchFileBytes,
-	}
-	// Resolve and inspect the selected path once, under the same WorkRoot
-	// boundary rules used by every other tool, then route to the directory walk
-	// (unchanged) or to the single-file branch.
-	selectedAbs, e := resolveConfigPath(cfg, in.Path)
-	if e != nil {
-		return TextOut{}, e
-	}
-	workspace, selected, e := openWorkspaceRoot(cfg, selectedAbs)
-	if e != nil {
-		return TextOut{}, e
-	}
-	info, e := workspace.Stat(selected)
-	if e != nil {
-		workspace.Close()
-		return TextOut{}, e
-	}
-	limitReached := false
-	var err error
-	if info.IsDir() {
-		workspace.Close()
-		err = a.searchWalk(ctx, in.Path, func(workspace *os.Root, _, rel string, ent os.DirEntry) error {
-			if !ent.Type().IsRegular() {
-				return nil
-			}
-			expected, e := ent.Info()
-			if e != nil || !expected.Mode().IsRegular() {
-				return nil
-			}
-			return scan.scanRegularFile(ctx, workspace, rel, ent.Name(), expected)
-		})
-	} else {
-		err = a.grepSingleFile(ctx, workspace, selected, scan)
-		workspace.Close()
-	}
-	if err == io.EOF {
-		limitReached = true
-	} else if err != nil {
+	c := a.config.Get()
+	target, err := openRgTarget(c, in.Path, true)
+	if err != nil {
 		return TextOut{}, err
 	}
-	if scan.matches == 0 && scan.out.Len() == 0 && !limitReached && scan.skippedLarge == 0 {
+	defer target.Close()
+	single := target.file != nil
+	if single && in.Include != "" {
+		return TextOut{}, errors.New("include cannot be combined with a single-file path; pass a directory or omit include")
+	}
+	if single && target.size > int64(c.MaxSearchFileBytes) {
+		return TextOut{Output: "[skipped 1 oversized files; adjust max_search_file_bytes]\n"}, nil
+	}
+
+	args := []string{"--no-config", "--json", "--sort=path", "--hidden",
+		"--max-filesize=" + strconv.Itoa(c.MaxSearchFileBytes)}
+	if c.MaxSearchDepth > 0 {
+		args = append(args, "--max-depth="+strconv.Itoa(c.MaxSearchDepth))
+	}
+	if in.IgnoreCase {
+		args = append(args, "--ignore-case")
+	}
+	if in.FilesOnly {
+		args = append(args, "--max-count=1")
+	} else if in.Context > 0 {
+		args = append(args, "--context="+strconv.Itoa(in.Context))
+	}
+	args = append(args, "--regexp="+in.Pattern)
+	include := ""
+	if in.Include != "" {
+		include = globArgument(in.Include)
+		args = append(args, "--glob="+include)
+	}
+	args = append(args, c.ripgrepIgnoreArgs()...)
+	if single {
+		args = append(args, "--", "/proc/self/fd/3")
+	} else {
+		args = append(args, "--", ".")
+	}
+
+	g := &grepCollector{
+		maxBytes: c.MaxOutputBytes, maxResults: in.MaxResults,
+		context: in.Context, filesOnly: in.FilesOnly,
+	}
+	if single {
+		g.display = target.name
+	}
+	// A JSON record of this size cannot fit the output budget even if it is
+	// all escaped text, so reading it any further would only waste memory.
+	recordMax := 6*c.MaxOutputBytes + 64<<10
+	var buf bytes.Buffer
+	res, err := runRipgrep(ctx, c, target, args, func(r *bufio.Reader) (bool, error) {
+		for {
+			rec, tooLong, err := readRecord(r, '\n', recordMax, &buf)
+			if err == io.EOF {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			if tooLong {
+				g.overflow = true
+				g.flush()
+				return true, nil
+			}
+			var m rgMessage
+			if err := json.Unmarshal(rec, &m); err != nil {
+				return false, fmt.Errorf("unreadable ripgrep output: %w", err)
+			}
+			if g.handle(&m) {
+				return true, nil
+			}
+		}
+	})
+	if err != nil {
+		return TextOut{}, err
+	}
+	if !res.stopped && !res.timedOut && rgFatal(res) {
+		if in.Include != "" {
+			if gerr, ok := rgGlobError(res, "include glob", in.Include, include); ok {
+				return TextOut{}, gerr
+			}
+		}
+		return TextOut{}, rgFailure(res)
+	}
+	limit := g.capped || g.overflow
+	out := g.out.String()
+	if out == "" && !limit && !res.timedOut {
 		return TextOut{Output: "No matches found."}, nil
 	}
-	if limitReached && scan.out.Len()+30 <= maxBytes {
-		scan.out.WriteString("[search limit reached]\n")
+	if limit && len(out)+30 <= c.MaxOutputBytes {
+		out += "[search limit reached]\n"
 	}
-	if scan.skippedLarge > 0 {
-		fmt.Fprintf(&scan.out, "[skipped %d oversized files; adjust max_search_file_bytes]\n", scan.skippedLarge)
+	if res.timedOut {
+		out += timeoutNote(c)
 	}
-	return TextOut{Output: scan.out.String()}, nil
+	return TextOut{Output: out}, nil
 }
