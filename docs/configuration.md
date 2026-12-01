@@ -27,9 +27,9 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 | `default_yield_ms` | Default `10000`. Range 250–60,000. Wait window for `shell` actions `exec` and `stdin` when `yield_time_ms` is omitted, zero, or negative. Must be at most `max_yield_ms`. |
 | `max_yield_ms` | Default `30000`. Range 1,000–120,000. Upper bound for every `shell action=exec` and `action=stdin` wait window. Must be at least `default_yield_ms`. |
 | `max_shell_sessions` | Default 8; 1–32. Concurrent running Shell sessions. |
-| `max_search_entries` | Default 50,000; 1–1,000,000. Search traversal/node budget. |
-| `max_search_depth` | Default 64; 1–256. Directory traversal depth budget. |
-| `max_search_file_bytes` | Default 4 MiB; 1 KiB–16 MiB. Maximum file scanned by native grep; oversized files are reported. |
+| `max_search_entries` | Default 50,000; 1–1,000,000. Most files `find mode=glob` and `find mode=tree` take from ripgrep before stopping with `[search limit reached]` / `(stopped at N nodes …)`. Content `search` is bounded by `command_timeout_seconds`, `max_results` and `max_output_bytes` instead, because ripgrep does not report how many files it visited. |
+| `max_search_depth` | Default 64; 1–256. Directory depth budget, passed to ripgrep as `--max-depth`. `find mode=tree` rejects a larger `depth`. |
+| `max_search_file_bytes` | Default 4 MiB; 1 KiB–16 MiB. Passed to ripgrep as `--max-filesize`: larger files are skipped silently in a directory search. A single oversized file named as the `search` path is reported as skipped. |
 | `max_image_bytes` | Default 5 MiB; 1 KiB–32 MiB. Native image content size budget. |
 | `mcp_discovery_timeout_seconds` | Default 45; 1–120 (canonical helper range). Route directory/aggregate scan deadline. |
 | `mcp_scan_workers` | Default 8; 1–32. Concurrent modules for unscoped search fallback. |
@@ -163,13 +163,27 @@ The owner Bearer token remains the consent password: the consent page asks for i
 
 Commands inherit the server process environment. Executable lookup keeps absolute entries from its `PATH`, then adds `executable_dirs` and standard user locations such as the user's `.local/bin` and `.nix-profile/bin`, removing duplicates. It never implicitly adds the current directory. `shell action=argv` resolves a single executable name from this PATH and passes the argument vector directly without shell parsing; no fixed list of programs is needed. There is no allowlist: lookup is unrestricted within the authenticated agent account, because a Bearer token already grants that account's execution rights. Use `shell action=exec` for explicit shell syntax. Check `command -v <program>` through `shell` when a service environment differs from a login shell.
 
-AMG does not install development tools. Install Git, language runtimes, and other commands under the OS account's normal administration process.
+AMG does not install development tools. Install Git, ripgrep (`rg`, required by `search` and `find`), language runtimes, and other commands under the OS account's normal administration process.
 
 ## Ignore options
 
-The `ignore` object accepts `use_gitignore`, `use_default_patterns`, and `custom_patterns`. The first two are optional booleans; enabled behavior is the default when omitted. Custom patterns are a list of glob-style strings. The parser caps custom patterns at 4,096 entries and 1 MiB in aggregate. Search traversal always prunes `.git` and `node_modules` directories.
+`search` and `find` (`mode=glob` and `mode=tree`) run on [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`), which must be on the service `PATH`, in `executable_dirs`, or in `~/.local/bin` / `~/.nix-profile/bin`. The server refuses to start without it. `find mode=list` reads one directory directly and applies no ignore rules.
 
-Ignore rules control discovery and output; they are not access-control rules. Explicit tools and Shell remain governed by their own path and OS permissions.
+The `ignore` object accepts `use_gitignore`, `use_default_patterns`, and `custom_patterns`. AMG translates them to ripgrep flags; there is no ignore parser of its own.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `use_gitignore` | `true` | `false` adds `--no-ignore-vcs`: `.gitignore` and `.git/info/exclude` are no longer read. ripgrep's own `.ignore` and `.rgignore` files still apply. Global git excludes (`core.excludesFile`) are never read. |
+| `use_default_patterns` | `true` | `false` stops pruning the generated-directory names `dist`, `build`, `out`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `coverage`, `__pycache__`, `.venv`, `venv` and `.cache`. |
+| `custom_patterns` | none | gitignore-style patterns, each passed to ripgrep as an exclude glob (`-g '!pattern'`) with the highest precedence. Blank entries and `#` comments are skipped. The negated form (`!pattern`) is rejected when the config loads, because ripgrep's override globs can only exclude. At most 4,096 entries and 1 MiB in total. Patterns are relative to the searched path. |
+
+`.git` and `node_modules` are pruned in every configuration.
+
+`.gitignore` handling is ripgrep's native behavior. Ignore files are read only inside a git repository (a directory with `.git`), including those of parent directories up to the repository root, and nested `.gitignore` files apply to their subtree. A working tree that is not a git repository gets only the default names and `custom_patterns`.
+
+Two further ripgrep behaviors are worth knowing. A glob given to `find mode=glob` or to `search include` is an override: it lists or searches a `.gitignore`d file that it names, although it does not re-enter a directory that is ignored and that it does not match. Hidden files and directories are searched and shown in a tree, but `find mode=glob` reaches them only through a pattern that names the dot segment (for example `.github/**`). ripgrep never follows symlinks, so a symlink inside the tree is neither listed nor entered.
+
+Ignore rules control discovery and output; they are not access-control rules. Every search root is first resolved with `os.OpenRoot(work_root)`, so a path outside `work_root`, or a symlink that leaves it, is refused before ripgrep starts. Explicit tools and Shell remain governed by their own path and OS permissions.
 
 ## Settings and restart behavior
 

@@ -3,7 +3,6 @@ module github.com/bsbofmusic/agent-mcp-go
 go 1.26.0
 
 require (
-	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/google/jsonschema-go v0.4.3
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	golang.org/x/time v0.16.0

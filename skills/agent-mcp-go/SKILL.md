@@ -68,13 +68,16 @@ Patch\n","dry_run":true}` applies add/delete/update/move with preflight and best
 `dry_run` exists **only** for `patch`.
 
 **`find`** — locate files without a shell. `{"mode":"list","path":"/srv/app"}` ·
-`{"mode":"tree","path":"…","depth":3}` · `{"mode":"glob","pattern":"**/*.go","path":"…"}`. Respects
-ignore rules and generated/vendor directories, so it beats `shell` + `ls`/`find`. An invalid glob
+`{"mode":"tree","path":"…","depth":3}` · `{"mode":"glob","pattern":"**/*.go","path":"…"}`. `list`
+shows a directory as it is. `tree` and `glob` run on ripgrep and respect `.gitignore` and
+generated/vendor directories, so they beat `shell` + `ls`/`find`; a tree omits directories with no
+listed file. A glob is relative to `path`: `*.go` is one level, `**/*.go` any depth. An invalid glob
 pattern is an error, never an empty result.
 
 **`search`** — regex over contents. `{"pattern":"func main","include":"*.go","context":2,
-"max_results":50}`; also `files_only`, `ignore_case`, `path`. Skips binary and ignored files. Prefer
-it over `grep` in a shell call.
+"max_results":50}`; also `files_only`, `ignore_case`, `path`. Runs on ripgrep (Rust regex syntax);
+skips binary and ignored files, and an invalid regex is an error. Paths in the output are relative to
+`path`. Prefer it over `grep` in a shell call.
 
 **`show_changes`** — reviewable diff since a baseline. `{"directory":"/srv/app","since":
 "last_review","advance":true,"scope":"app-review-2026-11"}`. `since` accepts only `project_open`

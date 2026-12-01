@@ -24,6 +24,12 @@ func TestCodexFreeDirectoryAndTreeFormatting(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "readme.md"), []byte("hello"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Tree directories exist only when ripgrep lists a file inside them.
+	for _, name := range []string{".codegraph/index", "assets/logo.txt", ".git/HEAD", "node_modules/m.js"} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(root, "a.bin"), make([]byte, 1536), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -38,16 +44,14 @@ func TestCodexFreeDirectoryAndTreeFormatting(t *testing.T) {
 		return text
 	}
 	listing := call("find", map[string]any{"mode": "list", "path": root})
-	for _, expected := range []string{"dir\t-\t.codegraph/", "dir\t-\tassets/", "file\t1.5KB\ta.bin", "file\t5B\treadme.md"} {
+	// mode=list shows every entry verbatim, including ignored directories.
+	for _, expected := range []string{"dir\t-\t.codegraph/", "dir\t-\tassets/", "dir\t-\t.git/", "dir\t-\tnode_modules/", "file\t1.5KB\ta.bin", "file\t5B\treadme.md"} {
 		if !strings.Contains(listing, expected) {
 			t.Fatalf("missing %q in directory listing: %q", expected, listing)
 		}
 	}
-	if strings.Contains(listing, ".git") || strings.Contains(listing, "node_modules") {
-		t.Fatalf("default ignored entries leaked: %q", listing)
-	}
 	tree := call("find", map[string]any{"mode": "tree", "path": root, "depth": 1})
-	if !strings.HasPrefix(tree, ".\n├── .codegraph/\n├── assets/\n├── a.bin\n└── readme.md") {
-		t.Fatalf("directory-first CodexFree tree format differs: %q", tree)
+	if tree != ".\n├── .codegraph/\n├── assets/\n├── a.bin\n└── readme.md" {
+		t.Fatalf("directory-first tree format differs (ignored directories must be absent): %q", tree)
 	}
 }

@@ -330,6 +330,9 @@ func main() {
 		fatal(logger, "startup failed", err)
 	}
 	app.requestLogger = logger
+	if err := requireRipgrep(app.config.Get()); err != nil {
+		fatal(logger, "ripgrep (rg) is required for search and find", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {

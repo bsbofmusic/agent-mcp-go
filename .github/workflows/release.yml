@@ -26,6 +26,8 @@ jobs:
         run: |
           git merge-base --is-ancestor HEAD origin/main
           gh run list --repo "$RELEASE_REPO" --workflow ci.yml --branch main --commit "$(git rev-parse HEAD)" --status completed --json conclusion --jq 'any(.[]; .conclusion == "success")' | python3 -c 'import sys; assert sys.stdin.read().strip() == "true", "main CI must pass for this exact SHA before tagging"'
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: go vet ./...
       - run: go test -count=1 -timeout=4m ./...
       - name: Package validated platform and dependency licenses

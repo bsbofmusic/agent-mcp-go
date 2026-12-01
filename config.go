@@ -313,17 +313,8 @@ func readConfig(path string) (Config, error) {
 		return c, err
 	}
 	c.AllowedOrigins = origins
-	if c.Ignore != nil {
-		if len(c.Ignore.CustomPatterns) > 4096 {
-			return c, errors.New("too many custom ignore patterns")
-		}
-		bytes := 0
-		for _, pattern := range c.Ignore.CustomPatterns {
-			bytes += len(pattern)
-		}
-		if bytes > 1<<20 {
-			return c, errors.New("custom ignore patterns exceed 1 MiB")
-		}
+	if err := c.Ignore.validate(); err != nil {
+		return c, err
 	}
 	if err := normalizeOAuthConfig(&c); err != nil {
 		return c, err
