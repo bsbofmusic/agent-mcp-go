@@ -69,7 +69,12 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 		args = append(args, "--hidden")
 	}
 	if opt.include != "" {
-		args = append(args, "--glob="+opt.include)
+		includeArgs, cleanup, err := includeFilterArgs(opt.globLabel, opt.userGlob, opt.include)
+		if err != nil {
+			return out, err
+		}
+		defer cleanup()
+		args = append(args, includeArgs...)
 	}
 	args = append(args, c.ripgrepIgnoreArgs()...)
 	if !opt.hidden {
@@ -103,7 +108,7 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 	out.timedOut = res.timedOut
 	if !res.stopped && !res.timedOut && rgFatal(res) {
 		if opt.globLabel != "" {
-			if gerr, ok := rgGlobError(res, opt.globLabel, opt.userGlob, opt.include); ok {
+			if gerr, ok := rgGlobError(res, opt.globLabel, opt.userGlob, "!"+includeFilterProbePrefix+opt.include); ok {
 				return out, gerr
 			}
 		}
@@ -363,7 +368,12 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 	include := ""
 	if in.Include != "" {
 		include = globArgument(in.Include)
-		args = append(args, "--glob="+include)
+		includeArgs, cleanup, err := includeFilterArgs("include glob", in.Include, include)
+		if err != nil {
+			return TextOut{}, err
+		}
+		defer cleanup()
+		args = append(args, includeArgs...)
 	}
 	args = append(args, c.ripgrepIgnoreArgs()...)
 	if single {
@@ -411,7 +421,7 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 	}
 	if !res.stopped && !res.timedOut && rgFatal(res) {
 		if in.Include != "" {
-			if gerr, ok := rgGlobError(res, "include glob", in.Include, include); ok {
+			if gerr, ok := rgGlobError(res, "include glob", in.Include, "!"+includeFilterProbePrefix+include); ok {
 				return TextOut{}, gerr
 			}
 		}

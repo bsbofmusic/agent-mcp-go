@@ -241,6 +241,49 @@ func rgGlobError(res rgResult, label, userPattern, passed string) (error, bool) 
 	return fmt.Errorf("invalid ignore pattern %q in config: %s", strings.TrimPrefix(bad, "!"), reason), true
 }
 
+// includeFilterProbePrefix makes the probe copy of a caller glob unmatchable:
+// every path ripgrep emits is relative to the search root, so none contains a
+// literal ".." segment.
+const includeFilterProbePrefix = "../"
+
+// includeFilterArgs turns the caller's include glob into ripgrep arguments that
+// narrow a walk without overriding the repository's own ignore rules.
+//
+// A positive --glob is an override: ripgrep applies it above .gitignore, so
+// `-g '*.txt'` resurrects a .gitignore'd secret.txt and breaks the documented
+// "skip .gitignore'd" contract. An additional ignore file is applied after
+// .gitignore/.ignore and at lower precedence, so a whitelist in it can only
+// narrow what those files already allow and can never re-include what they
+// ignore. The filter therefore ignores every path, keeps directory traversal,
+// and whitelists exactly the caller's glob.
+//
+// ripgrep reports a malformed glob in an ignore file only as a silent exit 1,
+// so the same glob is passed once more as a negated override under a literal
+// ".." segment. That copy is parsed like any other glob (malformed input stays
+// a loud, attributable error) and can never match. includeGlob is already in
+// ripgrep's gitignore dialect; the caller runs cleanup once the child exits.
+func includeFilterArgs(label, userGlob, includeGlob string) ([]string, func(), error) {
+	if strings.ContainsAny(includeGlob, "\n\r\x00") {
+		return nil, nil, fmt.Errorf("invalid %s %q: must be one line without control characters", label, userGlob)
+	}
+	f, err := os.CreateTemp("", "agent-mcp-go-include-*.ignore")
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot create the temporary include filter: %w", err)
+	}
+	name := f.Name()
+	cleanup := func() { _ = os.Remove(name) }
+	_, writeErr := io.WriteString(f, "*\n!*/\n!"+includeGlob+"\n")
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("cannot write the temporary include filter: %w", errors.Join(writeErr, closeErr))
+	}
+	return []string{
+		"--ignore-file=" + name,
+		"--glob=!" + includeFilterProbePrefix + includeGlob,
+	}, cleanup, nil
+}
+
 // globArgument converts a caller glob to ripgrep's gitignore dialect. A leading
 // "!" or "#" would otherwise be read as negation or comment, and trailing
 // spaces would be trimmed, so they are escaped to stay literal.

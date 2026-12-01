@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.2
+
+- **`search(include=…)` and `find(mode=glob)` stop resurrecting `.gitignore`'d files.** ripgrep treats a positive `--glob` as an *override* that outranks `.gitignore` and `.ignore`, so `include: "*.txt"` brought back a `secret.txt` the repository had ignored — a direct breach of the `skip .gitignore'd and generated directories` contract in both tool descriptions. The caller's glob is now written to a temporary ripgrep *ignore file* (`*`, `!*/`, `!<glob>`), which ripgrep applies after `.gitignore`/`.ignore` at lower precedence: it can only narrow the walk, never re-include. A negated `--glob=!../<glob>` probe re-parses the same glob so a malformed pattern stays a loud `invalid include glob` / `invalid glob pattern` error (ripgrep reports a bad glob inside an ignore file only as a silent exit 1). `*.go` still means one level, `**/*.go` still recurses, `{a,b}` and the dot-segment rule are unchanged, and a glob containing a newline, carriage return or NUL is refused so it cannot inject extra filter rules. The filter file is created `0600`, removed on every path, and a test pins that nothing is left in `TMPDIR`.
+- **`find(mode=tree)` refuses a negative `depth`.** `depth: -1` was silently rewritten to the default and returned a tree; it is now `depth must be >= 0`, matching `read_file(offset<0)` and `search(context<0)`. Omitted or `depth: 0` still means the documented default 3.
+- **`file_transfer(action=import)` records the source host.** A successful import emits one `amg_file_import` line at INFO with `host`, `path` and `bytes`. The signed `download_url`, its query and the token inside it are never logged, and no domain allowlist was added: HTTPS on 443, refusal of private/loopback/link-local/metadata addresses on the dialed IP and on each redirect, and the `max_file_bytes` cap all stay as they were.
+- **Unchanged on purpose.** `find(mode=list)` keeps its raw single-level listing and `search` keeps paths relative to the searched path, both as their descriptions state. The three failing checks in the review (`list_fee_jurisdictions`, `list_upc_languages`, `search_patents_global` page size) live in the `patent` shared module and belong to that module's owner, not to AMG.
+- **Module freeze.** Four direct modules, and `go list -m -u` reports no update for any of them. Frozen snapshot: `go-sdk` v1.9.0, `jsonschema-go` v0.4.3, `go.yaml.in/yaml/v3` v3.0.6, `x/time` v0.16.0.
+
+See [v2.2.2 release notes](docs/releases/v2.2.2.md).
+
 ## 2.2.1
 
 - **YAML parsing moves to the YAML organization's `go.yaml.in/yaml/v3`.** `gopkg.in/yaml.v3` (`go-yaml/yaml`) was archived on 2025-04-01 and gets no more fixes. `go.yaml.in/yaml/v3` is the same v3 API maintained by the YAML organization, so the change is two import lines (`skills_models.go`, `skill_drift_test.go`) and `go.mod`/`go.sum`. `go.mod` no longer requires `gopkg.in/yaml.v3`, and `go mod tidy` also drops the test-only `gopkg.in/check.v1` from `go.sum`.

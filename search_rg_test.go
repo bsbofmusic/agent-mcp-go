@@ -149,9 +149,10 @@ func TestGlobIsSortedAndBounded(t *testing.T) {
 func TestIgnoreRulesAreRipgrepNative(t *testing.T) {
 	app, root := searchApp(t, nil)
 	gitInit(t, root)
-	writeTreeFixture(t, root, ".gitignore", "secret.txt\nlogs/\n")
+	writeTreeFixture(t, root, ".gitignore", "secret.txt\nignored.txt\nlogs/\n")
 	writeTreeFixture(t, root, "src/main.go", "package p // marker")
 	writeTreeFixture(t, root, "secret.txt", "marker")
+	writeTreeFixture(t, root, "ignored.txt", "marker")
 	writeTreeFixture(t, root, "logs/today.log", "marker")
 	writeTreeFixture(t, root, "node_modules/pkg/index.js", "marker")
 	writeTreeFixture(t, root, "src/nested/.gitignore", "hidden.go\n")
@@ -173,20 +174,20 @@ func TestIgnoreRulesAreRipgrepNative(t *testing.T) {
 			}
 		}
 	}
-	// A glob is a ripgrep override: it lists a .gitignore'd *file* that it
-	// names, but it does not re-enter a gitignored or default-ignored directory
-	// that the pattern does not match.
+	// A caller glob narrows the walk at a lower precedence than the
+	// repository's ignore rules: it can never re-include a .gitignore'd file
+	// or re-enter an ignored directory.
 	if got := glob(t, app, GlobInput{Pattern: "**/*.log"}); got != "No files found matching pattern." {
 		t.Fatalf("a glob must not enter ignored directories: %q", got)
 	}
 	if got := glob(t, app, GlobInput{Pattern: "**/*.js"}); got != "No files found matching pattern." {
 		t.Fatalf("a glob must not enter node_modules: %q", got)
 	}
-	if got := glob(t, app, GlobInput{Pattern: "*.txt"}); got != "secret.txt\n" {
-		t.Fatalf("override semantics: a gitignored file named by the glob is listed: %q", got)
+	if got := glob(t, app, GlobInput{Pattern: "*.txt"}); got != "No files found matching pattern." {
+		t.Fatalf(".gitignore'd names must stay ignored under an explicit glob: %q", got)
 	}
-	if got := glob(t, app, GlobInput{Pattern: "src/**/*.go"}); got != "src/main.go\nsrc/nested/hidden.go\nsrc/nested/visible.go\n" {
-		t.Fatalf("glob result: %q", got)
+	if got := glob(t, app, GlobInput{Pattern: "src/**/*.go"}); got != "src/main.go\nsrc/nested/visible.go\n" {
+		t.Fatalf("a nested .gitignore must stay effective under an explicit glob: %q", got)
 	}
 
 	// Native ripgrep semantics: .gitignore only applies inside a git repository.
@@ -195,6 +196,72 @@ func TestIgnoreRulesAreRipgrepNative(t *testing.T) {
 	writeTreeFixture(t, plainRoot, "secret.txt", "marker")
 	if got := grep(t, plain, GrepInput{Pattern: "marker", FilesOnly: true}); got != "secret.txt\n" {
 		t.Fatalf(".gitignore outside a git repository must not apply: %q", got)
+	}
+}
+
+// TestIncludeAndGlobNeverResurrectIgnoredFiles pins the 2.2.2 contract: a
+// caller's include/glob is a narrowing filter, not a ripgrep override, so
+// files named by .gitignore stay invisible to search(include=...) and to
+// find(mode=glob) alike.
+func TestIncludeAndGlobNeverResurrectIgnoredFiles(t *testing.T) {
+	app, root := searchApp(t, nil)
+	gitInit(t, root)
+	writeTreeFixture(t, root, ".gitignore", "secret.txt\nignored.txt\ngenerated/\n")
+	for _, rel := range []string{
+		"keep.txt", "notes.go", "sub/kept.txt",
+		"secret.txt", "ignored.txt", "sub/secret.txt", "generated/out.txt",
+	} {
+		writeTreeFixture(t, root, rel, "needle\n")
+	}
+
+	if got := grep(t, app, GrepInput{Pattern: "needle", Include: "*.txt"}); got != "keep.txt:1:needle\nsub/kept.txt:1:needle\n" {
+		t.Fatalf("search include must respect .gitignore: %q", got)
+	}
+	if got := grep(t, app, GrepInput{Pattern: "needle", Include: "**/*.txt", FilesOnly: true}); got != "keep.txt\nsub/kept.txt\n" {
+		t.Fatalf("search include must respect .gitignore at depth: %q", got)
+	}
+	if got := glob(t, app, GlobInput{Pattern: "*.txt"}); got != "keep.txt\n" {
+		t.Fatalf("find glob (*.txt, one level) must respect .gitignore: %q", got)
+	}
+	if got := glob(t, app, GlobInput{Pattern: "**/*.txt"}); got != "keep.txt\nsub/kept.txt\n" {
+		t.Fatalf("find glob (**/*.txt) must respect .gitignore: %q", got)
+	}
+	if got := grep(t, app, GrepInput{Pattern: "needle", Include: "*.go"}); got != "notes.go:1:needle\n" {
+		t.Fatalf("include *.go: %q", got)
+	}
+	// Naming an ignored file as the path is explicit and still searches it.
+	if got := grep(t, app, GrepInput{Path: "secret.txt", Pattern: "needle"}); got != "secret.txt:1:needle\n" {
+		t.Fatalf("an explicit single-file search must still work: %q", got)
+	}
+	// A malformed glob is still reported, never silently treated as no match.
+	if _, err := app.grepFiles(context.Background(), GrepInput{Pattern: "needle", Include: "["}); err == nil || !strings.Contains(err.Error(), `invalid include glob "["`) {
+		t.Fatalf("invalid include glob must stay an error: %v", err)
+	}
+	if _, err := app.globFiles(context.Background(), GlobInput{Pattern: "["}); err == nil || !strings.Contains(err.Error(), `invalid glob pattern "["`) {
+		t.Fatalf("invalid find glob must stay an error: %v", err)
+	}
+	// A newline would inject extra filter rules, so multi-line globs are refused.
+	if _, err := app.grepFiles(context.Background(), GrepInput{Pattern: "needle", Include: "*.txt\n!secret.txt"}); err == nil {
+		t.Fatal("multi-line include glob accepted")
+	}
+	if _, err := app.globFiles(context.Background(), GlobInput{Pattern: "*.txt\n!secret.txt"}); err == nil {
+		t.Fatal("multi-line find glob accepted")
+	}
+}
+
+func TestIncludeFilterLeavesNoTemporaryFiles(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	app, root := searchApp(t, nil)
+	writeTreeFixture(t, root, "a.txt", "needle\n")
+	_ = grep(t, app, GrepInput{Pattern: "needle", Include: "*.txt"})
+	_ = glob(t, app, GlobInput{Pattern: "*.txt"})
+	// A malformed glob still installs the filter before ripgrep rejects it.
+	if _, err := app.globFiles(context.Background(), GlobInput{Pattern: "["}); err == nil {
+		t.Fatal("invalid glob accepted")
+	}
+	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+		t.Fatalf("temporary include filters left behind: %v %v", entries, err)
 	}
 }
 
@@ -284,13 +351,13 @@ func TestIgnoreConfigKeys(t *testing.T) {
 			t.Fatalf("a bad custom ignore pattern must not be blamed on the glob: %v", err)
 		}
 	})
-	t.Run("include overrides gitignore", func(t *testing.T) {
-		// ripgrep-native: an include glob is an override and also re-includes
-		// .gitignore'd files it names; excluded directory names stay pruned.
+	t.Run("include never overrides gitignore", func(t *testing.T) {
+		// The include glob is a narrowing filter applied below the repository's
+		// ignore rules, so it can never re-include ignored.txt.
 		app, root := searchApp(t, nil)
 		populate(root)
 		got := grep(t, app, GrepInput{Pattern: "marker", Include: "*.txt", FilesOnly: true})
-		if !strings.Contains(got, "ignored.txt\n") || strings.Contains(got, "dist/") {
+		if got != "docs/private/key.txt\ndocs/public/page.txt\nsrc/keep.txt\n" {
 			t.Fatalf("%q", got)
 		}
 	})
@@ -404,6 +471,16 @@ func TestTreeBoundsAndErrors(t *testing.T) {
 	}
 	if _, err := app.parityTree(context.Background(), TreeInput{Path: "f0.txt"}); err == nil {
 		t.Fatal("tree of a file accepted")
+	}
+	// depth=0 (omitted) keeps the documented default; a negative depth is an
+	// explicit error instead of being silently rewritten to the default.
+	if got, want := tree(t, app, TreeInput{Depth: 0}), tree(t, app, TreeInput{}); got != want {
+		t.Fatalf("depth 0 must use the default:\n%s\n--\n%s", got, want)
+	}
+	for _, depth := range []int{-1, -3} {
+		if _, err := app.parityTree(context.Background(), TreeInput{Depth: depth}); err == nil || !strings.Contains(err.Error(), "depth must be >= 0") {
+			t.Fatalf("depth %d: %v", depth, err)
+		}
 	}
 
 	small, root2 := searchApp(t, func(c *Config) { c.MaxOutputBytes = 1024 })

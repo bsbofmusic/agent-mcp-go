@@ -220,7 +220,7 @@ type FindInput struct {
 	Mode    string `json:"mode" jsonschema:"list, tree or glob."`
 	Path    string `json:"path,omitempty" jsonschema:"Directory to list or search; defaults to the default working directory."`
 	Pattern string `json:"pattern,omitempty" jsonschema:"Glob pattern for mode=glob, relative to path, e.g. **/*.go. An invalid glob is an error."`
-	Depth   int    `json:"depth,omitempty" jsonschema:"Maximum depth for mode=tree."`
+	Depth   int    `json:"depth,omitempty" jsonschema:"Maximum depth for mode=tree; omitted or 0 uses the default (3), a negative value is an error."`
 }
 
 func (a *App) registerFind(s *mcp.Server) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -192,6 +193,13 @@ func (a *App) importChatGPTFile(ctx context.Context, in ChatGPTImportInput, clie
 	if err := parent.Link(staged, name); err != nil {
 		return ChatGPTImportOutput{}, err
 	}
+	// Audit the import source by host only. The signed download_url carries a
+	// credential in its query, so it is never logged.
+	logEvent(a.requestLogger, slog.LevelInfo, eventFileImport,
+		slog.String("host", req.URL.Hostname()),
+		slog.String("path", in.Path),
+		slog.Int64("bytes", n),
+	)
 	mimeType := file.MIMEType
 	if mimeType == "" {
 		mimeType = resp.Header.Get("Content-Type")

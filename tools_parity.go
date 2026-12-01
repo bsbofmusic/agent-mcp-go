@@ -133,7 +133,10 @@ func (a *App) parityTree(ctx context.Context, in TreeInput) (TextOut, error) {
 		return TextOut{}, err
 	}
 	depth := in.Depth
-	if depth <= 0 {
+	if depth < 0 {
+		return TextOut{}, errors.New("depth must be >= 0")
+	}
+	if depth == 0 {
 		depth = min(3, c.MaxSearchDepth)
 	}
 	if depth > c.MaxSearchDepth {

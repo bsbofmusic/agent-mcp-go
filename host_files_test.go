@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -73,6 +74,31 @@ func TestChatGPTAttachmentAtomicPublish(t *testing.T) {
 	})
 	if _, err := app.importChatGPTFile(context.Background(), in, client); err == nil || strings.Contains(err.Error(), "never-log-this") {
 		t.Fatal("signed URL leaked in tool error")
+	}
+}
+
+func TestChatGPTAttachmentImportLogsSourceHostOnly(t *testing.T) {
+	var logs bytes.Buffer
+	app, _, _ := testAppWithLogger(t, newRequestLogger(&logs))
+	in := ChatGPTImportInput{File: ChatGPTFile{
+		DownloadURL: "https://files.example.com/fixture?sig=never-log-this",
+		FileID:      "file_fixture",
+	}, Path: "incoming/audited.txt"}
+	client := &http.Client{Transport: attachmentRoundTrip(func(*http.Request) (*http.Response, error) {
+		const body = "audited bytes"
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)),
+			ContentLength: int64(len(body)), Header: http.Header{"Content-Type": {"text/plain"}}}, nil
+	})}
+	if _, err := app.importChatGPTFile(context.Background(), in, client); err != nil {
+		t.Fatal(err)
+	}
+	line := logs.String()
+	if !strings.Contains(line, `"event":"amg_file_import"`) || !strings.Contains(line, `"host":"files.example.com"`) {
+		t.Fatalf("import audit line must name the source host: %s", line)
+	}
+	// The signed URL and its query are credentials; only the host is audited.
+	if strings.Contains(line, "never-log-this") || strings.Contains(line, "sig=") || strings.Contains(line, "/fixture") {
+		t.Fatalf("import audit line leaked the signed URL: %s", line)
 	}
 }
 

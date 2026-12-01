@@ -15,6 +15,9 @@ const (
 	eventRequest        = "amg_request"
 	eventReviewBaseline = "amg_review_baseline"
 	eventOAuth          = "amg_oauth"
+	// eventFileImport is the audit record for file_transfer(action=import):
+	// the source host only, never the signed URL or its query.
+	eventFileImport = "amg_file_import"
 )
 
 // newRequestLogger returns the process logger: one JSON object per line, in
