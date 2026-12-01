@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.1
+
+- **YAML parsing moves to the YAML organization's `go.yaml.in/yaml/v3`.** `gopkg.in/yaml.v3` (`go-yaml/yaml`) was archived on 2025-04-01 and gets no more fixes. `go.yaml.in/yaml/v3` is the same v3 API maintained by the YAML organization, so the change is two import lines (`skills_models.go`, `skill_drift_test.go`) and `go.mod`/`go.sum`. `go.mod` no longer requires `gopkg.in/yaml.v3`, and `go mod tidy` also drops the test-only `gopkg.in/check.v1` from `go.sum`.
+- **Nothing observable changes.** The tool catalogue, schemas, annotations, configuration defaults, `SKILL.md` frontmatter handling and every limit are as in 2.2.0. The newer parser carries upstream fixes that matter only for hostile input: a document that combines a `<<` merge with a sequence used as a mapping key now returns a YAML error instead of panicking the decoder (measured against both modules on a three-line document).
+- **Module freeze.** Four direct modules, and `go list -m -u` reports no update for any of them. Frozen snapshot: `go-sdk` v1.9.0, `jsonschema-go` v0.4.3, `go.yaml.in/yaml/v3` v3.0.6, `x/time` v0.16.0. `go.yaml.in/yaml/v4` v4.0.0 exists (2026-11-04); it is a separate major import path that `go list -m -u` does not report, upstream keeps v3 on security fixes only, and moving to v4 is a separate decision, not part of this release.
+- **README registry** names `yaml/go-yaml` (`go.yaml.in/yaml/v3`) in both languages; it still carries no version numbers.
+
+See [v2.2.1 release notes](docs/releases/v2.2.1.md).
+
 ## 2.2.0
 
 - **`search` and `find(mode=glob|tree)` run on ripgrep.** The Go grep engine (`fs.WalkDir` + `regexp`), the hand-written `.gitignore` parser (`ignore_rules.go`, `ignore_selection.go`) and `github.com/bmatcuk/doublestar/v4` are deleted. `search` streams `rg --json`; `find(mode=glob)` and `find(mode=tree)` read `rg --files`; `find(mode=list)` stays a plain single-level read. The `ignore` config keys now translate to ripgrep flags in `ignore_config.go`.

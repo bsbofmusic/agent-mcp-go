@@ -39,7 +39,7 @@ AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 
 | --- | --- | --- |
 | MCP 协议、传输、鉴权中间件 | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server、Streamable HTTP（有状态 `/mcp` 与无状态 `/mcp/stateless`）、`auth.RequireBearerToken`、`oauthex` 发现与资源元数据类型。AMG 只补 handler 与策略，绝不另写一套协议实现。 |
 | 工具契约的 JSON Schema | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | 从 Go 结构体推导每个工具的入参与出参 schema，并在测试中校验对外公布的契约。 |
-| YAML 解析 | [`go-yaml/yaml`](https://github.com/go-yaml/yaml)（`gopkg.in/yaml.v3`） | 读取 `SKILL.md` frontmatter，构建规范 Skills 索引。 |
+| YAML 解析 | [`yaml/go-yaml`](https://github.com/yaml/go-yaml)（`go.yaml.in/yaml/v3`，YAML 官方组织维护的 Drop-in 延续版，接替已归档的 `go-yaml/yaml`） | 读取 `SKILL.md` frontmatter，构建规范 Skills 索引。 |
 | 令牌桶限流 | [`golang.org/x/time/rate`](https://pkg.go.dev/golang.org/x/time/rate) | 约束 OAuth 注册、同意票据与口令尝试频率。 |
 
 **原生系统能力。** AMG 刻意直接消费平台能力，而不是再包一层：

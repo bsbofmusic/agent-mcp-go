@@ -37,7 +37,7 @@ AMG is built on public wheels, not on reimplementations. Every row below is eith
 | --- | --- | --- |
 | MCP protocol, transports, auth middleware | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server, Streamable HTTP (`/mcp` stateful, `/mcp/stateless`), `auth.RequireBearerToken`, `oauthex` discovery and resource-metadata types. AMG adds handlers and policy, never a second protocol implementation. |
 | JSON Schema for tool contracts | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | Deriving each tool's input and output schema from its Go struct, and validating the advertised contract in tests. |
-| YAML parsing | [`go-yaml/yaml`](https://github.com/go-yaml/yaml) (`gopkg.in/yaml.v3`) | Reading `SKILL.md` frontmatter for the canonical Skills index. |
+| YAML parsing | [`yaml/go-yaml`](https://github.com/yaml/go-yaml) (`go.yaml.in/yaml/v3`), the YAML organization's maintained, drop-in continuation of the archived `go-yaml/yaml` | Reading `SKILL.md` frontmatter for the canonical Skills index. |
 | Token-bucket rate limiting | [`golang.org/x/time/rate`](https://pkg.go.dev/golang.org/x/time/rate) | Bounding OAuth registration, consent-ticket, and passkey attempts. |
 
 **Native platform capabilities.** AMG deliberately consumes the platform instead of wrapping it:
