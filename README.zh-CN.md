@@ -186,7 +186,7 @@ curl -fsS http://127.0.0.1:3100/healthz
 
 1. 通过 HTTPS 反向代理或隧道将 `127.0.0.1:3100` 暴露到公网，在 `config.json` 中将 `public_url` 设为对应的 HTTPS 源站地址，把客户端源站加入 `allowed_origins`，并设置 `"oauth": { "enabled": true }`。
 2. 在客户端的自定义 MCP 连接器中填入 `<public_url>/mcp/stateless`（Gemini 网页版强烈推荐）或 `<public_url>/mcp`，`客户端 ID` 与 `客户端密钥` 留空即可自动走零配置动态注册（DCR）。
-3. 在弹出的授权确认页输入 `mcp-token` 文件内容完成放行。Access Token 与 Refresh Token 服务端默认永不过期；`/oauth/revoke`（或替换 `oauth-state.json`）仍可立即吊销。如需限时，将 `access_token_ttl_seconds` / `refresh_token_ttl_days` 设为正数。
+3. 在弹出的授权确认页输入 `mcp-token` 文件内容完成放行。Access Token 与 Refresh Token 服务端默认永不过期；`/oauth/revoke`（或停服后替换 `<state_dir>/oauth/state.json`）仍可立即吊销。如需限时，将 `access_token_ttl_seconds` / `refresh_token_ttl_days` 设为正数。
 
 **Gemini 网页版接入关键注意事项（实测避坑清单）：**
 

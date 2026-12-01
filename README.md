@@ -186,7 +186,7 @@ For persistent background operation with cgroup memory guardrails (`MemoryHigh=4
 
 1. Expose `127.0.0.1:3100` behind your HTTPS reverse proxy or tunnel, set `public_url` to that HTTPS origin, add the client origin to `allowed_origins`, and enable `"oauth": { "enabled": true }` in `config.json`.
 2. In the client's custom MCP connector, enter `<public_url>/mcp/stateless` (recommended for Gemini Web) or `<public_url>/mcp`, and leave Client ID and Client Secret blank to use zero-credential Dynamic Client Registration.
-3. Approve the consent prompt using your `mcp-token` file contents. Access and refresh tokens never expire server-side by default; `/oauth/revoke` (or replacing `oauth-state.json`) still ends a grant immediately. Set `access_token_ttl_seconds` / `refresh_token_ttl_days` to a positive value if you want a bounded lifetime.
+3. Approve the consent prompt using your `mcp-token` file contents. Access and refresh tokens never expire server-side by default; `/oauth/revoke` (or replacing `<state_dir>/oauth/state.json` while stopped) still ends a grant immediately. Set `access_token_ttl_seconds` / `refresh_token_ttl_days` to a positive value if you want a bounded lifetime.
 
 **Gemini Web connection checklist (battle-tested notes):**
 
