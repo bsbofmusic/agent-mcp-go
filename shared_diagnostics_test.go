@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -64,7 +63,7 @@ func TestSharedDiagnosticsBlockedNativeStages(t *testing.T) {
 			// no config path to persist to, so the field is set directly.
 			f.app.config.cfg.DebugRequestPhases = testPointer(true)
 			var buffer diagnosticBuffer
-			f.app.requestLogger = log.New(&buffer, "", 0)
+			f.app.requestLogger = newRequestLogger(&buffer)
 			traced := make(chan *requestTrace, 1)
 			outer := mcp.NewServer(&mcp.Implementation{Name: "trace-outer", Version: "1"}, nil)
 			f.app.registerMCP(outer)
@@ -144,7 +143,7 @@ func TestSharedDiagnosticsFallbackWorkersDoNotOverwriteScan(t *testing.T) {
 	// set directly instead of through Update.
 	f.app.config.cfg.DebugRequestPhases = testPointer(true)
 	var buffer diagnosticBuffer
-	f.app.requestLogger = log.New(&buffer, "", 0)
+	f.app.requestLogger = newRequestLogger(&buffer)
 	ctx, finish := f.app.traceRequest(context.Background(), "rpc", "tools/call", "mcp")
 	out, err := f.app.searchRouteTools(ctx, SearchMCPInput{Query: "echo"})
 	finish(diagnosticOutcome(ctx, nil, err))

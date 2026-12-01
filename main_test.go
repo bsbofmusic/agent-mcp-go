@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,13 @@ import (
 )
 
 func testApp(t *testing.T) (*App, *httptest.Server, string) {
+	t.Helper()
+	return testAppWithLogger(t, nil)
+}
+
+// testAppWithLogger installs the request logger before the handler is built,
+// so the SDK logger derived from it is live too.
+func testAppWithLogger(t *testing.T, logger *slog.Logger) (*App, *httptest.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	token := strings.Repeat("x", 48)
@@ -35,6 +43,7 @@ func testApp(t *testing.T) (*App, *httptest.Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	app.requestLogger = logger
 	srv := httptest.NewServer(app.handler())
 	t.Cleanup(srv.Close)
 	return app, srv, token

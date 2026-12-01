@@ -4,7 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -46,7 +46,7 @@ type App struct {
 	// reviewBaselineCooldown suppresses repeated full snapshot attempts for a
 	// repository that recently timed out or matched review_baseline_skip_paths.
 	reviewBaselineCooldown reviewBaselineCooldownState
-	requestLogger          *log.Logger
+	requestLogger          *slog.Logger
 }
 
 type mcpHTTPModeKey struct{}
@@ -219,8 +219,11 @@ func (a *App) handler() http.Handler {
 		Tools:   &mcp.ToolCapabilities{ListChanged: false},
 	}
 	capabilities.AddExtension(reviewExtension, nil)
+	// The SDK logs through the process logger, but only WARN and above; see
+	// sdkLogger. A nil request logger leaves SDK logging off.
+	sdkLog := sdkLogger(a.requestLogger)
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-mcp-go", Version: version},
-		&mcp.ServerOptions{Instructions: a.buildAgentInstructions(), Capabilities: capabilities})
+		&mcp.ServerOptions{Instructions: a.buildAgentInstructions(), Capabilities: capabilities, Logger: sdkLog})
 	// Every tool is registered once, straight onto its handler.
 	a.registerAllTools(server)
 	// Order is outermost first. Diagnostics stays outermost so the trace keeps
@@ -233,7 +236,7 @@ func (a *App) handler() http.Handler {
 		fmt.Fprintln(w, "ok")
 	})
 	statefulHandler := a.auth(a.requestHTTPDiagnostics("stateful", markMCPHTTPMode("stateful", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
-		&mcp.StreamableHTTPOptions{JSONResponse: true, DisableLocalhostProtection: true}))))
+		&mcp.StreamableHTTPOptions{JSONResponse: true, DisableLocalhostProtection: true, Logger: sdkLog}))))
 	mux.Handle("/mcp", statefulHandler)
 	// Gemini Web / Connected Apps probes HEAD / and POST / at the origin root
 	// during URL verification; mounting /{$} exposes the same authenticated
@@ -244,7 +247,7 @@ func (a *App) handler() http.Handler {
 	// without weakening or changing the existing stateful /mcp contract.
 	// Tools that store task-local scratch state still require an explicit scope.
 	mux.Handle("/mcp/stateless", a.auth(a.requestHTTPDiagnostics("stateless", markMCPHTTPMode("stateless", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
-		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true})))))
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true, Logger: sdkLog})))))
 	a.registerOAuth(mux)
 	mux.Handle("/transfer/", a.transfers.handler(a))
 	return a.withMCPCORS(mux)
@@ -315,14 +318,18 @@ func main() {
 		fmt.Println(versionString())
 		return
 	}
+	logger := newRequestLogger(os.Stderr)
+	// Also routes the standard log package (net/http server errors) through
+	// the same JSON handler, so stderr holds one format.
+	slog.SetDefault(logger)
 	if *path == "" {
-		log.Fatal("set --config or AGENT_MCP_GO_CONFIG")
+		fatal(logger, "set --config or AGENT_MCP_GO_CONFIG", nil)
 	}
 	app, err := newApp(*path)
 	if err != nil {
-		log.Fatal(err)
+		fatal(logger, "startup failed", err)
 	}
-	app.requestLogger = log.Default()
+	app.requestLogger = logger
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -338,7 +345,7 @@ func main() {
 		}
 	}()
 	c := app.config.Get()
-	log.Printf("agent-mcp-go %s listening on %s (loopback only)", version, c.Listen)
+	logger.Info("agent-mcp-go listening", "version", version, "listen", c.Listen, "loopback_only", true)
 	srv := &http.Server{
 		Addr: c.Listen, Handler: app.handler(), ReadHeaderTimeout: 10 * time.Second,
 		MaxHeaderBytes: 16 * 1024, IdleTimeout: 120 * time.Second,
@@ -356,13 +363,13 @@ func main() {
 	httpDone := make(chan error, 1)
 	go func() { httpDone <- srv.Shutdown(shutdownCtx) }()
 	if shutdownErr := app.sessions.shutdown(); shutdownErr != nil {
-		log.Printf("shutdown: %v", shutdownErr)
+		logger.Warn("session shutdown failed", "error", shutdownErr)
 	}
 	if shutdownErr := <-httpDone; shutdownErr != nil {
 		_ = srv.Close()
-		log.Printf("HTTP shutdown: %v", shutdownErr)
+		logger.Warn("http shutdown failed", "error", shutdownErr)
 	}
 	if err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+		fatal(logger, "http server failed", err)
 	}
 }

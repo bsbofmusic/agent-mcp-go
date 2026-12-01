@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,26 +229,16 @@ func (a *App) captureProjectBaseline(ctx context.Context, req *mcp.CallToolReque
 	return nil
 }
 
-// logReviewBaseline emits one structured, path-safe diagnostic line. A nil
-// request logger keeps tests and embedded use quiet.
+// logReviewBaseline emits one structured diagnostic line at WARN, because every
+// caller reports a degraded or failed baseline. A nil request logger keeps
+// tests and embedded use quiet. Unlike the request trace it names the
+// repository and the cause, as documented for the amg_review_baseline event.
 func (a *App) logReviewBaseline(repo, reason string, cause error) {
-	if a.requestLogger == nil {
-		return
-	}
-	entry := struct {
-		Event  string `json:"event"`
-		Repo   string `json:"repo"`
-		Reason string `json:"reason"`
-		Error  string `json:"error,omitempty"`
-	}{"amg_review_baseline", repo, reason, ""}
+	attrs := []slog.Attr{slog.String("repo", repo), slog.String("reason", reason)}
 	if cause != nil {
-		entry.Error = cause.Error()
+		attrs = append(attrs, slog.String("error", cause.Error()))
 	}
-	encoded, err := json.Marshal(entry)
-	if err != nil {
-		return
-	}
-	a.requestLogger.Print(string(encoded))
+	logEvent(a.requestLogger, slog.LevelWarn, eventReviewBaseline, attrs...)
 }
 
 func (a *App) reviewLockKey(ctx context.Context, directory string) (string, error) {
