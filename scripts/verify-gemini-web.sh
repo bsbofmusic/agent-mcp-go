@@ -16,10 +16,11 @@ else
 fi
 ORIGIN="https://gemini.google.com"
 DENIED_ORIGIN="https://evil.example"
-# The advertised surface is 13 tools, registered directly. There is no legacy
-# surface and no runtime profile switch, so the count is a fixed contract.
-EXPECTED_TOOLS="${EXPECTED_TOOLS:-13}"
-EXPECTED_TOOL_NAMES="shell,read_file,edit_file,find,search,show_changes,skills,mcp,brief,task_state,file_transfer,import_attachment,settings"
+# The advertised surface is the tools the binary registers, with no legacy
+# surface and no runtime profile switch, so the exact name set is the contract
+# for the release this script ships with.
+EXPECTED_TOOLS="${EXPECTED_TOOLS:-12}"
+EXPECTED_TOOL_NAMES="shell,read_file,edit_file,find,search,show_changes,skills,mcp,brief,task_state,file_transfer,settings"
 
 usage() {
 	cat <<'EOF'
@@ -40,9 +41,9 @@ Options:
                          (default https://evil.example)
 
 Environment:
-  EXPECTED_TOOLS         advertised tool count to accept (default 13)
+  EXPECTED_TOOLS         advertised tool count to accept (default 12)
   EXPECTED_TOOL_NAMES    comma-separated tool names to require, in order
-                         (default the 13 registered tools)
+                         (default the 12 registered tools)
   -h, --help             show this help
 
 Examples:
@@ -354,8 +355,8 @@ else
 fi
 [ -n "$PROTO" ] || PROTO=2025-11-25
 
-# 7. tools/list inside the initialize session: the surface is exactly the 13
-# registered tools, with no extra or missing name, all titles present and all
+# 7. tools/list inside the initialize session: the surface is exactly the
+# expected registered tools, with no extra or missing name, all titles present and all
 # four annotation hints declared on every tool.
 if [ -z "$SESSION" ]; then
 	fail_check "tools/list not run: initialize returned no Mcp-Session-Id"

@@ -19,7 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "2.0.3"
+const version = "2.1.0"
 
 // versionString is the one-line build identity printed by --version. It reads
 // the same version constant the MCP serverInfo and startup log use, so a
@@ -221,7 +221,7 @@ func (a *App) handler() http.Handler {
 	capabilities.AddExtension(reviewExtension, nil)
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-mcp-go", Version: version},
 		&mcp.ServerOptions{Instructions: a.buildAgentInstructions(), Capabilities: capabilities})
-	// Thirteen tools, registered once each, straight onto their handlers.
+	// Every tool is registered once, straight onto its handler.
 	a.registerAllTools(server)
 	// Order is outermost first. Diagnostics stays outermost so the trace keeps
 	// the tool name the client actually called.
@@ -229,6 +229,7 @@ func (a *App) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("X-AMG-Version", version)
 		fmt.Fprintln(w, "ok")
 	})
 	statefulHandler := a.auth(a.requestHTTPDiagnostics("stateful", markMCPHTTPMode("stateful", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },

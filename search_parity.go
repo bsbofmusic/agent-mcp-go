@@ -220,9 +220,9 @@ func (a *App) globFiles(ctx context.Context, in GlobInput) (TextOut, error) {
 	}
 	patterns, e := compileGlobPattern(in.Pattern)
 	if e != nil {
-		// CodexFree treats an unparseable pattern as "no match" instead of
-		// failing the call.
-		return TextOut{Output: "No files found matching pattern."}, nil
+		// An unparseable pattern is the caller's error. Reporting it as "no
+		// match" (the CodexFree behaviour) made a typo look like an empty tree.
+		return TextOut{}, fmt.Errorf("invalid glob pattern %q: %w", in.Pattern, e)
 	}
 	c := a.config.Get()
 	// A basename-only glob is scoped to the selected directory, as in Rust

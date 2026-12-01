@@ -2,7 +2,7 @@
 
 Supporting detail for [`SKILL.md`](../SKILL.md). Parameter sets below are the shape the merged tools
 currently accept; confirm against the live `tools/list` schema and `brief {"sections":"config"}` for
-current limits before relying on any value.
+the running version and current limits before relying on any value.
 
 ## Discovery prelude
 
@@ -67,6 +67,8 @@ Preflight, then apply:
 - `mode=write` is a full replacement: read the current file first, then send the whole new body. It
   is not a merge and it will drop anything you did not include.
 - `dry_run` on `mode=write` is an error, not a no-op.
+- `"content": ""` on `mode=write` writes an empty file (or truncates one); an omitted `content` is an
+  error.
 - A patch that fails preflight changes nothing; rollback is best-effort for the applied case.
 - Two agents patching the same file need separate worktrees, not separate `dry_run`s.
 
@@ -85,7 +87,8 @@ Preflight, then apply:
 {"pattern": "deprecated", "path": "/srv/app", "files_only": true}
 ```
 
-Both skip `.gitignore` paths and generated/vendor directories, and `search` skips binary files. If a
+Both skip `.gitignore` paths and generated/vendor directories, and `search` skips binary files. An
+invalid glob such as `[` is a validation error, not "no matches". If a
 result looks truncated, narrow the pattern or path rather than raising `max_results` first — the
 entry ceiling is a runtime setting and raising it has a cost on large trees.
 
@@ -98,6 +101,8 @@ entry ceiling is a runtime setting and raising it has a cost on large trees.
 {"directory": "/srv/app", "since": "last_review", "advance": true, "scope": "app-review-2026-11"}
 ```
 
+- `since` accepts only `project_open` and `last_review`; anything else is rejected.
+- The summary lists every changed path with its status, with or without `include_patch`.
 - `project_open` diffs against the tree captured when the project baseline was taken.
 - `last_review` diffs against the stored checkpoint for that scope.
 - `advance=true` stores the current tree as the new checkpoint **after** the review succeeds.
@@ -163,8 +168,9 @@ Read back:
 {"sections": "notes", "prefix": "review.", "scope": "app-review-2026-11"}
 ```
 
-- `plan` replaces; it does not append.
-- `{"action":"note","key":"review.baseline","value":""}` deletes the key.
+- `plan` replaces; it does not append. `"plan": []` clears the saved plan.
+- `{"action":"note","key":"review.baseline","value":""}` deletes the key and answers
+  `task-local note deleted`.
 - If `saved` comes back empty for a scope that should have state, report that the scope has no saved
   state and start fresh. Do not search the filesystem for another scope's state.
 
@@ -197,12 +203,20 @@ Export for an immutable artifact plus checksum and optional resource link:
 {"action": "export", "path": "/srv/app/report.pdf"}
 ```
 
-Import an authorized object to a path that must not exist:
+Import a file object to a path that must not exist:
 
 ```json
 {"action": "import", "path": "/srv/app/incoming.bin",
  "file": {"download_url": "https://example.com/f/abc", "file_id": "abc", "mime_type": "application/octet-stream"}}
 ```
+
+`file` takes exactly `download_url`, `file_id` and the optional `mime_type` and `file_name`; any other
+key is rejected. Instead of an object it may be the string `"staged:<name>"`. The server only makes
+an outbound HTTPS GET, and it checks the URL rather than who issued it: the scheme must be `https`
+on port 443 with no user info, and the host must not be `localhost` or resolve to a private,
+loopback, link-local (cloud metadata included) or other reserved address. The check runs again on
+the dialed address and on every redirect (at most five), no proxy and no caller credentials are
+used, and the body is bounded by `max_file_bytes`.
 
 Operational rules:
 
@@ -211,18 +225,6 @@ Operational rules:
 - `overwrite` defaults to false on `prepare`; `export`/`import` targets are never clobbered.
 - A large file should travel as chunks, not as a single `edit_file`/`read_file` body. Text tools are
   not a file-transfer channel.
-
-## `import_attachment` — strict object
-
-```json
-{"file": {"download_url": "https://example.com/f/abc", "file_id": "abc",
-          "mime_type": "image/png", "file_name": "shot.png"},
- "path": "/srv/app/shot.png"}
-```
-
-Exactly four keys are accepted inside `file`; any other key is rejected. `download_url` and
-`file_id` are required, the URL must be authorized by the host, and the destination must not exist.
-This entry only performs an outbound HTTPS GET.
 
 ## `settings` — tuning without a restart
 

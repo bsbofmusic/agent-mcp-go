@@ -38,7 +38,7 @@ type PlanInput struct {
 }
 type ShowChangesInput struct {
 	Directory    string `json:"directory,omitempty"`
-	Since        string `json:"since,omitempty"`
+	Since        string `json:"since,omitempty" jsonschema:"Baseline to diff against: project_open or last_review (default last_review). No other value is accepted."`
 	Advance      *bool  `json:"advance,omitempty" jsonschema:"Advance the last-review checkpoint. Defaults to true in ChatGPT and false for generic clients."`
 	IncludePatch *bool  `json:"include_patch,omitempty" jsonschema:"Include the patch in the review (default true)."`
 	Scope        string `json:"scope,omitempty"`
@@ -202,6 +202,20 @@ func (a *App) parityTree(ctx context.Context, in TreeInput) (TextOut, error) {
 }
 
 func (a *App) parityUpdatePlan(ctx context.Context, req *mcp.CallToolRequest, in PlanInput) (TextOut, error) {
+	if in.Plan != nil && len(in.Plan) == 0 {
+		// Clearing removes the record instead of saving an empty one, so the
+		// next brief(sections=saved) reports no plan rather than a blank one.
+		err := a.withScopeState(ctx, req, in.Scope, true, func(dir string, _ bool) error {
+			if err := os.Remove(filepath.Join(dir, "plan.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			return TextOut{}, err
+		}
+		return TextOut{"plan cleared"}, nil
+	}
 	for _, s := range in.Plan {
 		if strings.TrimSpace(s.Step) == "" {
 			return TextOut{}, errors.New("blank plan step")

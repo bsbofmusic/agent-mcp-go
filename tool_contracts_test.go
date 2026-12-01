@@ -162,7 +162,7 @@ func TestToolContractsListCopiesAndAnnotations(t *testing.T) {
 	// nothing.
 	original := &mcp.ListToolsResult{Tools: []*mcp.Tool{
 		{Name: "read_file", OutputSchema: schema, Meta: mcp.Meta{"keep": "metadata"}},
-		{Name: "shell"}, {Name: "skills"}, {Name: "import_attachment"}, {Name: "show_changes"},
+		{Name: "shell"}, {Name: "skills"}, {Name: "file_transfer"}, {Name: "show_changes"},
 	}}
 	before := mustContractJSON(t, original)
 	next := func(context.Context, string, mcp.Request) (mcp.Result, error) { return original, nil }
@@ -184,8 +184,8 @@ func TestToolContractsListCopiesAndAnnotations(t *testing.T) {
 			index                               int
 			read, destructive, idempotent, open bool
 		}{
-			// shell, skills, import_attachment, show_changes
-			{1, false, true, false, true}, {2, true, false, true, false}, {3, false, false, false, true}, {4, false, false, false, false},
+			// shell, skills, file_transfer, show_changes
+			{1, false, true, false, true}, {2, true, false, true, false}, {3, false, true, false, true}, {4, false, false, false, false},
 		} {
 			a := got.Tools[tc.index].Annotations
 			if a == nil || a.ReadOnlyHint != tc.read || a.DestructiveHint == nil || *a.DestructiveHint != tc.destructive || a.IdempotentHint != tc.idempotent || a.OpenWorldHint == nil || *a.OpenWorldHint != tc.open {
@@ -235,15 +235,14 @@ func TestToolContractsAnnotationsModeTrustedAndDynamic(t *testing.T) {
 
 	// One representative per shape of the v2 annotation table.
 	honest := map[string]want{
-		"shell":             {read: false, destructive: true, idempotent: false, open: true},
-		"edit_file":         {read: false, destructive: true, idempotent: false, open: false},
-		"mcp":               {read: false, destructive: true, idempotent: false, open: true},
-		"file_transfer":     {read: false, destructive: true, idempotent: false, open: true},
-		"read_file":         {read: true, destructive: false, idempotent: true, open: false},
-		"settings":          {read: false, destructive: true, idempotent: true, open: false},
-		"task_state":        {read: false, destructive: true, idempotent: true, open: false},
-		"show_changes":      {read: false, destructive: false, idempotent: false, open: false},
-		"import_attachment": {read: false, destructive: false, idempotent: false, open: true},
+		"shell":         {read: false, destructive: true, idempotent: false, open: true},
+		"edit_file":     {read: false, destructive: true, idempotent: false, open: false},
+		"mcp":           {read: false, destructive: true, idempotent: false, open: true},
+		"file_transfer": {read: false, destructive: true, idempotent: false, open: true},
+		"read_file":     {read: true, destructive: false, idempotent: true, open: false},
+		"settings":      {read: false, destructive: true, idempotent: true, open: false},
+		"task_state":    {read: false, destructive: true, idempotent: true, open: false},
+		"show_changes":  {read: false, destructive: false, idempotent: false, open: false},
 	}
 	assert("default mode", honest)
 
@@ -452,11 +451,11 @@ func TestToolContractsDispatcherRoundTrip(t *testing.T) {
 	}
 }
 
-// TestToolContractsHostImportNestedAndLegacy pins the two halves the v2 surface
-// split the old union into: import_attachment is the only tool that declares a
-// host file parameter and takes one strict native object, while
-// file_transfer(action=import) keeps the portable "staged:<name>" form.
-func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
+// TestToolContractsFileTransferImport pins the only import entry:
+// file_transfer(action=import) takes either a native file object or the
+// portable "staged:<name>" reference, validates the union in the handler, and
+// never publishes a host file parameter for it.
+func TestToolContractsFileTransferImport(t *testing.T) {
 	root := t.TempDir()
 	state := t.TempDir()
 	app := &App{config: &ConfigStore{cfg: Config{WorkRoot: root, StateDir: state, MaxFileBytes: 1 << 20}}}
@@ -471,7 +470,6 @@ func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
 	})}
 	t.Cleanup(func() { attachmentHTTP = oldHTTP })
 	server := mcp.NewServer(&mcp.Implementation{Name: "import-contract", Version: "1"}, nil)
-	app.registerImportAttachment(server)
 	app.registerFileTransfer(server)
 	server.AddReceivingMiddleware(toolContractsMiddleware)
 	cs := contractClient(t, server)
@@ -479,38 +477,22 @@ func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sawAttachment, sawTransfer bool
-	for _, tool := range listed.Tools {
-		switch tool.Name {
-		case "import_attachment":
-			sawAttachment = true
-			if _, present := tool.Meta["openai/fileParams"]; !present {
-				t.Errorf("import_attachment lost its host file parameter: %v", tool.Meta)
-			}
-			input := contractJSON(t, tool.InputSchema)
-			properties, _ := input["properties"].(map[string]any)
-			file, _ := properties["file"].(map[string]any)
-			// One strict object, never an object-or-string union: the union is
-			// exactly what a chat host rejects.
-			if options, _ := file["oneOf"].([]any); len(options) != 0 {
-				t.Errorf("import_attachment advertises a compatibility union: %v", file)
-			}
-			if file["type"] != "object" || file["additionalProperties"] != false {
-				t.Errorf("native file schema is not strict: %v", file)
-			}
-			if !reflect.DeepEqual(file["required"], []any{"download_url", "file_id"}) {
-				t.Errorf("native file required set = %v", file["required"])
-			}
-		case "file_transfer":
-			sawTransfer = true
-			if _, present := tool.Meta["openai/fileParams"]; present {
-				t.Errorf("portable transfer tool advertised a host file parameter: %v", tool.Meta)
-			}
+	if len(listed.Tools) != 1 || listed.Tools[0].Name != "file_transfer" {
+		t.Fatalf("catalogue = %+v, want file_transfer alone", listed.Tools)
+	}
+	if want := v2ToolMetaKeys["file_transfer"]; len(listed.Tools[0].Meta) != len(want) {
+		t.Errorf("file_transfer metadata = %v, want keys %v", listed.Tools[0].Meta, want)
+	}
+	import_ := func(file any, path string) *mcp.CallToolResult {
+		t.Helper()
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "import", "file": file, "path": path, "scope": "contract-task"}})
+		if err != nil {
+			t.Fatalf("transport error: %v", err)
 		}
+		return res
 	}
-	if !sawAttachment || !sawTransfer {
-		t.Fatalf("catalogue missing a tool: attachment=%t transfer=%t", sawAttachment, sawTransfer)
-	}
+	// Malformed native objects and staged references, unsafe URLs and control
+	// characters are all refused before any download starts.
 	for i, file := range []any{
 		map[string]any{"download_url": "https://files.example.com/a"},
 		map[string]any{"download_url": "https://files.example.com/a", "file_id": ""},
@@ -518,36 +500,22 @@ func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
 		map[string]any{"download_url": 7, "file_id": "id"},
 		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "extra": "reject"},
 		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "mime_type": nil},
+		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "file_name": "\n"},
 		map[string]any{"download_url": "https://127.0.0.1/private", "file_id": "id"},
 		map[string]any{"download_url": "http://files.example.com/a", "file_id": "id"},
-		nil, 7, []any{"no"},
+		"file-private-id", "staged:../../escape", nil, 7, []any{"no"},
 	} {
-		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_attachment", Arguments: map[string]any{"file": file, "path": "incoming.txt", "scope": "contract-task"}})
-		if err != nil || !res.IsError {
-			t.Errorf("invalid nested file %d accepted: %v %+v", i, err, res)
-		}
-	}
-	// The portable half still refuses a malformed staged reference, and it is
-	// also the half that validates every native field for control characters
-	// (import_attachment only bounds file_name's length, which is cosmetic).
-	for i, file := range []any{
-		"file-private-id", "staged:../../escape", nil, 7,
-		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "file_name": "\n"},
-		map[string]any{"download_url": "https://files.example.com/a", "file_id": "id", "extra": "reject"},
-		map[string]any{"download_url": "https://127.0.0.1/private", "file_id": "id"},
-	} {
-		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "import", "file": file, "path": "portable.txt"}})
-		if err != nil || !res.IsError {
-			t.Errorf("invalid portable file %d accepted: %v %+v", i, err, res)
+		if res := import_(file, "incoming.txt"); !res.IsError {
+			t.Errorf("invalid file %d accepted: %+v", i, res)
 		}
 	}
 	if downloads != 0 {
 		t.Fatalf("invalid inputs triggered %d downloads", downloads)
 	}
 	file := map[string]any{"download_url": "https://files.example.com/a?sig=fixture", "file_id": "fixture-id", "file_name": "attached.txt", "mime_type": "text/plain"}
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_attachment", Arguments: map[string]any{"file": file, "path": "incoming.txt", "scope": "contract-task"}})
-	if err != nil || res.IsError {
-		t.Fatalf("native object import failed: %v %+v", err, res)
+	res := import_(file, "incoming.txt")
+	if res.IsError {
+		t.Fatalf("native object import failed: %s", toolText(res))
 	}
 	if obj := contractJSON(t, res.StructuredContent); obj["source"] != "openai_file" || obj["mimeType"] != "text/plain" || obj["bytes"] != float64(12) {
 		t.Errorf("native receipt lost: %v", obj)
@@ -555,9 +523,8 @@ func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(root, "incoming.txt")); err != nil || string(got) != "native bytes" {
 		t.Errorf("native bytes not published: %q %v", got, err)
 	}
-	res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "import_attachment", Arguments: map[string]any{"file": file, "path": "incoming.txt", "scope": "contract-task"}})
-	if err != nil || !res.IsError || downloads != 1 {
-		t.Errorf("native import overwrote or redownloaded destination: %v %+v downloads=%d", err, res, downloads)
+	if res := import_(file, "incoming.txt"); !res.IsError || downloads != 1 {
+		t.Errorf("native import overwrote or redownloaded destination: %+v downloads=%d", res, downloads)
 	}
 	if err := os.MkdirAll(filepath.Join(state, "staged"), 0700); err != nil {
 		t.Fatal(err)
@@ -565,9 +532,9 @@ func TestToolContractsHostImportNestedAndLegacy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, "staged", "fixture"), []byte("staged bytes"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "import", "file": "staged:fixture", "path": "portable.txt"}})
-	if err != nil || res.IsError || contractJSON(t, res.StructuredContent)["source"] != "staged_transfer" || downloads != 1 {
-		t.Errorf("staged import regressed: %v %+v", err, res)
+	res = import_("staged:fixture", "portable.txt")
+	if res.IsError || contractJSON(t, res.StructuredContent)["source"] != "staged_transfer" || downloads != 1 {
+		t.Errorf("staged import regressed: %+v", res)
 	}
 }
 

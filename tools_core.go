@@ -184,6 +184,9 @@ func (a *App) rememberNote(ctx context.Context, req *mcp.CallToolRequest, in Not
 			return err
 		}
 		out = TextOut{"task-local note stored"}
+		if in.Value == "" {
+			out = TextOut{"task-local note deleted"}
+		}
 		return nil
 	})
 	return out, err

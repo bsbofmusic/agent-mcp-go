@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,33 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// binarySampleBytes is the prefix read_file inspects before it returns text.
+// 8 KiB is the size of Git's own binary probe (buffer_is_binary reads 8000
+// bytes looking for NUL).
+const binarySampleBytes = 8 << 10
+
+// looksBinary reports whether a file prefix is binary content rather than
+// text. A NUL byte decides it on its own, as in Git. Without one, the prefix
+// is binary when more than 30% of its bytes are control characters that text
+// does not use: every C0 control except tab, newline, vertical tab, form feed,
+// carriage return, backspace and ESC (ANSI colour), plus DEL. The ratio is the
+// conservative one-third rule of Perl's -T/-B file test, so text carrying a
+// few stray control bytes still reads; bytes >= 0x80 are never counted, so
+// UTF-8 and legacy 8-bit text are unaffected.
+func looksBinary(sample []byte) bool {
+	odd := 0
+	for _, b := range sample {
+		switch {
+		case b == 0:
+			return true
+		case b == '\t', b == '\n', b == '\v', b == '\f', b == '\r', b == '\b', b == 0x1b:
+		case b < 0x20, b == 0x7f:
+			odd++
+		}
+	}
+	return odd*10 > len(sample)*3
+}
 
 func (a *App) readFileWindow(ctx context.Context, in ReadInput) (*mcp.CallToolResult, TextOut, error) {
 	c := a.config.Get()
@@ -43,7 +71,16 @@ func (a *App) readFileWindow(ctx context.Context, in ReadInput) (*mcp.CallToolRe
 		return nil, TextOut{}, errors.New("read_file requires a regular file")
 	}
 	logRequestPhase(ctx, "file_read")
-	r := bufio.NewScanner(f)
+	sample := make([]byte, binarySampleBytes)
+	n, err := io.ReadFull(f, sample)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, TextOut{}, err
+	}
+	sample = sample[:n]
+	if looksBinary(sample) {
+		return nil, TextOut{}, fmt.Errorf("%s is binary content (NUL or control bytes in its first 8 KiB) and read_file returns text only; fetch the bytes with file_transfer(action=export) or file_transfer(action=prepare, direction=download). Images with an image extension are returned as image blocks", path)
+	}
+	r := bufio.NewScanner(io.MultiReader(bytes.NewReader(sample), f))
 	r.Buffer(make([]byte, 4096), 4*1024*1024)
 	var b strings.Builder
 	last := in.Offset

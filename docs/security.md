@@ -30,13 +30,17 @@ Redirect URIs are validated before anything is issued. The authorization endpoin
 
 Refresh tokens deliberately do not rotate, matching hosted-client expectations. Both TTLs default to `0`, meaning the server never expires an access or refresh token on its own; a stolen token therefore stays valid until an operator revokes it. That is the deliberate trade: an unattended hosted client never loses its connection to an aged-out credential, and revocation — not expiry — is the security control. Revoke through `/oauth/revoke` (an access token or the refresh token that issued it), replace `oauth/state.json` while AMG is stopped, or set a positive `access_token_ttl_seconds` / `refresh_token_ttl_days` when a bounded lifetime is required. Because the never-expiring default removes the only automatic cleanup, treat `oauth/state.json` as a credential store: it is `0600`, it holds digests only, and the consent password (the owner Bearer token) is never written there. Access tokens, refresh tokens, and dynamic clients are capped (512/256/128) and expired entries — when a positive TTL is configured — are swept on each request.
 
-`/healthz` is unauthenticated and returns `ok\n`. It does not inspect authorization or establish end-to-end MCP health.
+`/healthz` is unauthenticated and returns `ok\n` with an `X-AMG-Version` header naming the build. It does not inspect authorization or establish end-to-end MCP health. The version header lets anyone who can reach the endpoint learn which release runs; keep `/healthz` off public ingress if that matters for your deployment.
 
 ## Transfer URLs are credentials
 
 Authenticated tools can issue upload/download URLs with **160-bit random identifiers** and a **20-minute lifetime**. Requests to these capability URLs do not require the MCP Bearer header. Anyone with a live URL can exercise the authority granted by that URL until expiry; protect the entire URL as a secret.
 
 Avoid logging `/transfer/` paths in public analytics or access logs, and use HTTPS remotely. Tokens/tickets are process-local and do not survive restart. Uploads default to no-clobber; explicit `overwrite=true` permits replacement. Limits apply at AMG and may also apply at the proxy or client.
+
+## File import fetches public HTTPS only
+
+`file_transfer action=import` with a file object makes one outbound HTTPS GET to its `download_url`. It does not verify who issued the URL and keeps no domain allowlist; the defense is against reaching internal services. The URL must use `https` on port 443 without user info or a fragment, and the host must not be `localhost` or an address that is private, loopback, link-local (including cloud metadata such as `169.254.169.254`), CGNAT, documentation, benchmarking or otherwise reserved. The address check runs again on the IP actually dialed and on each of at most five redirects, the `Referer` header is dropped on redirect, no proxy, cookie or caller credential is used, and the body is bounded by `max_file_bytes`. The destination must be a new path inside `work_root`.
 
 ## Scope and concurrency limits
 

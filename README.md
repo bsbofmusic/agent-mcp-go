@@ -8,7 +8,7 @@
 
 ![AMG architecture: compatible MCP agents connect to the standalone core, with open extension contracts for Skills, external MCP routes, and workspace memory](assets/amg-open-architecture.svg)
 
-[Quick start](#quick-start) · [Core pillars](#why-amg) · [13 tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [v2.0.2 Release Notes](docs/releases/v2.0.2.md)
+[Quick start](#quick-start) · [Core pillars](#why-amg) · [12 tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [Release Notes](https://github.com/bsbofmusic/agent-mcp-go/releases/latest)
 
 ## Why AMG
 
@@ -25,9 +25,9 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
    - **Multi-agent concurrency with scope isolation:** Multiple agents can hit one server simultaneously. Per-scope locking isolates task plans, notes, and handover checkpoints (`scope`); per-repository locking and per-scope Git refs isolate change reviews; `git worktree` support keeps parallel code edits collision-free.
 
 3. **Full-Powered Execution, Hardened for Production**
-   - **13 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer`, `import_attachment` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, chunked transfers up to 300 MiB (16 MiB PATCH chunks, server-side SHA-256, no-clobber default), and the MCP Review UI all live behind those 13 names.
+   - **12 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, chunked transfers up to 300 MiB (16 MiB PATCH chunks, server-side SHA-256, no-clobber default), and the MCP Review UI all live behind those 13 names.
    - **Zero-friction hosted client sign-in:** Built-in OAuth 2.1 server whose access and refresh tokens never expire server-side by default (both TTLs default to `0`; a positive TTL remains available as an optional limit), non-rotating refresh tokens, a one-year `expires_in` compatibility hint so no client invents a short lifetime of its own, CORS preflight support, and configurable `annotations_mode` (`default` semantic hints vs. `trusted` low-friction mode for private single-owner hosts) so browser clients like Gemini Web connect with empty Client ID/Secret and run smoothly.
-   - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; bounded review baselines (`review_baseline_timeout_seconds` and `review_baseline_skip_paths`) degrade cleanly to `HEAD^{tree}` on multi-gigabyte repositories instead of stalling; concurrent shell calls no longer queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart. The surface is exactly these 13 directly registered tools — there is no second, legacy surface to switch between and no runtime tool-surface switch; rolling back means running the previous binary or Nix generation.
+   - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; bounded review baselines (`review_baseline_timeout_seconds` and `review_baseline_skip_paths`) degrade cleanly to `HEAD^{tree}` on multi-gigabyte repositories instead of stalling; concurrent shell calls no longer queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart. The surface is exactly these 12 directly registered tools — there is no second, legacy surface to switch between and no runtime tool-surface switch; rolling back means running the previous binary or Nix generation.
 
 ## Public modules and native capabilities
 
@@ -51,16 +51,16 @@ AMG is built on public wheels, not on reimplementations. Every row below is eith
 
 **Dynamic public consumption.** Two integrations are discovered at runtime, not vendored: the **Skills Manager** library through the `skills_root` directory contract, and **AgentGateway**-owned MCP routes through the `shared_mcp_bin` stdio adapter contract. AMG holds no copy of either catalogue and no index of them.
 
-**Version truth is `go.mod`, and only `go.mod`.** This README lists modules and responsibilities on purpose and carries no version numbers, so the documentation cannot drift from the dependency graph. Before every release the maintainer runs `go list -m -u` and moves each direct module to its latest stable version, recording the frozen snapshot in the changelog and release notes; see [`docs/releases/v2.0.2.md`](docs/releases/v2.0.2.md) for the current one. When a public module covers a capability adequately, AMG takes the upgrade instead of growing a local fork.
+**Version truth is `go.mod`, and only `go.mod`.** This README lists modules and responsibilities on purpose and carries no version numbers, so the documentation cannot drift from the dependency graph. Before every release the maintainer runs `go list -m -u` and moves each direct module to its latest stable version, recording the frozen snapshot in the changelog and release notes; see the [latest release notes](https://github.com/bsbofmusic/agent-mcp-go/releases/latest) for the current one. When a public module covers a capability adequately, AMG takes the upgrade instead of growing a local fork.
 
 ## Full-powered workspace capabilities
 
-AMG advertises 13 tools, each registered directly with its own handler. There is no projection layer and no second surface to switch between:
+AMG advertises 12 tools, each registered directly with its own handler. There is no projection layer and no second surface to switch between. The running server reports its own version in the first line of `brief(sections=config)` and in the `X-AMG-Version` header of `/healthz`; `tools/list` is the live surface:
 
 | Tool | Covers | Highlights |
 | --- | --- | --- |
 | `shell` | exec, stdin, stop, argv | POSIX shell execution, configurable yield windows, resumable background sessions, Ctrl-C / process-group termination, direct argv binary execution |
-| `read_file` | text, image | Line-bounded numbered reads and native MCP image blocks, chosen from the file itself |
+| `read_file` | text, image | Line-bounded numbered reads and native MCP image blocks, chosen by extension; binary content under a text name is refused with an error |
 | `edit_file` | write, patch | Atomic whole-file write, surgical multi-file patch with rollback, `dry_run` preflight |
 | `find` | list, tree, glob | `os.OpenRoot` confinement, gitignore-aware, generated/vendor directories skipped |
 | `search` | grep | Regex search with include glob, case folding, context lines and bounded results |
@@ -69,11 +69,10 @@ AMG advertises 13 tools, each registered directly with its own handler. There is
 | `mcp` | sources, tools, schema, call | Live upstream MCP module discovery and native result passthrough; no second registry |
 | `brief` | brief, env, project, saved, config, notes, time | One read-only status entry, sectioned so the full catalogue is paid only on request |
 | `task_state` | plan, notes | Per-scope serialized task scratch; 30-day automatic cleanup for anonymous sessions |
-| `file_transfer` | prepare, export, import | Capability-URL HTTP upload/download up to `max_file_bytes` (300 MiB default), 16 MiB PATCH chunks, server-side SHA-256, no-clobber default (`409` unless `overwrite=true`) |
-| `import_attachment` | host attachment | The only entry declaring `openai/fileParams`, with a strict object schema |
+| `file_transfer` | prepare, export, import | Capability-URL HTTP upload/download up to `max_file_bytes` (300 MiB default), 16 MiB PATCH chunks, server-side SHA-256, no-clobber default (`409` unless `overwrite=true`); `import` fetches a file object's public HTTPS URL (private, loopback, link-local and reserved addresses refused) or a `staged:<name>` file |
 | `settings` | hot tuning | Every tunable limit with `reset`, read back through `brief(sections=config)` |
 
-These 13 tools are registered directly, each with its own handler — there is no projection layer and no legacy alias surface. Older tool names such as `exec_command`, `apply_patch`, or `get_agent_brief` are gone; their capabilities live inside the tools above. Rolling back a release means deploying the previous binary or Nix generation, not flipping a runtime switch.
+These 12 tools are registered directly, each with its own handler — there is no projection layer and no legacy alias surface. Older tool names such as `exec_command`, `apply_patch`, or `get_agent_brief` are gone; their capabilities live inside the tools above. Rolling back a release means deploying the previous binary or Nix generation, not flipping a runtime switch.
 
 ## Bundled agent Skill
 
@@ -104,13 +103,16 @@ AMG does not install, bundle, or manage these providers. Leaving `skills_root` e
 ### 1. Download and verify
 
 ```sh
-mkdir amg-v2.0.2
-cd amg-v2.0.2
-release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.2
-curl -fLO "$release/agent-mcp-go-v2.0.2-linux-amd64.tar.gz"
+# Resolve the newest published release; GitHub redirects /releases/latest to its tag.
+tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/bsbofmusic/agent-mcp-go/releases/latest)
+tag=${tag##*/}
+mkdir "amg-$tag"
+cd "amg-$tag"
+release="https://github.com/bsbofmusic/agent-mcp-go/releases/download/$tag"
+curl -fLO "$release/agent-mcp-go-$tag-linux-amd64.tar.gz"
 curl -fLO "$release/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-tar -xzf agent-mcp-go-v2.0.2-linux-amd64.tar.gz
+tar -xzf "agent-mcp-go-$tag-linux-amd64.tar.gz"
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
 
@@ -194,7 +196,7 @@ For persistent background operation with cgroup memory guardrails (`MemoryHigh=4
 - **Use a dedicated subdomain (such as `https://amg.<your-domain>`), never a subpath:** OAuth discovery (`/.well-known/*`) and authorization endpoints (`/oauth/*`) must live at the origin root (`/`). Mounting AMG under a path prefix breaks standard RFC 9728/8414 discovery and `Origin` checks. A dedicated subdomain also isolates TLS, CORS, and proxy timeouts from other web apps.
 - **Reverse proxy and CDN settings:** Terminate valid public TLS on the subdomain, disable response buffering, set proxy read timeouts to 600s-900s for long commands/transfers, and forward `Host`, `Authorization`, `Accept`, `Origin`, `Sec-Fetch-Site`, and `Mcp-Session-Id` untouched. If using Cloudflare, prefer DNS-only (gray cloud) or ensure WAF/Bot Fight Mode does not challenge `/.well-known/*`, `/oauth/register`, or `/mcp/stateless`.
 - **Consent passkey, `trusted` mode, and explicit `scope`:** Allow browser popups for `gemini.google.com` and enter your local `mcp-token` (raw `<token>` or `Bearer <token>`) on AMG's consent page, not your Google password. On private single-owner hosts, set `"annotations_mode": "trusted"` to avoid repetitive per-call approval popups. In Gemini Web, select `@<App Name>` from the `@` menu when starting a task, and pass an explicit `scope` parameter when sharing `task_state` (`plan`/`note`) or `show_changes` state across stateless turns.
-- **Large file transfers (`file_transfer action=prepare`, up to 300 MiB+):** Gemini Web does not push ChatGPT-style attachment objects to `import_attachment`, and does not surface MCP file resources returned by `file_transfer action=export`. To exchange files automatically between Gemini's sandbox and your host, enable network access for Gemini's remote computer in Gemini settings so the sandbox can `PUT`/`PATCH` and `GET` directly against `file_transfer` capability URLs.
+- **Large file transfers (`file_transfer action=prepare`, up to 300 MiB+):** Gemini Web does not push ChatGPT-style attachment objects to `file_transfer action=import`, and does not surface MCP file resources returned by `file_transfer action=export`. To exchange files automatically between Gemini's sandbox and your host, enable network access for Gemini's remote computer in Gemini settings so the sandbox can `PUT`/`PATCH` and `GET` directly against `file_transfer` capability URLs.
 
 See [Gemini Web and OAuth clients](docs/integrations.md#gemini-web-and-oauth-clients) for full setup details and [Gemini repeated tool confirmations](docs/integrations.md#gemini-repeated-tool-confirmations) for host-side approval settings.
 
@@ -221,7 +223,7 @@ Opt-in live integration tests require `AGENT_MCP_GO_CONFIG` pointing to a dispos
 - [Configuration reference](docs/configuration.md): all fields, OAuth 2.1 options, resource limits, and systemd unit setup.
 - [Client & ecosystem integrations](docs/integrations.md): Gemini Web, Claude Web, ChatGPT, local Skills, shared MCP CLI contract, and scope continuity.
 - [Security model](docs/security.md): OS confinement, token handling, capability transfer URLs, and concurrency bounds.
-- [Changelog](CHANGELOG.md) and [v2.0.2 release notes](docs/releases/v2.0.2.md).
+- [Changelog](CHANGELOG.md) and [release notes](https://github.com/bsbofmusic/agent-mcp-go/releases/latest).
 
 ## License and acknowledgments
 

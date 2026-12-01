@@ -86,7 +86,7 @@ func TestStatelessMCPCompatibilityAndAuth(t *testing.T) {
 			}
 		}
 	}
-	assertAttachmentCatalog(t, catalog)
+	assertToolMetaKeys(t, catalog)
 	review, _ := json.Marshal(catalog["show_changes"])
 	if !containsAll(string(review), reviewUIURI, "resourceUri") {
 		t.Fatal("review did not advertise its MCP Apps resource")

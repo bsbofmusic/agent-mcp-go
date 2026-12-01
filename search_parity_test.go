@@ -158,16 +158,13 @@ func TestSearchGlobSupportsUpstreamGlobSyntax(t *testing.T) {
 	}
 }
 
-func TestSearchGlobRejectsInvalidPatternAsNoMatch(t *testing.T) {
+func TestSearchGlobRejectsInvalidPattern(t *testing.T) {
 	app, _, _ := testApp(t)
 	root := app.config.Get().WorkRoot
 	writeTreeFixture(t, root, "a.go", "x")
 	out, e := app.globFiles(context.Background(), GlobInput{Pattern: "src/[unclosed"})
-	if e != nil {
-		t.Fatalf("an unparseable pattern must not fail the call: %v", e)
-	}
-	if strings.TrimSpace(out.Output) != "No files found matching pattern." {
-		t.Fatalf("invalid pattern must report no match: %q", out.Output)
+	if e == nil || !strings.Contains(e.Error(), "invalid glob pattern") {
+		t.Fatalf("an unparseable pattern must fail the call, got %q %v", out.Output, e)
 	}
 }
 

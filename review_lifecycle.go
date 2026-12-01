@@ -311,10 +311,6 @@ func reviewToolTargets(tool string, args map[string]any) (directories []string, 
 				directories = []string{filepath.Dir(text("path"))}
 			}
 		}
-	case "import_attachment":
-		if text("path") != "" {
-			directories = []string{filepath.Dir(text("path"))}
-		}
 	case "shell":
 		// exec and argv both mutate whatever the command touches; the merged
 		// tool's action names the mode, so both map to a long-running call.

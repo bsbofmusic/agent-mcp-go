@@ -210,6 +210,11 @@ func (a *App) reviewChanges(ctx context.Context, req *mcp.CallToolRequest, in Sh
 		applyReviewStatuses(payload.Files, names.Output)
 	}
 	summary := fmt.Sprintf("%d files changed (+%d -%d, %d binary) since %s.\n", payload.Summary.Files, payload.Summary.Additions, payload.Summary.Deletions, payload.Summary.BinaryFiles, since)
+	// The changed paths belong to the summary, so a caller that skips the
+	// patch (include_patch=false) still learns which files moved.
+	for _, file := range payload.Files {
+		summary += reviewFileLine(file)
+	}
 	if scopeMissing {
 		summary += "No task scope was resolved, so no last-review checkpoint exists: this diff uses the project baseline (HEAD at the first captured change) only. Pass an explicit scope to keep a checkpoint across reconnects.\n"
 	}
@@ -239,6 +244,19 @@ func (a *App) reviewChanges(ctx context.Context, req *mcp.CallToolRequest, in Sh
 		}
 	}
 	return out, payload, nil
+}
+
+// reviewFileLine renders one changed path of the summary: its status, the path
+// (old -> new for a rename) and the line counts, or "binary".
+func reviewFileLine(file reviewFile) string {
+	path := file.Path
+	if file.PreviousPath != "" {
+		path = file.PreviousPath + " -> " + file.Path
+	}
+	if file.Binary || file.Additions == nil || file.Deletions == nil {
+		return fmt.Sprintf("- %s %s (binary)\n", file.Status, path)
+	}
+	return fmt.Sprintf("- %s %s (+%d -%d)\n", file.Status, path, *file.Additions, *file.Deletions)
 }
 
 func (a *App) legacyReviewTree(ctx context.Context, repo, state string) string {

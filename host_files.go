@@ -26,9 +26,11 @@ type ChatGPTFile struct {
 	FileName    string `json:"file_name,omitempty"`
 }
 
+// ChatGPTImportInput is the validated native file object that
+// file_transfer(action=import) hands to importChatGPTFile.
 type ChatGPTImportInput struct {
-	File  ChatGPTFile `json:"file" jsonschema:"The file attached to this ChatGPT conversation, supplied by ChatGPT."`
-	Path  string      `json:"path" jsonschema:"New destination within the workspace. Existing files are preserved."`
+	File  ChatGPTFile `json:"file"`
+	Path  string      `json:"path"`
 	Scope string      `json:"scope,omitempty"`
 }
 

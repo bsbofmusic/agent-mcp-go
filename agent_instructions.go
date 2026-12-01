@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -74,6 +75,57 @@ func (a *App) refreshInstructionsMiddleware(next mcp.MethodHandler) mcp.MethodHa
 // the 64 KB full Skills catalogue on every reconnect.
 var briefSections = []string{"identity", "skills", "project", "bootstrap", "saved"}
 
+// briefSectionNames is every section brief(sections=...) accepts, besides
+// "all" (the five document sections above). config, notes and time are
+// rendered on their own, so each must be requested alone.
+var (
+	briefSectionNames       = []string{"identity", "skills", "project", "bootstrap", "saved", "config", "notes", "time"}
+	briefStandaloneSections = []string{"config", "notes", "time"}
+)
+
+// validateBriefSections rejects every request parseBriefSections would turn
+// into a silently missing section or an empty response.
+func validateBriefSections(raw string) error {
+	seen := map[string]bool{}
+	for _, part := range strings.Split(strings.ToLower(raw), ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if part != "all" && !slices.Contains(briefSectionNames, part) {
+			return fmt.Errorf("brief sections: unknown section %q; legal values are %s, or all", part, strings.Join(briefSectionNames, ", "))
+		}
+		seen[part] = true
+	}
+	if len(seen) == 0 {
+		return fmt.Errorf("brief sections %q names no section; legal values are %s, or all", raw, strings.Join(briefSectionNames, ", "))
+	}
+	if len(seen) > 1 {
+		for _, name := range briefStandaloneSections {
+			if seen[name] {
+				return fmt.Errorf("brief sections: %s must be requested alone, got %q", name, raw)
+			}
+		}
+	}
+	return nil
+}
+
+// capBriefBytes enforces max_bytes on the whole rendered brief. A longer
+// response is cut on a UTF-8 boundary and ends with a marker that fits inside
+// the same budget; a budget smaller than the marker gets the cut text alone.
+func capBriefBytes(text string, maxBytes int) string {
+	if maxBytes <= 0 || len(text) <= maxBytes {
+		return text
+	}
+	marker := fmt.Sprintf("\n[brief truncated to max_bytes=%d]\n", maxBytes)
+	if len(marker) > maxBytes {
+		clipped, _ := truncateUTF8(text, maxBytes)
+		return clipped
+	}
+	clipped, _ := truncateUTF8(text, maxBytes-len(marker))
+	return clipped + marker
+}
+
 func parseBriefSections(raw string) map[string]bool {
 	selected := map[string]bool{}
 	for _, part := range strings.Split(strings.ToLower(raw), ",") {
@@ -95,9 +147,12 @@ func (a *App) buildAgentInstructions() string {
 }
 
 // buildAgentBrief renders the on-demand brief. sections selects which blocks
-// are included, maxBytes overrides the Skills block budget (<=0 keeps
-// max_output_bytes), and saved carries the caller's already-rendered task
-// state so this stays one function for both initialize and brief.
+// are included, maxBytes > 0 is the byte budget of the whole response (the
+// Skills block gets what the earlier sections and its own title leave; <=0
+// bounds the Skills block by max_output_bytes), and saved carries the
+// caller's already-rendered task state so this stays one function for both
+// initialize and brief. The caller still applies capBriefBytes, because the
+// sections before the Skills block are not budgeted themselves.
 func (a *App) buildAgentBrief(sections map[string]bool, maxBytes int, saved, directory string) string {
 	cfg := a.config.Get()
 	var out strings.Builder
@@ -129,9 +184,11 @@ func (a *App) buildAgentBrief(sections map[string]bool, maxBytes int, saved, dir
 		out.WriteString(skillsNotConfiguredNotice)
 		return strings.TrimLeft(out.String(), "\n")
 	}
-	budget := maxBytes
-	if budget <= 0 {
-		budget = cfg.MaxOutputBytes
+	budget := cfg.MaxOutputBytes
+	if maxBytes > 0 {
+		// Everything already written, this section's title included, is
+		// charged against the caller's budget first.
+		budget = maxBytes - out.Len()
 	}
 	skills, err := a.listCanonicalSkills("")
 	switch {
@@ -140,26 +197,39 @@ func (a *App) buildAgentBrief(sections map[string]bool, maxBytes int, saved, dir
 	case len(skills.Skills) == 0:
 		out.WriteString("No Skills found; use skills(action=list) when a matching owner is expected.\n")
 	default:
+		total := len(skills.Skills)
+		budgetNotice := func(included int) string {
+			return fmt.Sprintf("- [Catalogue preview: %d of %d; byte budget reached; call skills(action=list) for the complete inventory.]\n", included, total)
+		}
+		// The notice is part of the budget too: its widest form is reserved
+		// before every entry except the last, so a cut catalogue can always
+		// say that it was cut.
+		reserve := len(budgetNotice(total))
 		totalBytes, included := 0, 0
-		for _, sk := range skills.Skills {
+		for i, sk := range skills.Skills {
 			entry := fmt.Sprintf("- %s (user) — %s\n", sk.Name, sk.Description)
-			if totalBytes+len(entry) > budget {
+			need := len(entry)
+			if i < total-1 {
+				need += reserve
+			}
+			if totalBytes+need > budget {
 				break
 			}
 			out.WriteString(entry)
 			totalBytes += len(entry)
 			included++
 		}
-		if included < len(skills.Skills) {
+		if included < total {
 			var spine strings.Builder
 			for _, sk := range skills.Skills[included:] {
 				spine.WriteString("- " + sk.Name + "\n")
 			}
-			if totalBytes+spine.Len() <= budget {
+			spineNotice := fmt.Sprintf("- [Catalogue preview: %d of %d described; remaining names listed above. Call skills(action=list) for full descriptions.]\n", included, total)
+			if totalBytes+spine.Len()+len(spineNotice) <= budget {
 				out.WriteString(spine.String())
-				fmt.Fprintf(&out, "- [Catalogue preview: %d of %d described; remaining names listed above. Call skills(action=list) for full descriptions.]\n", included, len(skills.Skills))
+				out.WriteString(spineNotice)
 			} else {
-				fmt.Fprintf(&out, "- [Catalogue preview: %d of %d; max_output_bytes reached; call skills(action=list) for the complete inventory.]\n", included, len(skills.Skills))
+				out.WriteString(budgetNotice(included))
 			}
 		}
 	}

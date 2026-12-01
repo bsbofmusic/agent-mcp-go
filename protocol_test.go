@@ -69,7 +69,7 @@ func TestLiveMCPProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The live surface is the same thirteen merged tools the in-process tests
+	// The live surface is the same merged tool set the in-process tests
 	// assert; a live deployment that drifted from it would fail here.
 	names := make([]string, 0, len(listing.Tools))
 	for _, tool := range listing.Tools {
@@ -141,7 +141,7 @@ func TestLiveFullCatalogAndSharedMemory(t *testing.T) {
 		found[v.Name] = true
 	}
 	// The catalogue is a name set, not a count: a live deployment must serve
-	// exactly the thirteen merged tools and nothing else.
+	// exactly the merged tool set and nothing else.
 	for _, name := range mergedToolNames() {
 		if !found[name] {
 			t.Errorf("missing merged tool: %s", name)

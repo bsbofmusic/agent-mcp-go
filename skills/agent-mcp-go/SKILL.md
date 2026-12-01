@@ -2,7 +2,6 @@
 name: agent-mcp-go
 description: Use when a task needs to read or write files, run shell commands, review a Git diff, move a large file, or call a shared MCP route on a remote Linux host through an Agent MCP Go (AMG) server. Covers discovery-first usage, the merged action/mode tools, stateless scope handoff, and chunked transfer.
 metadata:
-  version: 2.0.0
   tags: [mcp, remote-host, shell, files, git, file-transfer, stateless]
 ---
 
@@ -14,9 +13,8 @@ AMG is one Go binary that exposes a **real remote Linux host** over MCP: files, 
 chunked transfers, Skills discovery and shared MCP routes. Not a simulator, container or sandbox:
 commands run as the ordinary non-root account that runs the server.
 
-The surface is **merged**: instead of dozens of `list_directory` / `grep` / `write_file` style tools,
-you get a smaller set, each with **one discriminator field** (`action` or `mode`) plus flat
-parameters. Pick the verb, then pass the parameters that verb accepts.
+The surface is **merged**: instead of one tool per verb, you get a smaller set, each with **one
+discriminator field** (`action` or `mode`) plus flat parameters. Pick the verb, then pass the parameters that verb accepts.
 
 **Core principle: discover the catalogue and its limits before you call anything.**
 
@@ -25,8 +23,11 @@ parameters. Pick the verb, then pass the parameters that verb accepts.
 | What you need | How to get it |
 |---|---|
 | The live tool list and exact input schema | `tools/list` — the only contract |
-| Current limits, defaults, ranges | `brief` with `sections=config` |
+| The running server version, current limits, defaults, ranges | `brief` with `sections=config`; its first line is `version=<running version>` |
 | Which Skill owns a workflow | `skills` with `action=list` |
+
+Check the runtime version with `brief(sections=config)`; check the live tool surface with `tools/list`.
+This document states neither, so it cannot fall behind the server you are connected to.
 
 There is **no fixed tool count and no fixed parameter list in this document**. Names, enum values
 and accepted arguments change between releases. A tool missing from `tools/list` is not something to
@@ -56,26 +57,29 @@ cover: builds, tests, `git`, long processes.
 safe choice for arguments with spaces or globs. Neither grants privilege.
 
 **`read_file`** — `{"path":"/srv/app/main.go","offset":0,"limit":200}`. No mode: `.png .jpg .jpeg
-.gif .webp .bmp` return an image block, everything else numbered text. `offset` is zero-based, text
-only.
+.gif .webp .bmp` return an image block, everything else numbered text. Binary content (a NUL byte
+or mostly control characters near the start) is refused with an error; fetch such a file with
+`file_transfer`. `offset` is zero-based, text only.
 
 **`edit_file`** — `{"mode":"write","path":"…","content":"…"}` replaces one file atomically and takes
-**complete** content, not a fragment. `{"mode":"patch","patch":"*** Begin Patch\n…\n*** End
+**complete** content, not a fragment; `"content":""` writes an empty file, while omitting `content`
+is an error. `{"mode":"patch","patch":"*** Begin Patch\n…\n*** End
 Patch\n","dry_run":true}` applies add/delete/update/move with preflight and best-effort rollback.
 `dry_run` exists **only** for `patch`.
 
 **`find`** — locate files without a shell. `{"mode":"list","path":"/srv/app"}` ·
 `{"mode":"tree","path":"…","depth":3}` · `{"mode":"glob","pattern":"**/*.go","path":"…"}`. Respects
-ignore rules and generated/vendor directories, so it beats `shell` + `ls`/`find`.
+ignore rules and generated/vendor directories, so it beats `shell` + `ls`/`find`. An invalid glob
+pattern is an error, never an empty result.
 
 **`search`** — regex over contents. `{"pattern":"func main","include":"*.go","context":2,
 "max_results":50}`; also `files_only`, `ignore_case`, `path`. Skips binary and ignored files. Prefer
 it over `grep` in a shell call.
 
 **`show_changes`** — reviewable diff since a baseline. `{"directory":"/srv/app","since":
-"last_review","advance":true,"scope":"app-review-2026-11"}`. `since` is `project_open` or
-`last_review`; `advance=true` moves the checkpoint after a successful review; `include_patch`
-controls whether the patch body is returned. **Without a `scope` there is no checkpoint** — the
+"last_review","advance":true,"scope":"app-review-2026-11"}`. `since` accepts only `project_open`
+or `last_review`; `advance=true` moves the checkpoint after a successful review; the summary always
+lists the changed paths, and `include_patch` controls whether the patch body follows. **Without a `scope` there is no checkpoint** — the
 result says so and diffs the project baseline. By design (see "Stateless clients").
 
 **`skills`** — search and read the catalogue. `{"action":"list","search":"release","limit":10,
@@ -92,24 +96,21 @@ invent a module, and never read "no tool found" as "no such capability exists".
 **`brief`** — the one read-only status entry. `{"sections":"identity,project,saved"}` ·
 `{"sections":"config"}` · `{"sections":"notes","prefix":"review."}` · `{"sections":"time"}`.
 `sections` is a comma-separated subset of `identity`, `skills`, `project`, `bootstrap`, `saved`,
-`config`, `notes`, `time`; the default is `identity,project,saved`. `max_bytes` caps the Skills
-block only. `config` reports live values, defaults and ranges.
+`config`, `notes`, `time`; the default is `identity,project,saved`. An unknown section is an
+error that lists the legal values, and `config`, `notes` and `time` are each requested alone.
+`max_bytes` caps the whole response, section titles included. `config` starts with the running
+version, then reports live values, defaults and ranges.
 
 **`task_state`** — scratch state, not long-term memory. `{"action":"plan","explanation":"…",
 "plan":[{"step":"read","status":"completed"},{"step":"patch","status":"in_progress"}],"scope":"…"}`
 · `{"action":"note","key":"review.baseline","value":"abc123","scope":"…"}`. `plan` **replaces** the
-plan; step status is `pending`, `in_progress` or `completed`; an empty `value` deletes the key. Read
-back with `brief sections=saved` or `sections=notes`.
+plan and `"plan":[]` clears it; step status is `pending`, `in_progress` or `completed`; an empty
+`value` deletes the key. Read back with `brief sections=saved` or `sections=notes`.
 
 **`file_transfer`** — move bytes. `{"action":"prepare","direction":"upload","path":"…",
 "overwrite":false}` · `{"action":"prepare","direction":"download","path":"…"}` ·
 `{"action":"export","path":"…"}` · `{"action":"import","path":"…","file":{"download_url":"…",
 "file_id":"…"}}`. No-clobber by default; `import` never overwrites. See "Large files".
-
-**`import_attachment`** — host-pushed attachment object. `{"file":{"download_url":"…",
-"file_id":"…","mime_type":"image/png","file_name":"shot.png"},"path":"…"}`. Separate from
-`file_transfer` because it declares the host attachment contract; `file` is a strict object with
-exactly those four fields, and the target path must not exist.
 
 **`settings`** — hot-update limits, no restart. `{"max_output_bytes":1048576}` ·
 `{"reset":true,"max_output_bytes":1048576}`. Omitted fields keep their value; `reset` restores every
@@ -119,7 +120,7 @@ tunable default **before** applying the rest. Out-of-range values are rejected, 
 ## Four high-leverage dynamic parameters
 
 1. **`brief` `sections` + `max_bytes`.** Never pull the whole catalogue "just in case". Ask for the
-   one section you need and cap the Skills block when you only need a few entries.
+   one section you need and cap the response when you only need a few entries.
 2. **`skills` `limit` + `compact`.** Names-only is usually enough to decide *whether* to read a
    body; then read one with `offset`/`max_lines` instead of loading a long document whole.
 3. **`edit_file` `dry_run`.** On `mode=patch`, preflight before writing — the cheapest way to catch
@@ -155,11 +156,14 @@ docs, issues and logs. Targets are no-clobber by default.
 current build), an MCP resource link the host may render. Use it when content must not change under
 you.
 
-**`import` — copy an authorized file object to a new path.** Never overwrites.
+**`import` — download a file object to a new path.** `file` is a host file object whose
+`download_url` must be public HTTPS (private, loopback, link-local and other reserved addresses are
+refused, also after DNS resolution and on every redirect; no credentials are forwarded), or a
+`"staged:<name>"` reference. Never overwrites.
 
 The SHA-256 is computed by the server and returned in the receipt; a client-supplied checksum is not
 accepted — compare the receipt. Legend: `prepare` is a resumable pipe to a path you name, `export` is
-an immutable checksummed artifact, `import` copies an authorized object in.
+an immutable checksummed artifact, `import` downloads one object in.
 
 ## Common pitfalls
 
@@ -167,8 +171,8 @@ an immutable checksummed artifact, `import` copies an authorized object in.
 - **`shell action=exec` may return a session instead of output.** Poll with `action=stdin`; repeating
   the original command starts a second one.
 - **`edit_file mode=write` does not support `dry_run`.** Only `mode=patch` has a preflight.
-- **`read_file` picks text vs image by extension.** Renaming a binary to `.txt` yields garbage text,
-  not an error.
+- **`read_file` picks text vs image by extension, then checks the bytes.** A binary file under a
+  text extension is an error, not garbage text; use `file_transfer` for it.
 - **Merged tools carry one annotation set — the worst mode they contain.** A read-only-looking name
   does not mean every action is read-only; never infer safety from the tool name.
 - **A missing tool is not a missing capability.** The catalogue is compact by design; a task that
@@ -195,7 +199,7 @@ an immutable checksummed artifact, `import` copies an authorized object in.
 | Need | Call |
 |---|---|
 | What tools exist? | `tools/list` |
-| What are the limits? | `brief {"sections":"config"}` |
+| Which version, what limits? | `brief {"sections":"config"}` |
 | Run a command | `shell {"action":"exec","cmd":"…"}` |
 | No shell parsing | `shell {"action":"argv","command":"…","args":[…]}` |
 | Read a file | `read_file {"path":"…"}` |

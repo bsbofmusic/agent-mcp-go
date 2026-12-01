@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The v2 surface is thirteen tools registered once, with no projection layer and
+// The v2 surface is a fixed set of tools registered once, with no projection layer and
 // no second profile. These tests pin what a host can actually observe: the
 // advertised name set, the input schema of each merged tool, the annotation
 // table, and the behaviour a call really produces.
@@ -24,8 +26,8 @@ import (
 // change in one place rather than a hard-coded count in a dozen tests.
 func mergedToolNames() []string {
 	names := []string{
-		"brief", "edit_file", "file_transfer", "find", "import_attachment", "mcp",
-		"read_file", "search", "settings", "shell", "show_changes", "skills", "task_state",
+		"brief", "edit_file", "file_transfer", "find", "mcp", "read_file",
+		"search", "settings", "shell", "show_changes", "skills", "task_state",
 	}
 	sort.Strings(names)
 	return names
@@ -53,7 +55,7 @@ func toolByName(t *testing.T, tools []map[string]any, name string) map[string]an
 }
 
 func TestV2CatalogShape(t *testing.T) {
-	app, srv, token := testApp(t)
+	_, srv, token := testApp(t)
 	tools := registeredTools(t, srv, token)
 
 	if got, want := sortedToolNames(tools), mergedToolNames(); strings.Join(got, ",") != strings.Join(want, ",") {
@@ -79,22 +81,122 @@ func TestV2CatalogShape(t *testing.T) {
 		}
 	}
 
-	// Host contracts survive: the MCP Apps review card and the ChatGPT
-	// attachment parameter. The merged transfer tool must not advertise
-	// fileParams, because its file argument is a compatibility union.
+	// Host contracts survive: the MCP Apps review card on show_changes, and
+	// no tool carries any other host metadata.
 	review, _ := json.Marshal(toolByName(t, tools, "show_changes"))
 	if !strings.Contains(string(review), reviewUIURI) {
 		t.Error("show_changes lost its MCP Apps resource URI")
 	}
-	attachment, _ := json.Marshal(toolByName(t, tools, "import_attachment"))
-	if !strings.Contains(string(attachment), "openai/fileParams") {
-		t.Error("import_attachment lost its host file parameter")
+	catalog := make(map[string]map[string]any, len(tools))
+	for _, tool := range tools {
+		name, _ := tool["name"].(string)
+		catalog[name] = tool
 	}
-	transfer, _ := json.Marshal(toolByName(t, tools, "file_transfer"))
-	if strings.Contains(string(transfer), "openai/fileParams") {
-		t.Error("file_transfer must not advertise openai/fileParams")
+	assertToolMetaKeys(t, catalog)
+}
+
+// v2ToolMetaKeys is the complete host metadata each tool publishes. A tool
+// absent from the map publishes none. Pinning the exact key set means a host
+// contract cannot reappear on the catalogue without this table changing.
+var v2ToolMetaKeys = map[string][]string{
+	"show_changes":  {"openai/outputTemplate", "ui"},
+	"file_transfer": {"openai/toolInvocation/invoked", "openai/toolInvocation/invoking"},
+}
+
+// assertToolMetaKeys requires every advertised tool's _meta key set to equal
+// v2ToolMetaKeys exactly.
+func assertToolMetaKeys(t *testing.T, catalog map[string]map[string]any) {
+	t.Helper()
+	for name, tool := range catalog {
+		meta, _ := tool["_meta"].(map[string]any)
+		keys := make([]string, 0, len(meta))
+		for key := range meta {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		if want := v2ToolMetaKeys[name]; strings.Join(keys, ",") != strings.Join(want, ",") {
+			t.Errorf("%s _meta keys = %v, want %v", name, keys, want)
+		}
 	}
-	_ = app
+}
+
+// TestV2CatalogActualWire reads tools/list as raw JSON from both HTTP
+// endpoints, after the SDK and every middleware, so the name set and host
+// metadata are checked exactly as a remote host receives them.
+func TestV2CatalogActualWire(t *testing.T) {
+	for _, endpoint := range []string{"/mcp", "/mcp/stateless"} {
+		t.Run(endpoint, func(t *testing.T) {
+			_, server, token := testApp(t)
+			session := ""
+			request := func(method, body string) (map[string]any, http.Header) {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, method, server.URL+endpoint, strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Host = "127.0.0.1:3100"
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+				if session != "" {
+					req.Header.Set("Mcp-Session-Id", session)
+				}
+				resp, err := server.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusAccepted || (method == http.MethodDelete && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent)) {
+					return nil, resp.Header
+				}
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("%s returned HTTP %d", endpoint, resp.StatusCode)
+				}
+				var wire map[string]any
+				if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&wire); err != nil {
+					t.Fatal(err)
+				}
+				if wire["error"] != nil {
+					t.Fatalf("%s protocol error: %v", endpoint, wire["error"])
+				}
+				return wire, resp.Header
+			}
+			if endpoint == "/mcp" {
+				_, headers := request(http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"wire-catalog","version":"1"}}}`)
+				session = headers.Get("Mcp-Session-Id")
+				if session == "" {
+					t.Fatal("stateful initialization did not establish a session")
+				}
+				t.Cleanup(func() { request(http.MethodDelete, "") })
+				request(http.MethodPost, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+			}
+			wire, headers := request(http.MethodPost, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+			if endpoint == "/mcp/stateless" && headers.Get("Mcp-Session-Id") != "" {
+				t.Fatal("stateless catalog unexpectedly established a session")
+			}
+			result, _ := wire["result"].(map[string]any)
+			tools, _ := result["tools"].([]any)
+			catalog := make(map[string]map[string]any)
+			names := make([]string, 0, len(tools))
+			for _, entry := range tools {
+				tool, _ := entry.(map[string]any)
+				name, _ := tool["name"].(string)
+				if name == "" || catalog[name] != nil {
+					t.Fatalf("invalid or repeated tool name %q", name)
+				}
+				catalog[name] = tool
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			if want := mergedToolNames(); strings.Join(names, ",") != strings.Join(want, ",") {
+				t.Fatalf("wire catalog drifted from the v2 surface:\n got %v\nwant %v", names, want)
+			}
+			assertToolMetaKeys(t, catalog)
+		})
+	}
 }
 
 // TestV2InputSchemasAreStrict pins the whole input contract: each tool advertises
@@ -119,7 +221,6 @@ func TestV2InputSchemasAreStrict(t *testing.T) {
 		{"brief", nil, []string{"sections", "directory", "scope", "max_bytes", "key", "prefix"}},
 		{"task_state", []string{"action"}, []string{"action", "explanation", "plan", "key", "value", "scope"}},
 		{"file_transfer", []string{"action"}, []string{"action", "direction", "path", "overwrite", "file", "scope"}},
-		{"import_attachment", []string{"file", "path"}, []string{"file", "path", "scope"}},
 		{"settings", nil, []string{"max_file_bytes", "max_output_bytes", "annotations_mode", "reset", "debug_request_phases"}},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -187,7 +288,6 @@ func TestV2AnnotationTable(t *testing.T) {
 		{"shell", false, true, false, true},
 		{"mcp", false, true, false, true},
 		{"file_transfer", false, true, false, true},
-		{"import_attachment", false, false, false, true},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			annotations, ok := toolByName(t, tools, tc.tool)["annotations"].(map[string]any)
@@ -350,7 +450,6 @@ func TestV2IncompleteCallsFail(t *testing.T) {
 		{"file_transfer", map[string]any{"action": "prepare", "path": "a"}, "requires path and direction"},
 		{"file_transfer", map[string]any{"action": "export"}, "requires path"},
 		{"file_transfer", map[string]any{"action": "browse"}, "must be prepare, export or import"},
-		{"import_attachment", map[string]any{"path": "a.txt"}, "file"},
 	} {
 		t.Run(tc.tool+"/"+tc.want, func(t *testing.T) {
 			res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
@@ -526,7 +625,7 @@ func TestV2AnnotationsStayHonest(t *testing.T) {
 			t.Errorf("%s must be read-only", name)
 		}
 	}
-	for _, name := range []string{"shell", "edit_file", "task_state", "settings", "show_changes", "mcp", "file_transfer", "import_attachment"} {
+	for _, name := range []string{"shell", "edit_file", "task_state", "settings", "show_changes", "mcp", "file_transfer"} {
 		if v2ToolAnnotations(name).ReadOnlyHint {
 			t.Errorf("%s must not advertise read-only", name)
 		}

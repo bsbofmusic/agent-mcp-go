@@ -13,7 +13,7 @@ import (
 
 var toolChunkCounter atomic.Uint64
 
-// This file owns the advertised contract of the thirteen tools. The handlers
+// This file owns the advertised contract of the registered tools. The handlers
 // already return typed output; what a remote host sees is a stable text
 // contract: one `content` string that mirrors the structured `output`.
 //
@@ -231,8 +231,6 @@ func v2ToolAnnotations(name string) *mcp.ToolAnnotations {
 	case "file_transfer":
 		// prepare(direction=upload, overwrite=true) replaces an existing file.
 		ann.DestructiveHint, ann.IdempotentHint, ann.OpenWorldHint = &yes, false, &yes
-	case "import_attachment":
-		ann.DestructiveHint, ann.IdempotentHint, ann.OpenWorldHint = &no, false, &yes
 	default:
 		return nil
 	}
