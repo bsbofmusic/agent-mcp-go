@@ -87,7 +87,7 @@ func (a *App) registerShell(s *mcp.Server) {
 			if err != nil {
 				return nil, CommandOutput{}, fmt.Errorf("session_id=%d; command started, output retained; do not replay automatically: %w", session.ID, err)
 			}
-			return &mcp.CallToolResult{IsError: out.Finished && out.ExitCode != 0}, out, nil
+			return restoreErrorOutput(&mcp.CallToolResult{IsError: out.Finished && out.ExitCode != 0}, out), out, nil
 		case "argv":
 			timeout := 0
 			if in.TimeoutSeconds > 0 {
@@ -100,7 +100,7 @@ func (a *App) registerShell(s *mcp.Server) {
 			if err != nil {
 				return &mcp.CallToolResult{IsError: failed}, CommandOutput{}, err
 			}
-			return &mcp.CallToolResult{IsError: failed}, CommandOutput{Output: out.Output}, nil
+			return restoreErrorOutput(&mcp.CallToolResult{IsError: failed}, CommandOutput{Output: out.Output}), CommandOutput{Output: out.Output}, nil
 		case "stdin":
 			session, err := a.sessions.getForOwner(in.SessionID, execSessionOwner(ctx, req))
 			if err != nil {
@@ -122,7 +122,7 @@ func (a *App) registerShell(s *mcp.Server) {
 			if err != nil {
 				return nil, CommandOutput{}, fmt.Errorf("session_id=%d; output retained, prior input may have been consumed; do not replay automatically: %w", session.ID, err)
 			}
-			return &mcp.CallToolResult{IsError: out.Finished && out.ExitCode != 0}, out, nil
+			return restoreErrorOutput(&mcp.CallToolResult{IsError: out.Finished && out.ExitCode != 0}, out), out, nil
 		default: // stop
 			session, err := a.sessions.getForOwner(in.SessionID, execSessionOwner(ctx, req))
 			if err != nil {

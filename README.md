@@ -8,7 +8,7 @@
 
 ![AMG architecture: compatible MCP agents connect to the standalone core, with open extension contracts for Skills, external MCP routes, and workspace memory](assets/amg-open-architecture.svg)
 
-[Quick start](#quick-start) · [Core pillars](#why-amg) · [13 tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [v2.0.1 Release Notes](docs/releases/v2.0.1.md)
+[Quick start](#quick-start) · [Core pillars](#why-amg) · [13 tools](#full-powered-workspace-capabilities) · [Integrations](#optional-integrations) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [v2.0.2 Release Notes](docs/releases/v2.0.2.md)
 
 ## Why AMG
 
@@ -28,6 +28,30 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
    - **13 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer`, `import_attachment` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, chunked transfers up to 300 MiB (16 MiB PATCH chunks, server-side SHA-256, no-clobber default), and the MCP Review UI all live behind those 13 names.
    - **Zero-friction hosted client sign-in:** Built-in OAuth 2.1 server with 30-day access tokens, non-rotating 90-day refresh tokens, CORS preflight support, and configurable `annotations_mode` (`default` semantic hints vs. `trusted` low-friction mode for private single-owner hosts) so browser clients like Gemini Web connect with empty Client ID/Secret and run smoothly.
    - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; bounded review baselines (`review_baseline_timeout_seconds` and `review_baseline_skip_paths`) degrade cleanly to `HEAD^{tree}` on multi-gigabyte repositories instead of stalling; concurrent shell calls no longer queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart. The surface is exactly these 13 directly registered tools — there is no second, legacy surface to switch between and no runtime tool-surface switch; rolling back means running the previous binary or Nix generation.
+
+## Public modules and native capabilities
+
+AMG is built on public wheels, not on reimplementations. Every row below is either a public Go module AMG links against or a native capability it calls directly; nothing in this table is a bespoke protocol, framing layer, or replacement scheduler.
+
+| Capability | Public source | What AMG uses it for |
+| --- | --- | --- |
+| MCP protocol, transports, auth middleware | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server, Streamable HTTP (`/mcp` stateful, `/mcp/stateless`), `auth.RequireBearerToken`, `oauthex` discovery and resource-metadata types. AMG adds handlers and policy, never a second protocol implementation. |
+| JSON Schema for tool contracts | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | Deriving each tool's input and output schema from its Go struct, and validating the advertised contract in tests. |
+| Glob matching | [`bmatcuk/doublestar/v4`](https://github.com/bmatcuk/doublestar/v4) | `**`-capable patterns for `find(mode=glob)`, `.gitignore` rules, and `search(include=…)`. |
+| YAML parsing | [`go-yaml/yaml`](https://github.com/go-yaml/yaml) (`gopkg.in/yaml.v3`) | Reading `SKILL.md` frontmatter for the canonical Skills index. |
+| Token-bucket rate limiting | [`golang.org/x/time/rate`](https://pkg.go.dev/golang.org/x/time/rate) | Bounding OAuth registration, consent-ticket, and passkey attempts. |
+
+**Native platform capabilities.** AMG deliberately consumes the platform instead of wrapping it:
+
+| Capability | Provided by | Used for |
+| --- | --- | --- |
+| `os.Root` confinement | Go standard library (`os`) | Filesystem sandboxing for `find`, `read_file`, `edit_file`, and workspace writes; symlink escapes are refused by the runtime, not by a hand-rolled path checker. |
+| Process execution | Go standard library (`os/exec`) | Spawning POSIX shells and argv binaries, process groups, and Ctrl-C delivery. |
+| Git | the host's native `git` | Change review baselines, per-scope `refs/amg/review/*`, and worktree workflows — invoked as the real binary, never reimplemented. |
+
+**Dynamic public consumption.** Two integrations are discovered at runtime, not vendored: the **Skills Manager** library through the `skills_root` directory contract, and **AgentGateway**-owned MCP routes through the `shared_mcp_bin` stdio adapter contract. AMG holds no copy of either catalogue and no index of them.
+
+**Version truth is `go.mod`, and only `go.mod`.** This README lists modules and responsibilities on purpose and carries no version numbers, so the documentation cannot drift from the dependency graph. Before every release the maintainer runs `go list -m -u` and moves each direct module to its latest stable version, recording the frozen snapshot in the changelog and release notes; see [`docs/releases/v2.0.2.md`](docs/releases/v2.0.2.md) for the current one. When a public module covers a capability adequately, AMG takes the upgrade instead of growing a local fork.
 
 ## Full-powered workspace capabilities
 
@@ -80,13 +104,13 @@ AMG does not install, bundle, or manage these providers. Leaving `skills_root` e
 ### 1. Download and verify
 
 ```sh
-mkdir amg-v2.0.1
-cd amg-v2.0.1
-release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.1
-curl -fLO "$release/agent-mcp-go-v2.0.1-linux-amd64.tar.gz"
+mkdir amg-v2.0.2
+cd amg-v2.0.2
+release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.2
+curl -fLO "$release/agent-mcp-go-v2.0.2-linux-amd64.tar.gz"
 curl -fLO "$release/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-tar -xzf agent-mcp-go-v2.0.1-linux-amd64.tar.gz
+tar -xzf agent-mcp-go-v2.0.2-linux-amd64.tar.gz
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
 
@@ -182,7 +206,7 @@ See [Gemini Web and OAuth clients](docs/integrations.md#gemini-web-and-oauth-cli
 
 ## Build from source and test
 
-Requires **Go 1.25+**:
+Requires **Go 1.26+**:
 
 ```sh
 CGO_ENABLED=0 go test -count=1 ./...
@@ -197,7 +221,7 @@ Opt-in live integration tests require `AGENT_MCP_GO_CONFIG` pointing to a dispos
 - [Configuration reference](docs/configuration.md): all fields, OAuth 2.1 options, resource limits, and systemd unit setup.
 - [Client & ecosystem integrations](docs/integrations.md): Gemini Web, Claude Web, ChatGPT, local Skills, shared MCP CLI contract, and scope continuity.
 - [Security model](docs/security.md): OS confinement, token handling, capability transfer URLs, and concurrency bounds.
-- [Changelog](CHANGELOG.md) and [v1.2.3 release notes](docs/releases/v1.2.3.md).
+- [Changelog](CHANGELOG.md) and [v2.0.2 release notes](docs/releases/v2.0.2.md).
 
 ## License and acknowledgments
 

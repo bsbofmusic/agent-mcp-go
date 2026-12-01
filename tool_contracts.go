@@ -133,6 +133,42 @@ func contractObject(value any) (map[string]any, bool) {
 	return obj, true
 }
 
+// restoreErrorOutput puts the typed output back on a result the SDK stripped.
+//
+// go-sdk v1.9.0 stops marshalling a handler's Out value whenever the result
+// carries IsError (upstream PR #1397: on error, Out is not a tool result and
+// its zero value may not satisfy the output schema). That rule is right for a
+// handler that returns an error, but AMG sets IsError on a *completed* failure:
+// a non-zero exit still has an exit code, a session handle and a chunk id, and
+// the failing command's output is the only thing the host can act on. With the
+// strip in place a failed `shell` reached the host as `{isError:true,
+// content:[]}` — no output, no exit code, no receipt — and v2.0.2 has to keep
+// the CodexFree-v1.9.1 observable contract.
+//
+// No MCPGODEBUG flag reverts #1397, and the strip happens after middleware
+// returns, so it cannot be undone downstream: the value is re-attached here.
+// Out has already been validated against the advertised schema by the SDK, so
+// re-attaching it cannot introduce a schema-invalid payload.
+func restoreErrorOutput(result *mcp.CallToolResult, out any) *mcp.CallToolResult {
+	if result == nil || !result.IsError || out == nil {
+		return result
+	}
+	obj, ok := contractObject(out)
+	if !ok {
+		return result
+	}
+	copyResult := *result
+	copyResult.StructuredContent = obj
+	if copyResult.Content == nil {
+		// Same fallback the SDK applies to a successful structured result: a
+		// serialized-JSON text block so a text-only host still sees the receipt.
+		if encoded, err := json.Marshal(obj); err == nil {
+			copyResult.Content = []mcp.Content{&mcp.TextContent{Text: string(encoded)}}
+		}
+	}
+	return &copyResult
+}
+
 // shellContractSchema advertises the union output of the merged shell tool, so
 // a client sees both the command result fields and the session chunk id.
 func shellContractSchema() any {

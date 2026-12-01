@@ -71,12 +71,48 @@ func assertContractOutput(t *testing.T, cs *mcp.ClientSession, name string, resu
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := resolved.Validate(result.StructuredContent); err != nil {
+		if err := resolved.Validate(contractValidationInstance(t, result.StructuredContent)); err != nil {
 			t.Fatalf("advertised %s schema rejected actual result: %v", name, err)
 		}
 		return
 	}
 	t.Fatalf("tool %s not listed", name)
+}
+
+// contractValidationInstance re-numbers a decoded payload for validation.
+//
+// go-sdk v1.9.0 decodes wire numbers as json.Number to keep them exact. That is
+// the improvement this release wants, but jsonschema treats a json.Number as an
+// opaque string, so validating the raw value would report every number as a type
+// error. The SDK resolves the same conflict internally before it validates a
+// handler's Out; this mirrors it for the value decoded back off the wire.
+func contractValidationInstance(t *testing.T, value any) any {
+	t.Helper()
+	switch v := value.(type) {
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return i
+		}
+		f, err := v.Float64()
+		if err != nil {
+			t.Fatalf("number %s is not representable for validation", v)
+		}
+		return f
+	case map[string]any:
+		m := make(map[string]any, len(v))
+		for k, e := range v {
+			m[k] = contractValidationInstance(t, e)
+		}
+		return m
+	case []any:
+		s := make([]any, len(v))
+		for i, e := range v {
+			s[i] = contractValidationInstance(t, e)
+		}
+		return s
+	default:
+		return value
+	}
 }
 
 func TestToolContractsTextAndErrors(t *testing.T) {
@@ -241,7 +277,10 @@ func TestToolContractsShellChunks(t *testing.T) {
 	// The chunk receipt is minted per call for the merged shell tool, so the
 	// fixture must carry that exact name.
 	mcp.AddTool(server, &mcp.Tool{Name: "shell"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, CommandOutput, error) {
-		return &mcp.CallToolResult{IsError: true}, CommandOutput{Output: "failed", Finished: true, ExitCode: 7, WallTimeSeconds: 0.1}, nil
+		out := CommandOutput{Output: "failed", Finished: true, ExitCode: 7, WallTimeSeconds: 0.1}
+		// Mirrors registerShell: a completed failure keeps its typed receipt
+		// even though the SDK no longer attaches Out to an IsError result.
+		return restoreErrorOutput(&mcp.CallToolResult{IsError: true}, out), out, nil
 	})
 	server.AddReceivingMiddleware(toolContractsMiddleware)
 	cs := contractClient(t, server)
@@ -270,7 +309,63 @@ func TestToolContractsShellChunks(t *testing.T) {
 	}
 }
 
+// TestFailedShellKeepsItsReceiptOverTheWire pins the reason restoreErrorOutput
+// exists. go-sdk v1.9.0 stopped attaching a handler's typed Out value to an
+// IsError result (upstream PR #1397), and no MCPGODEBUG flag reverts it. AMG
+// marks a *completed* non-zero exit as an error, so without the restoration a
+// failing shell call reaches the host as {isError:true, content:[]}: the exit
+// code, the output the operator needs, and the resumable session handle all
+// vanish. This test would fail on a plain SDK upgrade.
+func TestFailedShellKeepsItsReceiptOverTheWire(t *testing.T) {
+	app, _, _ := testApp(t)
+	server := newTestToolsServer(t, app)
+	// The production server wires the contract middleware in handler(); the
+	// fixture adds it so the assertion covers the host-visible shape.
+	server.AddReceivingMiddleware(toolContractsMiddleware)
+	cs := contractClient(t, server)
+	for _, cmd := range []string{"exit 9", "echo boom; exit 9"} {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": cmd, "yield_time_ms": 5000},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj := contractJSON(t, res.StructuredContent)
+		assertContractOutput(t, cs, "shell", res)
+		if !res.IsError || obj["exit_code"] != float64(9) || obj["finished"] != true {
+			t.Fatalf("%q lost its exit receipt: isError=%v %v", cmd, res.IsError, obj)
+		}
+		if _, ok := obj["chunk_id"].(string); !ok {
+			t.Errorf("%q lost its chunk identity: %v", cmd, obj)
+		}
+		if len(res.Content) == 0 && res.StructuredContent == nil {
+			t.Errorf("%q reached the host completely empty: %+v", cmd, res)
+		}
+		// The shell text contract is the bare command output, so a silent
+		// failure stays silent in content; a failing command that printed
+		// keeps what it printed.
+		if strings.Contains(cmd, "boom") && !strings.Contains(toolText(res), "boom") {
+			t.Errorf("the failing command's output was dropped: %q", toolText(res))
+		}
+	}
+	// A command that is still running has not failed yet, so it must not be
+	// marked as an error — but its resume handle has to survive regardless.
+	pending, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": "sleep 5; exit 3", "yield_time_ms": 50},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending.IsError {
+		t.Fatalf("a yielding command is not a failure yet: %+v", pending)
+	}
+	if _, ok := contractJSON(t, pending.StructuredContent)["session_id"]; !ok {
+		t.Errorf("a yielding command lost its resume handle: %v", pending.StructuredContent)
+	}
+}
+
 // Each route-discovery process owns only this disposable SDK server, never a real shared route.
+
 func TestToolContractsRouteHelperProcess(t *testing.T) {
 	if os.Getenv("AMG_CONTRACT_HELPER") != "1" {
 		return

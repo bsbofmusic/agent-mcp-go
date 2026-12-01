@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.2
+
+- **Public modules moved to their latest stable releases.** `modelcontextprotocol/go-sdk` v1.8.0 → v1.9.0, `bmatcuk/doublestar/v4` v4.10.4 → v4.10.7, `golang.org/x/time` v0.15.0 → v0.16.0; `google/jsonschema-go` v0.4.3 and `yaml.v3` v3.0.1 were already current. `go mod tidy` added no new indirect requirement, and the `go` directive moves to 1.26.0 because `x/time v0.16.0` declares it, so CI now pins 1.26.x plus 1.27.3. Frozen snapshot: `go-sdk` v1.9.0, `jsonschema-go` v0.4.3, `doublestar/v4` v4.10.7, `yaml.v3` v3.0.1, `x/time` v0.16.0.
+- **A failed call keeps its receipt.** go-sdk v1.9.0 stopped attaching a handler's typed output to an `IsError` result (upstream PR #1397), and no `MCPGODEBUG` flag reverts it. AMG marks a completed non-zero exit as an error, so a failing `shell` reached the host as `{isError:true, content:[]}` — exit code, output, chunk id and the resume handle all gone. `restoreErrorOutput` re-attaches the typed output on the three `shell` return paths, and the SDK's serialized-JSON text fallback fills an empty content list. Handler errors with no output are untouched. `TestFailedShellKeepsItsReceiptOverTheWire` pins both the failing and the still-running case and fails on a plain upgrade.
+- **Exact JSON numbers without breaking contract validation.** v1.9.0 decodes wire numbers as `json.Number` so integers above 2^53 stay exact; `jsonschema` treats a `json.Number` as an opaque string, so the contract test helper now mirrors the SDK's own internal conversion before validating, instead of pinning the old `float64` width.
+- **Public modules are registered in both READMEs.** A new table lists the five direct Go modules with repository links and responsibilities, the native capabilities AMG consumes rather than wraps (`os.Root`, `os/exec`, the host's `git`), and the two dynamically discovered public consumers (Skills Manager, AgentGateway). Both READMEs state that `go.mod` is the only version truth and deliberately carry no version numbers; versions are recorded only at freeze points.
+- **The release flow checks for public updates.** `agent-mcp-go-operations` → `references/oauth-tokens-and-release.md` gained a fixed pre-release step: run `go list -m -u`, upgrade every direct module to its latest stable version, record the snapshot, and treat a behind-schedule direct module as a release blocker. `SKILL.md` was not touched (it is near its 16 KiB ceiling).
+- Version number is `2.0.2`. The tool catalogue, every input and output schema, annotations, configuration defaults and the `annotations_mode` semantics are unchanged from 2.0.1.
+
+See [v2.0.2 release notes](docs/releases/v2.0.2.md).
+
 ## 2.0.1
 
 - **Fix a model-facing string that named a deleted tool.** `find(mode=list)` ends a truncated listing with a hint; that hint said "use glob for a filtered view", and `glob` no longer exists, so a model that followed it got an unknown-tool error. It now says "use find with mode=glob and a pattern". One string and the version constant; the catalogue, schemas, annotations and every default are unchanged from 2.0.0. Found by an independent read-only audit of the frozen 2.0.0 tree, which otherwise passed all six checks. Published as a patch rather than moving the `v2.0.0` tag, because a published tag may already be pinned by digest.

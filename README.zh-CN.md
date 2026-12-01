@@ -8,7 +8,7 @@
 
 ![AMG 架构：兼容 MCP 的 Agent 接入独立执行核心，通过开放契约按需挂载 Skills、外部 MCP 路由与工作区记忆](assets/amg-open-architecture.svg)
 
-[快速开始](#快速开始) · [核心架构](#核心理念公版统综满血) · [13 个工具](#满血工具矩阵13-个工具) · [开放生态](#开放扩展与推荐生态) · [配置说明](docs/configuration.md) · [安全模型](docs/security.md) · [v2.0.1 发行说明](docs/releases/v2.0.1.md)
+[快速开始](#快速开始) · [核心架构](#核心理念公版统综满血) · [13 个工具](#满血工具矩阵13-个工具) · [开放生态](#开放扩展与推荐生态) · [配置说明](docs/configuration.md) · [安全模型](docs/security.md) · [v2.0.2 发行说明](docs/releases/v2.0.2.md)
 
 > 本页为英文 [README](README.md) 的简体中文版。配置字段与协议细节以对应原始文档为准；修改英文 README 时同步更新本页。
 
@@ -30,6 +30,30 @@
    - **开箱即用 13 个工具（直接注册）：** `shell`、`read_file`、`edit_file`、`find`、`search`、`show_changes`、`skills`、`mcp`、`brief`、`task_state`、`file_transfer`、`import_attachment`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、带 `dry_run` 预检与回滚的原子补丁、300 MiB 分块传输（16 MiB PATCH 分片、服务端 SHA-256、默认防覆盖）、MCP 变更审查界面，全部收在这 13 个名字之下。
    - **网页端零门槛丝滑授权：** 内置 OAuth 2.1 授权服务器，默认签发 30 天 Access Token 与不轮换的 90 天 Refresh Token，完整支持浏览器 CORS 预检，并提供 `annotations_mode` 切换（标准风险语义 `default` 与私有单人部署免频繁弹窗的 `trusted` 模式）。Gemini 网页版等托管客户端无需预先填写 Client ID/Secret 即可零配置动态注册并流畅执行。
    - **高负载下依然快、稳、有界：** `os.OpenRoot` 目录沙箱阻断符号链接越界；Skills 缓存通过 `(inode, size, mtime, ctime)` stat 快路径实现命中零文件打开；变更审查基线内置超时与大仓库跳过白名单（`review_baseline_timeout_seconds` 与 `review_baseline_skip_paths`），遇到数 GB 超大仓库时自动降级为 `HEAD^{tree}`，绝不拖死进程；并发 Shell 不再互相排在对方的 yield 窗口后面；运行时参数通过 `settings` 热更新无需重启。工具表面就是这 13 个直接注册的工具，不存在第二套旧工具面，也没有任何运行时工具面开关；需要回滚时，回退到上一个二进制或上一个 Nix 代际即可。
+
+## 公版模块与原生能力登记表
+
+AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 AMG 直接链接的公版 Go 模块，要么是直接调用的原生能力；这里没有自研协议、自研帧格式，也没有替代调度器。
+
+| 能力 | 公版来源 | AMG 用它做什么 |
+| --- | --- | --- |
+| MCP 协议、传输、鉴权中间件 | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server、Streamable HTTP（有状态 `/mcp` 与无状态 `/mcp/stateless`）、`auth.RequireBearerToken`、`oauthex` 发现与资源元数据类型。AMG 只补 handler 与策略，绝不另写一套协议实现。 |
+| 工具契约的 JSON Schema | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | 从 Go 结构体推导每个工具的入参与出参 schema，并在测试中校验对外公布的契约。 |
+| 通配符匹配 | [`bmatcuk/doublestar/v4`](https://github.com/bmatcuk/doublestar/v4) | `find(mode=glob)`、`.gitignore` 规则与 `search(include=…)` 的 `**` 模式。 |
+| YAML 解析 | [`go-yaml/yaml`](https://github.com/go-yaml/yaml)（`gopkg.in/yaml.v3`） | 读取 `SKILL.md` frontmatter，构建规范 Skills 索引。 |
+| 令牌桶限流 | [`golang.org/x/time/rate`](https://pkg.go.dev/golang.org/x/time/rate) | 约束 OAuth 注册、同意票据与口令尝试频率。 |
+
+**原生系统能力。** AMG 刻意直接消费平台能力，而不是再包一层：
+
+| 能力 | 提供方 | 用途 |
+| --- | --- | --- |
+| `os.Root` 目录约束 | Go 标准库（`os`） | `find`、`read_file`、`edit_file` 与工作区写入的目录沙箱；符号链接越界由运行时拒绝，而不是手写路径检查。 |
+| 进程执行 | Go 标准库（`os/exec`） | 启动 POSIX Shell 与 argv 二进制、进程组管理、Ctrl-C 投递。 |
+| Git | 宿主机原生 `git` | 变更审查基线、按 scope 隔离的 `refs/amg/review/*` 与 worktree 流程——调真实二进制，不重写。 |
+
+**动态消费的公版。** 两项集成在运行时被发现，不随包内置：**Skills Manager** 通过 `skills_root` 目录契约接入，**AgentGateway** 托管的 MCP 路由通过 `shared_mcp_bin` stdio 适配器契约接入。AMG 既不复制这两份目录，也不维护它们的索引。
+
+**版本真源只有 `go.mod`。** 本表有意只列模块与职责、不抄版本号，避免文档与依赖图漂移。每次发版前维护者执行 `go list -m -u`，把每个直接模块追到最新稳定版，并把冻结时点的完整版本快照登记在变更日志与发行说明里；当前快照见 [`docs/releases/v2.0.2.md`](docs/releases/v2.0.2.md)。当公版模块足以承担某项能力时，AMG 选择跟进升级，而不是长出一个本地 fork。
 
 ## 满血工具矩阵（13 个工具）
 
@@ -80,13 +104,13 @@ AMG 不负责安装、捆绑或托管这些外部组件。将 `skills_root` 或 
 ### 1. 下载并校验
 
 ```sh
-mkdir amg-v2.0.1
-cd amg-v2.0.1
-release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.1
-curl -fLO "$release/agent-mcp-go-v2.0.1-linux-amd64.tar.gz"
+mkdir amg-v2.0.2
+cd amg-v2.0.2
+release=https://github.com/bsbofmusic/agent-mcp-go/releases/download/v2.0.2
+curl -fLO "$release/agent-mcp-go-v2.0.2-linux-amd64.tar.gz"
 curl -fLO "$release/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-tar -xzf agent-mcp-go-v2.0.1-linux-amd64.tar.gz
+tar -xzf agent-mcp-go-v2.0.2-linux-amd64.tar.gz
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
 
@@ -182,7 +206,7 @@ curl -fsS http://127.0.0.1:3100/healthz
 
 ## 从源码构建与测试
 
-需要 **Go 1.25+**：
+需要 **Go 1.26+**：
 
 ```sh
 CGO_ENABLED=0 go test -count=1 ./...
@@ -190,14 +214,14 @@ CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ```
 
-需要真实配置环境的集成测试默认关闭，可通过设置 `AGENT_MCP_GO_CONFIG` 指向临时测试工作区启用（详见 [v1.2.3 发行说明](docs/releases/v1.2.3.md#installation-and-verification)）。
+需要真实配置环境的集成测试默认关闭，可通过设置 `AGENT_MCP_GO_CONFIG` 指向临时测试工作区启用（详见 [v2.0.2 发行说明](docs/releases/v2.0.2.md#installation-and-verification)）。
 
 ## 文档导航
 
 - [配置参考](docs/configuration.md)：全部配置字段、OAuth 2.1 参数、资源上限与 systemd 单元示例。
 - [客户端与生态接入](docs/integrations.md)：Gemini 网页版、Claude 网页版、ChatGPT、本地 Skills、共享 MCP CLI 契约与任务连续性。
 - [安全模型](docs/security.md)：系统账户隔离、令牌管理、临时传输链接与并发限制。
-- [变更日志](CHANGELOG.md) 与 [v2.0.1 发行说明](docs/releases/v2.0.1.md)。
+- [变更日志](CHANGELOG.md) 与 [v2.0.2 发行说明](docs/releases/v2.0.2.md)。
 
 ## 许可证与致谢
 
