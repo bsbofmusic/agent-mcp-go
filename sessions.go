@@ -94,7 +94,6 @@ type CommandInput struct {
 	TimeoutSeconds  int    `json:"timeout_seconds,omitempty" jsonschema:"Override timeout in seconds, maximum configured timeout."`
 	Shell           string `json:"shell,omitempty"`
 	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
-	TTY             bool   `json:"tty,omitempty"`
 	Scope           string `json:"scope,omitempty" jsonschema:"Stable task scope for review and reconnection continuity."`
 }
 type CommandOutput struct {
@@ -169,9 +168,6 @@ func (m *SessionManager) start(c Config, in CommandInput) (*Session, error) {
 func (m *SessionManager) startForOwner(c Config, in CommandInput, owner string) (*Session, error) {
 	if in.Cmd == "" {
 		return nil, errors.New("cmd is required")
-	}
-	if in.TTY {
-		return nil, errors.New("tty=true is unsupported; command sessions use plain pipes")
 	}
 	path, err := resolveConfigPath(c, in.Workdir)
 	if err != nil {

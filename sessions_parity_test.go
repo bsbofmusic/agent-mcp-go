@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestSessionIDAndInteractiveStdin(t *testing.T) {
@@ -36,9 +40,6 @@ func TestSessionIDAndInteractiveStdin(t *testing.T) {
 
 func TestSessionGuardAndTimeout(t *testing.T) {
 	app, _, _ := testApp(t)
-	if _, e := app.sessions.start(app.config.Get(), CommandInput{Cmd: "echo hi", TTY: true}); e == nil {
-		t.Fatal("TTY true must be rejected for plain pipe transport")
-	}
 	if _, e := app.sessions.start(app.config.Get(), CommandInput{Cmd: "echo hi", Shell: "fish"}); e == nil {
 		t.Fatal("unsupported shell must be rejected")
 	}
@@ -53,5 +54,60 @@ func TestSessionGuardAndTimeout(t *testing.T) {
 	}
 	if time.Since(s.started) > 5*time.Second {
 		t.Fatal("shell timeout exceeded")
+	}
+}
+
+// The shell is a plain pipe transport. There is no pty and no switch for one:
+// neither the internal command input nor the advertised schema may carry a tty
+// field, and a caller that sends one gets an explicit schema rejection rather
+// than a silently ignored flag.
+func TestShellHasNoTTYSwitch(t *testing.T) {
+	if _, found := reflect.TypeOf(CommandInput{}).FieldByName("TTY"); found {
+		t.Fatal("CommandInput must not carry a TTY field")
+	}
+	for _, typ := range []reflect.Type{reflect.TypeOf(CommandInput{}), reflect.TypeOf(ShellInput{})} {
+		for i := 0; i < typ.NumField(); i++ {
+			if tag := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]; tag == "tty" {
+				t.Fatalf("%s exposes a tty json field", typ.Name())
+			}
+		}
+	}
+	a, _, _ := testApp(t)
+	server := mcp.NewServer(&mcp.Implementation{Name: "no-tty", Version: "1"}, nil)
+	a.registerAllTools(server)
+	cs := contractClient(t, server)
+	listed, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tool := range listed.Tools {
+		if tool.Name != "shell" {
+			continue
+		}
+		found = true
+		props, _ := contractJSON(t, tool.InputSchema)["properties"].(map[string]any)
+		if len(props) == 0 {
+			t.Fatal("shell advertises no input properties")
+		}
+		if _, ok := props["tty"]; ok {
+			t.Fatal("shell input schema advertises tty")
+		}
+	}
+	if !found {
+		t.Fatal("shell tool not listed")
+	}
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "shell",
+		Arguments: map[string]any{"action": "exec", "cmd": "echo hi", "tty": true},
+	})
+	var text string
+	if result != nil && len(result.Content) > 0 {
+		if c, ok := result.Content[0].(*mcp.TextContent); ok {
+			text = c.Text
+		}
+	}
+	if err == nil && (result == nil || !result.IsError || !strings.Contains(text, "tty")) {
+		t.Fatalf("tty=true must be rejected by the input schema, got err=%v text=%q", err, text)
 	}
 }
