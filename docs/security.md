@@ -42,25 +42,17 @@ Avoid logging `/transfer/` paths in public analytics or access logs, and use HTT
 
 `file_transfer action=import` with a file object makes one outbound HTTPS GET to its `download_url`. It does not verify who issued the URL and keeps no domain allowlist; the defense is against reaching internal services. The URL must use `https` on port 443 without user info or a fragment, and the host must not be `localhost` or an address that is private, loopback, link-local (including cloud metadata such as `169.254.169.254`), CGNAT, documentation, benchmarking or otherwise reserved. The address check runs again on the IP actually dialed and on each of at most five redirects, the `Referer` header is dropped on redirect, no proxy, cookie or caller credential is used, and the body is bounded by `max_file_bytes`. The destination must be a new path inside `work_root`.
 
-## Scope and concurrency limits
+## Concurrency limits and rollback
 
-Explicit scopes, ChatGPT metadata, and MCP session identities partition task records into distinct namespaces. This is logical organization for trusted clients sharing an OS principal, **not an ACL**. A caller with the Bearer token and Shell authority can inspect files available to the account, including state. Never use scopes to separate mutually untrusted users.
-
-An empty task does not automatically import another scope's plan or notes. The same explicit scope can share saved plans, notes, and project context across clients; it does not share chat transcripts or restore active Shell sessions.
-
-Task state is written under a per-scope lock, so one scope is never written twice at once and independent scopes stay parallel. A canceled caller releases its lock instead of blocking other agents. The lock is process-local and is not a transaction against external editors or another AMG instance.
-
-Task state of an anonymous MCP session is disposable: the server removes such a scope after 30 days without activity, at startup and in a sweep that runs at most once an hour. Explicit scopes and ChatGPT conversation scopes are durable and are never removed by that sweep.
-
-Review/patch rollback is best effort. Project locks coordinate operations within one server process; they do not provide cross-process compare-and-swap or a transaction against external editors, Git commands, or other AMG instances. Avoid concurrent writers to the same project and retain independent version-control/backups for valuable work.
+Patch rollback is best effort. `edit_file(mode=patch)` confines operations inside `os.Root` and checks source identity, permissions, size, and streaming SHA-256 before committing, but it does not provide cross-process compare-and-swap or a transaction against external editors, Git commands, or other AMG instances. Avoid concurrent writers to the same file or checkout (use per-agent `git worktree` directories) and retain independent version-control/backups for valuable work.
 
 ## Request diagnostics
 
-Authenticated MCP traffic emits server-generated request identifiers, parent correlation, allowlisted MCP method/tool names, phases, outcomes and elapsed milliseconds to the process logger. Review phases distinguish repository lookup, lock wait, baseline capture and handler dispatch. Cancellation is recorded even while a handler is still unwinding. The HTTP outcome `returned` means the transport handler returned; the corresponding RPC outcome describes tool success or failure.
+Authenticated MCP traffic emits server-generated request identifiers, parent correlation, allowlisted MCP method/tool names, phases, outcomes and elapsed milliseconds to the process logger. Cancellation is recorded even while a handler is still unwinding. The HTTP outcome `returned` means the transport handler returned; the corresponding RPC outcome describes tool success or failure.
 
 An active recognized RPC that exceeds two seconds emits at most one `slow` event with `level: WARN` and its current server-owned stage. File stages distinguish open from read; shell stages distinguish start from output wait. Shared MCP stages distinguish route discovery, helper connect/call/close and upstream connect/call/close. Concurrent fallback workers retain a single parent scan stage without logging dynamic target identities. HTTP streams and unknown notification methods do not get this warning. The warning never cancels or replays an operation, and completion still records the outcome and elapsed time.
 
-These events omit commands, arguments, paths, scopes, client identifiers, headers, request bodies, results and raw exception text. Unknown method/tool labels become `other`. Transfer capability URLs are never included. Logging does not retry a command or establish the root cause of an earlier timeout. Retention and access control follow your existing process-log or journal policy; no separate log database is created.
+These events omit commands, arguments, paths, client identifiers, headers, request bodies, results and raw exception text. Unknown method/tool labels become `other`. Transfer capability URLs are never included. Logging does not retry a command or establish the root cause of an earlier timeout. Retention and access control follow your existing process-log or journal policy; no separate log database is created.
 
 ## Reporting a vulnerability
 

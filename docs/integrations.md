@@ -4,7 +4,7 @@ AMG is a standalone workspace MCP server. Skills, shared MCP routes, and the can
 
 | Responsibility | Owner |
 | --- | --- |
-| Files, commands, Git, transfers, review and task checkpoints | AMG workspace runtime |
+| Files, commands, transfers, and runtime settings | AMG workspace runtime |
 | Skill inventory and Skill content | Existing Skills directory/manager, read on demand |
 | Module inventory and tool/schema listing | Canonical shared MCP helper and gateway |
 | Long-term memory archive | Optional on-disk archive configured by the deployment (for example an Obsidian `brain/` vault read before its raw transcript store; the former MemOS route is retired) |
@@ -80,7 +80,7 @@ Conclusion: the current implementation works as a custom MCP connection under th
 6. After approval the browser redirects back to Gemini and the connection is live. Access tokens last 30 days and refresh tokens 90 days by default; the client refreshes them without a new consent.
 7. Verify by selecting `@<App Name>` from the `@` mention menu in a new chat and asking Gemini to call a read-only tool such as `brief` (`{"sections":"time"}` or `{"sections":"identity"}`). Whether write/shell calls prompt for confirmation depends on `annotations_mode` (`default` vs. `trusted`) and host policy, documented under [Gemini repeated tool confirmations](#gemini-repeated-tool-confirmations).
 
-Use `/mcp/stateless` whenever a host reconnects between turns or does not reliably retain `Mcp-Session-Id` (including Gemini Web multi-turn sessions, where stateful `/mcp` connections frequently drop tool bindings after the first turn). Because `/mcp/stateless` has no persistent transport session ID, pass an explicit `scope` string when sharing `task_state` (plan and notes) or `show_changes` state across turns.
+Use `/mcp/stateless` whenever a host reconnects between turns or does not reliably retain `Mcp-Session-Id` (including Gemini Web multi-turn sessions, where stateful `/mcp` connections frequently drop tool bindings after the first turn). Because `/mcp/stateless` has no persistent transport session ID, pass explicit paths and `workdir`/`directory` arguments on each call.
 
 ### Owner passkey on the consent page
 
@@ -144,9 +144,9 @@ Diagnosis order:
 Private custom connections are not bound by the public Connected Apps publication policy; public distribution must also satisfy Google's review requirements. This repository makes no claim about meeting that public policy.
 ## Client presentation and discovery
 
-Use MCP tool introspection for the exact current names and schemas; the advertised surface is 12 directly registered tools (`shell`, `read_file`, `edit_file`, `find`, `search`, `show_changes`, `skills`, `mcp`, `brief`, `task_state`, `file_transfer`, `settings`), with no legacy alias surface. The running server reports its version in the first line of `brief(sections=config)` and in the `X-AMG-Version` header of `/healthz`. The server supplies one fresh instructions document during initialization, bounded by `initialize_max_bytes` and ordered identity → AGENTS.md → bootstrap → Skills, so a host that truncates the tail loses catalogue names rather than the rules. Inside the Skills index each description is truncated to `skill_index_entry_bytes` (bytes, not runes) and the described entries stop after `skill_index_max_bytes`, at which point a name-only spine lists every remaining Skill; `skills` and `brief` still return the complete parsed descriptions from the bounded YAML frontmatter, and chosen Skill bodies are read separately. Clients may apply their own context limits.
+Use MCP tool introspection for the exact current names and schemas; the advertised surface is 10 directly registered tools (`shell`, `read_file`, `edit_file`, `find`, `search`, `skills`, `mcp`, `brief`, `file_transfer`, `settings`), with no legacy alias surface. The running server reports its version in the first line of `brief(sections=config)` and in the `X-AMG-Version` header of `/healthz`. The server supplies one fresh instructions document during initialization, bounded by `initialize_max_bytes` and ordered identity → AGENTS.md → bootstrap → Skills, so a host that truncates the tail loses catalogue names rather than the rules. Inside the Skills index each description is truncated to `skill_index_entry_bytes` (bytes, not runes) and the described entries stop after `skill_index_max_bytes`, at which point a name-only spine lists every remaining Skill; `skills` and `brief` still return the complete parsed descriptions from the bounded YAML frontmatter, and chosen Skill bodies are read separately. Clients may apply their own context limits.
 
-The server covers workspace file, patch, Shell, Git, image, transfer, review, plan, note, and handover work through these tools. `task_state action=note` saves task-local notes and `action=note` with an empty value deletes the key; notes never touch shared long-term memory. Review UI resources and file resources are exposed through MCP. Their presentation depends on the host. Protocol and SDK tests do not establish support for every host's review cards, proprietary attachment parameters, native import/export, or download experience. Test the intended client workflow directly, especially ChatGPT cards and attachments.
+The server covers workspace file, patch, Shell, image, transfer, Skills, and shared MCP work through these tools (Git commands run directly through `shell`). Exported file resources are exposed through MCP; their presentation depends on the host. Protocol and SDK tests do not establish support for every host's proprietary attachment parameters, native import/export, or download experience. Test the intended client workflow directly.
 
 ## Native file inputs and client verification
 
@@ -156,7 +156,7 @@ The server checks the URL, not who issued it. It makes one outbound HTTPS GET an
 
 For an existing connector, inspect the host's scanned tool inventory as well as the server's `tools/list`. If a tool is absent in the host while present on the server, use the host's tool-discovery refresh and collect its diagnostics if the mismatch remains. That observation alone does not establish whether the cause is cached metadata, host policy, or another connector restriction. Installing a new server binary does not prove that the host refreshed its catalog.
 
-Verify an import with a real download URL and check the saved byte count and SHA-256. Generic HTTP upload/download success proves the transfer engine separately. Review cards and host download UI require their own client test. MCP resource embedding is limited to 32 MiB; larger exports use the HTTP transfer URL and remain subject to host and proxy limits.
+Verify an import with a real download URL and check the saved byte count and SHA-256. Generic HTTP upload/download success proves the transfer engine separately. Host download UI requires its own client test. MCP resource embedding is limited to 32 MiB; larger exports use the HTTP transfer URL and remain subject to host and proxy limits.
 
 ## Local Skills
 
@@ -209,36 +209,22 @@ An empty `shared_mcp_bin` makes these optional integration calls report `shared_
 
 ## Task continuity and memory
 
-Task state resolves in this order:
+AMG does not store server-side task plans, notes, or review checkpoints. For durable long-term memory, read the long-term archive configured by the deployment when one exists; the location is a deployment choice rather than a fixed path, and an Obsidian `brain/` vault read before its raw transcript store is one example. AMG bundles no memory service and exposes no memory route. The former MemOS recall layer was retired on 2026-11-19, so `/mcp/memos` is gone by design and is not a fallback.
 
-1. Explicit tool `scope`.
-2. ChatGPT tool metadata `openai/session`, when supplied.
-3. Stateful MCP session identity.
-
-These use separate namespaces, so identical strings in different identity sources do not collide. Without any usable identity, task-state tools request an explicit scope. A new or empty task never imports another scope's records or legacy flat state.
-
-To resume across reconnects or different clients, pass the same explicit scope, such as `project-maintenance-2026-11`, to plan, note, review, and handover calls. Saved plans, notes, and recorded project paths can persist under that scope. `brief(sections=saved)` restores that task's saved context; it does not restore chat transcripts or an active Shell process. Shell sessions have their own handles and lifecycle and end on server restart. Stateful Shell handles belong to the MCP session; stateless continuation relies on an unpredictable numeric handle.
-
-Scopes provide logical task separation within one trusted OS account. They are not an ACL or a multi-user security boundary. Task notes in `task_state` are scratch state. For durable long-term memory, read the long-term archive configured by the deployment, when one exists; the location is a deployment choice rather than a fixed path, and an Obsidian `brain/` vault read before its raw transcript store is one example. AMG bundles no memory service and exposes no memory route. The former MemOS recall layer was retired on 2026-11-19, so `/mcp/memos` is gone by design and is not a fallback.
+Shell sessions have their own handles and lifecycle and end on server restart. Stateful Shell handles belong to the MCP session; stateless continuation relies on an unpredictable 46-bit numeric handle.
 
 ## Concurrent agents on one server
 
-Task state is written under a per-scope lock, keyed by the resolved state file. Two agents working in the same scope are serialized, so a plan or note file is never written twice at once, while agents in different scopes proceed fully in parallel. A canceled caller releases its lock and never blocks another agent.
-
-Give every concurrent agent its own explicit `scope` value, and give every agent that edits the same repository its own `git worktree` checkout:
+Give every agent that edits the same repository its own `git worktree` checkout:
 
 ```sh
 git -C /path/to/repository worktree add /path/to/worktrees/agent-task-a -b task/agent-a
 ```
 
-Pass that checkout path as the `workdir` argument of `shell`, or as the `directory` argument of `show_changes`. Relative paths are resolved against `default_workdir`, and `work_root` stays the access boundary. Keep shared production services, deployment switches, and configuration files single-writer; an isolated worktree does not isolate a shared service.
-
-## Ephemeral session state
-
-Task state of an anonymous MCP session is disposable and expires after 30 days. The server marks such a scope directory, removes it when it is untouched for that long, and sweeps expired scopes at startup and at most once an hour afterwards, so a long-running daemon keeps cleaning up without a restart. Explicit scopes and ChatGPT conversation scopes are durable and are never removed by that sweep. Pass an explicit `scope` for work that must survive longer than 30 days.
+Pass that checkout path as the `workdir` argument of `shell`, or as the `directory` argument of `brief`. Relative paths are resolved against `default_workdir`, and `work_root` stays the access boundary. Keep shared production services, deployment switches, and configuration files single-writer; an isolated worktree does not isolate a shared service.
 
 ## Reconnection and bounded inspection
 
-If a client loses its tool list, reconnect that client and initialize/list again. AMG serves the current catalog on the new connection; it cannot replace the client's stored UI context. Reuse an explicit task scope to restore saved notes and plans across sessions. Reconnection does not replay a previous tool call. After a lost write response, inspect the affected state before deciding whether another write is needed.
+If a client loses its tool list, reconnect that client and initialize/list again. AMG serves the current catalog on the new connection; it cannot replace the client's stored UI context. Reconnection does not replay a previous tool call. After a lost write response, inspect the affected state before deciding whether another write is needed.
 
 Independent read-only checks may be grouped by a client's existing parallel-call support with a bounded fan-out. Keep writes and dependent operations ordered. AMG does not add a batch tool, reconnect daemon, heartbeat, route-purpose map or shared-MCP tool catalog cache. Module purpose is passed through only when supplied by the shared owner; compact tool summaries remain the default before loading a selected exact schema.
