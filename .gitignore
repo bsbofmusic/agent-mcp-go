@@ -1,4 +1,5 @@
 .codegraph/
+__pycache__/
 *.test
 bin/
 dist/
@@ -14,9 +15,6 @@ state/
 !/docs/configuration.md
 !/docs/integrations.md
 !/docs/security.md
-!/docs/releases/
-/docs/releases/*
-!/docs/releases/v*.md
 /systemd/*
 !/systemd/agent-mcp-go.service.example
 /scripts/*

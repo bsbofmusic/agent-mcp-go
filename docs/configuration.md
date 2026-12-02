@@ -78,12 +78,12 @@ The origin check supplements Bearer authentication; it never replaces it. A requ
 
 `allowed_origins` decides two things at once: which browser origins may carry authenticated MCP requests, and whether CORS response headers are emitted. Both behaviors share one list, so there is no half-enabled state where a request is allowed but the headers are missing.
 
-When `allowed_origins` is empty (the default), behavior matches v1.2.1: only the `public_url` origin and requests without an `Origin` header are accepted, the MCP entry points emit no `Access-Control-*` headers at all, and browser cross-origin calls are blocked by the browser.
+When `allowed_origins` is empty (the default), only the `public_url` origin and requests without an `Origin` header are accepted, the MCP entry points emit no `Access-Control-*` headers at all, and browser cross-origin calls are blocked by the browser.
 
 When `allowed_origins` is non-empty, the MCP entry points enable CORS:
 
 - `OPTIONS /mcp`, `OPTIONS /mcp/stateless`, and `OPTIONS /` are handled as preflight requests before Bearer authentication, because browser preflights carry no `Authorization`. A whitelisted origin gets `204 No Content` with `Access-Control-Allow-Origin: <origin>`, `Vary: Origin`, `Access-Control-Allow-Methods: POST, GET, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID`, and `Access-Control-Max-Age: 600`.
-- A preflight whose origin is not whitelisted, missing, or repeated gets `403` with the body `origin denied` and no `Access-Control-*` headers. An `OPTIONS` request without an `Origin` header is not a browser preflight and is rejected the same way; v1.2.1 answered it with `401` on these paths, so monitoring that treats that status as an authentication signal should expect `403`.
+- A preflight whose origin is not whitelisted, missing, or repeated gets `403` with the body `origin denied` and no `Access-Control-*` headers. An `OPTIONS` request without an `Origin` header is not a browser preflight and is rejected with `403` the same way.
 - Actual requests from a whitelisted origin get `Access-Control-Allow-Origin: <origin>` and `Vary: Origin` on the response, plus `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate`, so the browser can read the session ID and the 401 challenge; the request still passes through normal authentication and returns 401 without a valid Bearer token.
 - `Access-Control-Allow-Credentials` is never sent. Browsers use the `Authorization` header, not cookies.
 

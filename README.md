@@ -214,7 +214,7 @@ CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ```
 
-Opt-in live integration tests require `AGENT_MCP_GO_CONFIG` pointing to a disposable test workspace (see [v1.2.3 release notes](docs/releases/v1.2.3.md#installation-and-verification)).
+Opt-in live integration tests require `AGENT_MCP_GO_LIVE=1` and `AGENT_MCP_GO_CONFIG` pointing to a disposable test workspace (`CGO_ENABLED=0 go test -run 'TestLive' .`; see `scripts/verify-gemini-web.sh` for public endpoint verification).
 
 ## Documentation
 

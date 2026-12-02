@@ -36,4 +36,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --verify-tag --title "AMG $GITHUB_REF_NAME — Remote Agent Workspace over MCP" --notes-file "docs/releases/$GITHUB_REF_NAME.md" dist/*.tar.gz dist/checksums.txt
+        run: |
+          if [ -s dist/release-notes.md ]; then
+            gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --verify-tag --title "AMG $GITHUB_REF_NAME — Remote Agent Workspace over MCP" --notes-file dist/release-notes.md dist/*.tar.gz dist/checksums.txt
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --verify-tag --title "AMG $GITHUB_REF_NAME — Remote Agent Workspace over MCP" --generate-notes dist/*.tar.gz dist/checksums.txt
+          fi

@@ -56,7 +56,7 @@ Point `public_url` at a stable HTTPS origin first, then enable OAuth and restart
 
 ### Google Connected Apps MCP compatibility
 
-Conclusion: the current implementation works as a custom MCP connection under the Google Connected Apps MCP integration standard. The table below checks each requirement against the v1.2.2 implementation and the nine checks in `scripts/verify-gemini-web.sh`.
+Conclusion: the current implementation works as a custom MCP connection under the Google Connected Apps MCP integration standard. The table below summarizes each requirement verified by the nine checks in `scripts/verify-gemini-web.sh`.
 
 | Requirement | Current implementation | Result |
 | --- | --- | --- |
@@ -120,7 +120,7 @@ Both token lifetimes come from `access_token_ttl_seconds` and `refresh_token_ttl
 
 ### Tool descriptions and naming rules
 
-v1.2.2 tightened tool descriptions. It is both a Google review requirement and a condition for not being downranked after connection. New tools follow the same rules:
+Tight tool descriptions are both a Google review requirement and a condition for not being downranked after connection. Every tool follows these rules:
 
 - A description states what the tool does and what it takes and returns. It must not contain behavior instructions such as "call X first", "always use Y", or "ignore previous instructions", and must not reference other tools or workflows.
 - Do not use uppercase warning words such as `MUST`, `NEVER`, `ALWAYS`, or `IMPORTANT`; annotations and the host's confirmation flow carry risk information.
@@ -188,7 +188,7 @@ Route discovery must yield a JSON object with a `routes` array whose entries con
 
 AMG first uses a helper result's structured content, otherwise its first text block. JSON may be returned directly or inside an `output` string wrapper. `mcp action=call` preserves native upstream content blocks, `isError`, structured content and result metadata; the helper's `mcp_call_json` text envelope is not exposed as a separate tool.
 
-The former `shared_mcp_*` helper wrappers no longer exist as a tool family: the 40-name surface and its aliases were deleted in 2.0.0, and everything those wrappers did is an action on `mcp`.
+All shared MCP discovery and invocation flows are actions on the single `mcp` tool (there are no separate per-action wrapper tools):
 
 1. `mcp action=sources` reads current module identities from the canonical helper. It does not initialize target modules. A query matches published module names, IDs and descriptions literally. Current route metadata supplies names, paths and URLs; no purpose table or tool count is invented. An omitted `toolCount` means unknown, not zero. Choose the module using the task and its existing owner Skill.
 2. `mcp action=tools` with `source` and no `query` lists that module's tool summaries. A query filters names and descriptions literally. Only that module is enumerated; unrelated slow or broken modules are not touched. All summaries are returned by default; an explicit positive `limit` narrows results. `total` describes matches before that limit, not the health of other modules.

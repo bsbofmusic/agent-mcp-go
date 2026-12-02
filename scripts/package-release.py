@@ -28,6 +28,33 @@ def modules():
         pending = pending[end:].lstrip()
 
 
+def extract_changelog_section(version):
+    lines = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+    header = "## " + version
+    capturing = False
+    collected = []
+    for line in lines:
+        if not capturing:
+            if line.strip() == header:
+                capturing = True
+            continue
+        if line.startswith("## "):
+            break
+        collected.append(line)
+    return "\n".join(collected).strip()
+
+
+def render_direct_modules_table(all_modules):
+    direct = sorted(
+        (m for m in all_modules if not m.get("Main") and not m.get("Indirect")),
+        key=lambda m: m["Path"],
+    )
+    rows = ["### Direct Go modules", "", "| Module | Version |", "| --- | --- |"]
+    for mod in direct:
+        rows.append(f"| `{mod['Path']}` | `{mod['Version']}` |")
+    return "\n".join(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag", help="release tag, for example v1.0.0")
@@ -40,8 +67,9 @@ def main():
     if run("go", "env", "GOOS", "GOARCH").split() != ["linux", "amd64"]:
         parser.error("the validated release target is native Linux amd64")
     run("go", "mod", "download", "all")
+    all_modules = list(modules())
     notices = []
-    for module in modules():
+    for module in all_modules:
         if module.get("Main"):
             continue
         directory = Path(module["Dir"])
@@ -54,7 +82,7 @@ def main():
     output = ROOT / "dist"
     output.mkdir(exist_ok=True)
     archive = output / ("agent-mcp-go-" + args.tag + "-linux-amd64.tar.gz")
-    files = ["README.md", "LICENSE", "NOTICE", "CHANGELOG.md", "config.example.json", "docs/configuration.md", "docs/integrations.md", "docs/security.md", "docs/releases/" + args.tag + ".md", "systemd/agent-mcp-go.service.example"]
+    files = ["README.md", "LICENSE", "NOTICE", "CHANGELOG.md", "config.example.json", "docs/configuration.md", "docs/integrations.md", "docs/security.md", "systemd/agent-mcp-go.service.example"]
     with tempfile.TemporaryDirectory(prefix="amg-release-") as temp:
         binary = Path(temp) / "agent-mcp-go"
         env = dict(os.environ, CGO_ENABLED="0")
@@ -72,6 +100,12 @@ def main():
                 tar.addfile(info, io.BytesIO(content))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (output / "checksums.txt").write_text(digest + "  " + archive.name + "\n")
+    notes_path = output / "release-notes.md"
+    section = extract_changelog_section(version)
+    if section:
+        notes_path.write_text(section + "\n\n" + render_direct_modules_table(all_modules) + "\n", encoding="utf-8")
+    elif notes_path.exists():
+        notes_path.unlink()
     print(archive.name + "  sha256=" + digest)
 
 
