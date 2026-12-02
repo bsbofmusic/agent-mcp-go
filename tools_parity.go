@@ -59,47 +59,52 @@ type ProjectDocInput struct {
 	Directory string `json:"directory,omitempty" jsonschema:"Project directory whose AGENTS.md rules you need; absolute, or relative to the configured default working directory. Defaults to the default working directory."`
 }
 
-func (a *App) parityRunCommand(ctx context.Context, in RunCommandInput) (TextOut, bool, error) {
+func (a *App) parityRunCommand(ctx context.Context, in RunCommandInput) (CommandOutput, bool, error) {
+	c := a.config.Get()
 	if in.Command == "" || in.Command == "." || in.Command == ".." || strings.ContainsAny(in.Command, "/\\ \t\r\n") {
-		return TextOut{}, false, errors.New("binary must be a single executable name")
+		return CommandOutput{}, false, errors.New("binary must be a single executable name")
 	}
-	if in.Timeout > a.config.Get().CommandTimeoutSec*1000 {
-		return TextOut{}, false, errors.New("timeout exceeds config maximum")
+	if in.Timeout < 0 {
+		return CommandOutput{}, false, errors.New("timeout must be nonnegative")
+	}
+	if int64(in.Timeout) > int64(c.CommandTimeoutSec)*1000 {
+		return CommandOutput{}, false, errors.New("timeout exceeds config maximum")
 	}
 	timeout := time.Duration(in.Timeout) * time.Millisecond
-	if in.Timeout <= 0 {
-		timeout = time.Duration(a.config.Get().CommandTimeoutSec) * time.Second
-	}
-	if timeout > time.Duration(a.config.Get().CommandTimeoutSec)*time.Second {
-		return TextOut{}, false, errors.New("timeout exceeds config maximum")
+	if in.Timeout == 0 {
+		timeout = time.Duration(c.CommandTimeoutSec) * time.Second
 	}
 	childCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	binary, err := executionBinary(a.config.Get(), in.Command)
+	binary, err := executionBinary(c, in.Command)
 	if err != nil {
-		return TextOut{}, false, err
+		return CommandOutput{}, false, err
 	}
-	workdir, err := resolveConfigPath(a.config.Get(), in.Workdir)
+	workdir, err := resolveConfigPath(c, in.Workdir)
 	if err != nil {
-		return TextOut{}, false, err
+		return CommandOutput{}, false, err
 	}
 	info, err := os.Stat(workdir)
 	if err != nil {
-		return TextOut{}, false, err
+		return CommandOutput{}, false, err
 	}
 	if !info.IsDir() {
-		return TextOut{}, false, fmt.Errorf("workdir is not a directory: %s", workdir)
+		return CommandOutput{}, false, fmt.Errorf("workdir is not a directory: %s", workdir)
 	}
-	if err := verifyDirWithinRoot(a.config.Get().WorkRoot, workdir); err != nil {
-		return TextOut{}, false, err
+	if err := verifyDirWithinRoot(c.WorkRoot, workdir); err != nil {
+		return CommandOutput{}, false, err
 	}
 	cmd := executionCommand(childCtx, binary, in.Args...)
 	cmd.Dir = workdir
-	cmd.Env = executionEnvironment(a.config.Get())
-	b := &boundedBuffer{limit: a.config.Get().MaxOutputBytes}
+	cmd.Env = executionEnvironment(c)
+	b := &boundedBuffer{limit: c.MaxOutputBytes}
 	cmd.Stdout = b
 	cmd.Stderr = b
+	started := time.Now()
 	err = runExecution(cmd)
+	if err != nil && cmd.ProcessState == nil && childCtx.Err() == nil {
+		return CommandOutput{}, true, err
+	}
 	output, truncated := b.Snapshot()
 	if truncated {
 		output += "\n[truncated]"
@@ -109,10 +114,20 @@ func (a *App) parityRunCommand(ctx context.Context, in RunCommandInput) (TextOut
 		exitCode = cmd.ProcessState.ExitCode()
 	}
 	output += fmt.Sprintf("\n\nexit code: %d", exitCode)
+	errMsg := ""
 	if childCtx.Err() != nil {
+		errMsg = childCtx.Err().Error()
 		output += fmt.Sprintf("\ncontext=%v", childCtx.Err())
 	}
-	return TextOut{output}, err != nil, nil
+	return CommandOutput{
+		Output:             output,
+		Finished:           true,
+		ExitCode:           exitCode,
+		Truncated:          truncated,
+		Error:              errMsg,
+		OriginalTokenCount: (len(output) + 3) / 4,
+		WallTimeSeconds:    time.Since(started).Seconds(),
+	}, err != nil, nil
 }
 
 // treeNode is one directory or file of the rendered tree.

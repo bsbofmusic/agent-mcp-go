@@ -128,12 +128,19 @@ func capBriefBytes(text string, maxBytes int) string {
 
 func parseBriefSections(raw string) map[string]bool {
 	selected := map[string]bool{}
+	hasAll := false
 	for _, part := range strings.Split(strings.ToLower(raw), ",") {
-		if part = strings.TrimSpace(part); part != "" && part != "all" {
-			selected[part] = true
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
 		}
+		if part == "all" {
+			hasAll = true
+			continue
+		}
+		selected[part] = true
 	}
-	if len(selected) == 0 || selected["all"] {
+	if len(selected) == 0 || hasAll {
 		selected = map[string]bool{}
 		for _, name := range briefSections {
 			selected[name] = true
@@ -171,65 +178,61 @@ func (a *App) buildAgentBrief(sections map[string]bool, maxBytes int, saved, dir
 			a.writeProjectInstructions(&out, cfg)
 		}
 	}
-	if !sections["skills"] {
-		if sections["bootstrap"] && len(cfg.BootstrapFiles) > 0 {
-			a.appendBootstrapFiles(&out, cfg)
-		}
-		return strings.TrimLeft(out.String(), "\n")
-	}
-	out.WriteString("\n## Available Skills\n\n")
-	// An empty skills_root means this deployment chose not to serve Skills; it
-	// is not a fault and must not read as one, or a model would retry forever.
-	if cfg.SkillsRoot == "" {
-		out.WriteString(skillsNotConfiguredNotice)
-		return strings.TrimLeft(out.String(), "\n")
-	}
-	budget := cfg.MaxOutputBytes
-	if maxBytes > 0 {
-		// Everything already written, this section's title included, is
-		// charged against the caller's budget first.
-		budget = maxBytes - out.Len()
-	}
-	skills, err := a.listCanonicalSkills("")
-	switch {
-	case err != nil:
-		out.WriteString("Canonical Skills Manager could not be read; use skills(action=list) to confirm the current state.\n")
-	case len(skills.Skills) == 0:
-		out.WriteString("No Skills found; use skills(action=list) when a matching owner is expected.\n")
-	default:
-		total := len(skills.Skills)
-		budgetNotice := func(included int) string {
-			return fmt.Sprintf("- [Catalogue preview: %d of %d; byte budget reached; call skills(action=list) for the complete inventory.]\n", included, total)
-		}
-		// The notice is part of the budget too: its widest form is reserved
-		// before every entry except the last, so a cut catalogue can always
-		// say that it was cut.
-		reserve := len(budgetNotice(total))
-		totalBytes, included := 0, 0
-		for i, sk := range skills.Skills {
-			entry := fmt.Sprintf("- %s (user) — %s\n", sk.Name, sk.Description)
-			need := len(entry)
-			if i < total-1 {
-				need += reserve
+	if sections["skills"] {
+		out.WriteString("\n## Available Skills\n\n")
+		// An empty skills_root means this deployment chose not to serve Skills; it
+		// is not a fault and must not read as one, or a model would retry forever.
+		if cfg.SkillsRoot == "" {
+			out.WriteString(skillsNotConfiguredNotice)
+		} else {
+			budget := cfg.MaxOutputBytes
+			if maxBytes > 0 {
+				// Everything already written, this section's title included, is
+				// charged against the caller's budget first.
+				budget = maxBytes - out.Len()
 			}
-			if totalBytes+need > budget {
-				break
-			}
-			out.WriteString(entry)
-			totalBytes += len(entry)
-			included++
-		}
-		if included < total {
-			var spine strings.Builder
-			for _, sk := range skills.Skills[included:] {
-				spine.WriteString("- " + sk.Name + "\n")
-			}
-			spineNotice := fmt.Sprintf("- [Catalogue preview: %d of %d described; remaining names listed above. Call skills(action=list) for full descriptions.]\n", included, total)
-			if totalBytes+spine.Len()+len(spineNotice) <= budget {
-				out.WriteString(spine.String())
-				out.WriteString(spineNotice)
-			} else {
-				out.WriteString(budgetNotice(included))
+			skills, err := a.listCanonicalSkills("")
+			switch {
+			case err != nil:
+				out.WriteString("Canonical Skills Manager could not be read; use skills(action=list) to confirm the current state.\n")
+			case len(skills.Skills) == 0:
+				out.WriteString("No Skills found; use skills(action=list) when a matching owner is expected.\n")
+			default:
+				total := len(skills.Skills)
+				budgetNotice := func(included int) string {
+					return fmt.Sprintf("- [Catalogue preview: %d of %d; byte budget reached; call skills(action=list) for the complete inventory.]\n", included, total)
+				}
+				// The notice is part of the budget too: its widest form is reserved
+				// before every entry except the last, so a cut catalogue can always
+				// say that it was cut.
+				reserve := len(budgetNotice(total))
+				totalBytes, included := 0, 0
+				for i, sk := range skills.Skills {
+					entry := fmt.Sprintf("- %s (user) — %s\n", sk.Name, sk.Description)
+					need := len(entry)
+					if i < total-1 {
+						need += reserve
+					}
+					if totalBytes+need > budget {
+						break
+					}
+					out.WriteString(entry)
+					totalBytes += len(entry)
+					included++
+				}
+				if included < total {
+					var spine strings.Builder
+					for _, sk := range skills.Skills[included:] {
+						spine.WriteString("- " + sk.Name + "\n")
+					}
+					spineNotice := fmt.Sprintf("- [Catalogue preview: %d of %d described; remaining names listed above. Call skills(action=list) for full descriptions.]\n", included, total)
+					if totalBytes+spine.Len()+len(spineNotice) <= budget {
+						out.WriteString(spine.String())
+						out.WriteString(spineNotice)
+					} else {
+						out.WriteString(budgetNotice(included))
+					}
+				}
 			}
 		}
 	}
@@ -353,7 +356,7 @@ func (a *App) writeSkillsIndex(out *strings.Builder, cfg Config, remaining *int)
 		// The staged section is appended only after the loop, so its own `used`
 		// bytes have to be subtracted explicitly.
 		if used+len(entry) > sectionLimit ||
-			budget-stage.Len()-used-len(entry) < stillNeeded+spineHeaderBudget+spineNoticeBudget {
+			budget-used-len(entry) < stillNeeded+spineHeaderBudget+spineNoticeBudget {
 			break
 		}
 		section.WriteString(entry)
@@ -506,14 +509,21 @@ func (a *App) writeProjectInstructionsBudgeted(out *strings.Builder, cfg Config,
 	clipped := false
 	closer := ""
 	if len(body) > stageBudget {
-		// Leave room for a fence closer when the document is cut inside an
-		// open code block; otherwise every later section renders as code.
-		reserve := len(notice)
-		if hasOpenCodeFence(body[:stageBudget]) {
-			closer = "\n```\n"
-			reserve += len(closer)
+		// Leave room for the truncation notice and, when the cut lands inside
+		// an open code block, a fence closer so later sections do not render
+		// as code.
+		keep := max(0, stageBudget-len(notice))
+		kept, _ := truncateUTF8(body, keep)
+		if hasOpenCodeFence(kept) {
+			keepClosed := max(0, stageBudget-len(notice)-len("\n```\n"))
+			keptClosed, _ := truncateUTF8(body, keepClosed)
+			body = keptClosed
+			if hasOpenCodeFence(keptClosed) {
+				closer = "\n```\n"
+			}
+		} else {
+			body = kept
 		}
-		body, _ = truncateUTF8(body, max(0, stageBudget-reserve))
 		clipped = true
 	}
 	appendBounded(stage, body, &stageBudget)

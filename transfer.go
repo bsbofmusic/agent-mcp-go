@@ -85,6 +85,9 @@ type TransferManager struct {
 }
 
 const (
+	// transferTicketTTL is the lifetime of a transfer ticket from creation or
+	// the last committed chunk.
+	transferTicketTTL = 20 * time.Minute
 	// transferUploadIdleTimeout is the maximum silence allowed between
 	// successful body reads on an upload request (PUT or PATCH chunk).
 	transferUploadIdleTimeout = 60 * time.Second
@@ -203,7 +206,7 @@ func (t *TransferManager) addTicket(item ticket) (string, error) {
 	if t.uploadLocks == nil {
 		t.uploadLocks = map[string]*sync.Mutex{}
 	}
-	item.expiry = time.Now().Add(20 * time.Minute)
+	item.expiry = time.Now().Add(transferTicketTTL)
 	t.tickets[id] = item
 	t.uploadLocks[id] = &sync.Mutex{}
 	return id, nil
@@ -304,6 +307,26 @@ func (t *TransferManager) get(id string) (ticket, bool) {
 	return item, true
 }
 
+// getLocked looks up a ticket for callers that already hold lockUpload(id),
+// avoiding expireLocked's non-blocking TryLock on the caller's own mutex.
+func (t *TransferManager) getLocked(id string) (ticket, bool) {
+	t.mu.Lock()
+	item, ok := t.tickets[id]
+	if !ok {
+		t.mu.Unlock()
+		return ticket{}, false
+	}
+	if time.Now().After(item.expiry) {
+		delete(t.tickets, id)
+		delete(t.uploadLocks, id)
+		t.mu.Unlock()
+		item.resource.close()
+		return ticket{}, false
+	}
+	t.mu.Unlock()
+	return item, true
+}
+
 // forgetLocked is called while holding this ticket's mutex, never a body read
 // under the registry mutex. Public forget waits outside the registry lock.
 func (t *TransferManager) forgetLocked(id string) {
@@ -353,7 +376,7 @@ func (t *TransferManager) openDownload(id string) (*os.File, ticket, error) {
 		return nil, ticket{}, os.ErrNotExist
 	}
 	defer unlock()
-	item, ok := t.get(id)
+	item, ok := t.getLocked(id)
 	if !ok || item.direction != "download" {
 		return nil, ticket{}, os.ErrNotExist
 	}
@@ -414,7 +437,7 @@ func (t *TransferManager) handler(a *App) http.Handler {
 			return
 		}
 		defer unlock()
-		item, ok = t.get(id)
+		item, ok = t.getLocked(id)
 		if !ok || item.direction != "upload" || item.resource == nil {
 			http.NotFound(w, r)
 			return

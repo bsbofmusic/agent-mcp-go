@@ -52,26 +52,37 @@ func (a *App) registerShell(s *mcp.Server) {
 		if action == "" {
 			return nil, CommandOutput{}, errors.New("shell requires action (exec, stdin, stop or argv)")
 		}
-		if action == "stdin" && in.Chars == "" && in.SessionID == 0 {
-			return nil, CommandOutput{}, errors.New("shell action=stdin requires session_id")
+		mode := strings.TrimSpace(in.Mode)
+		if mode != "" && mode != "shell" && mode != "argv" {
+			return nil, CommandOutput{}, fmt.Errorf("shell mode must be shell or argv; got %q", mode)
 		}
 		switch action {
-		case "exec", "argv":
-			if strings.TrimSpace(in.Cmd) == "" && strings.TrimSpace(in.Command) == "" {
-				return nil, CommandOutput{}, fmt.Errorf("shell action=%s requires cmd or command", action)
+		case "exec":
+			if mode == "argv" {
+				action = "argv"
+			}
+		case "argv":
+			if mode == "shell" {
+				return nil, CommandOutput{}, errors.New("shell action=argv cannot use mode=shell")
 			}
 		case "stdin", "stop":
+			if mode != "" {
+				return nil, CommandOutput{}, fmt.Errorf("shell action=%s does not accept mode", action)
+			}
 			if in.SessionID == 0 {
 				return nil, CommandOutput{}, fmt.Errorf("shell action=%s requires session_id", action)
 			}
 		default:
 			return nil, CommandOutput{}, fmt.Errorf("shell action must be exec, stdin, stop or argv; got %q", action)
 		}
-		if action == "exec" && in.Mode == "argv" {
-			action = "argv"
-		}
 		switch action {
 		case "exec":
+			if strings.TrimSpace(in.Cmd) == "" {
+				return nil, CommandOutput{}, errors.New("shell action=exec requires cmd")
+			}
+			if in.TimeoutSeconds < 0 {
+				return nil, CommandOutput{}, errors.New("timeout_seconds must be nonnegative")
+			}
 			if err := ctx.Err(); err != nil {
 				return nil, CommandOutput{}, err
 			}
@@ -91,6 +102,16 @@ func (a *App) registerShell(s *mcp.Server) {
 			}
 			return restoreErrorOutput(&mcp.CallToolResult{IsError: out.Finished && out.ExitCode != 0}, out), out, nil
 		case "argv":
+			if strings.TrimSpace(in.Command) == "" {
+				return nil, CommandOutput{}, errors.New("shell action=argv requires command")
+			}
+			if in.TimeoutSeconds < 0 {
+				return nil, CommandOutput{}, errors.New("timeout_seconds must be nonnegative")
+			}
+			c := a.config.Get()
+			if in.TimeoutSeconds > c.CommandTimeoutSec {
+				return nil, CommandOutput{}, errors.New("requested timeout exceeds current maximum")
+			}
 			timeout := 0
 			if in.TimeoutSeconds > 0 {
 				timeout = in.TimeoutSeconds * 1000
@@ -100,9 +121,9 @@ func (a *App) registerShell(s *mcp.Server) {
 				Scope: in.Scope, Workdir: in.Workdir,
 			})
 			if err != nil {
-				return &mcp.CallToolResult{IsError: failed}, CommandOutput{}, err
+				return nil, CommandOutput{}, err
 			}
-			return restoreErrorOutput(&mcp.CallToolResult{IsError: failed}, CommandOutput{Output: out.Output}), CommandOutput{Output: out.Output}, nil
+			return restoreErrorOutput(&mcp.CallToolResult{IsError: failed}, out), out, nil
 		case "stdin":
 			session, err := a.sessions.getForOwner(in.SessionID, execSessionOwner(ctx, req))
 			if err != nil {
@@ -341,6 +362,9 @@ func (a *App) registerMCP(s *mcp.Server) {
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MCPInput) (*mcp.CallToolResult, any, error) {
 		switch in.Action {
 		case "sources":
+			if in.Limit < 0 {
+				return nil, nil, errors.New("limit must be nonnegative")
+			}
 			sources, err := a.listSources(ctx)
 			if err != nil {
 				return nil, nil, err
@@ -354,10 +378,11 @@ func (a *App) registerMCP(s *mcp.Server) {
 					}
 					filtered = append(filtered, src)
 				}
+				total := len(filtered)
 				if in.Limit > 0 && in.Limit < len(filtered) {
 					filtered = filtered[:in.Limit]
 				}
-				out = SourcesOut{Sources: filtered, Total: len(filtered)}
+				out = SourcesOut{Sources: filtered, Total: total}
 			}
 			return nil, out, nil
 		case "tools":
@@ -448,16 +473,18 @@ func (a *App) registerBrief(s *mcp.Server) {
 			return nil, TextOut{capBriefBytes(time.Now().UTC().Format("2006-01-02 15:04:05 UTC"), in.MaxBytes)}, nil
 		}
 		saved := ""
-		handover, err := a.taskHandover(ctx, req, in.Scope)
-		if err != nil {
-			if !errors.Is(err, errTaskScopeRequired) {
-				return nil, TextOut{}, err
+		if sections["saved"] {
+			handover, err := a.taskHandover(ctx, req, in.Scope)
+			if err != nil {
+				if !errors.Is(err, errTaskScopeRequired) {
+					return nil, TextOut{}, err
+				}
+				saved = "No task scope was resolved; saved plan/notes were not restored. Reuse an explicit task scope to resume."
+			} else if handover != "" {
+				saved = strings.TrimRight(handover, "\n")
+			} else {
+				saved = "No saved plan or notes exist for this task scope. Start this task fresh; do not search or import another task's state."
 			}
-			saved = "No task scope was resolved; saved plan/notes were not restored. Reuse an explicit task scope to resume."
-		} else if handover != "" {
-			saved = strings.TrimRight(handover, "\n")
-		} else {
-			saved = "No saved plan or notes exist for this task scope. Start this task fresh; do not search or import another task's state."
 		}
 		return nil, TextOut{capBriefBytes(a.buildAgentBrief(sections, in.MaxBytes, saved, in.Directory), in.MaxBytes)}, nil
 	})

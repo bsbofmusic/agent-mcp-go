@@ -119,18 +119,13 @@ func truncateUTF8(s string, limit int) (string, bool) {
 	return s[:cut], true
 }
 
-// openSkillRegularFile opens relPath inside skillBase using os.Root so symlink
-// swaps cannot escape skillBase (TOCTOU) and O_NONBLOCK + IsRegular prevent
-// blocking on FIFOs or device nodes.
-func openSkillRegularFile(skillBase, relPath string) (*os.File, error) {
+// openRegularFileInRoot opens relPath inside root using RESOLVE_BENEATH semantics
+// and verifies it is a regular file opened with O_NONBLOCK so FIFOs or device
+// nodes cannot block.
+func openRegularFileInRoot(root *os.Root, relPath string) (*os.File, error) {
 	if !filepath.IsLocal(relPath) {
 		return nil, errors.New("resource escapes skill directory")
 	}
-	root, err := os.OpenRoot(skillBase)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
 	f, err := root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -145,6 +140,36 @@ func openSkillRegularFile(skillBase, relPath string) (*os.File, error) {
 		return nil, errors.New("skill resource must be a regular file")
 	}
 	return f, nil
+}
+
+// openSkillRegularFile opens relPath inside skillBase using os.Root so symlink
+// swaps cannot escape skillBase (TOCTOU) and O_NONBLOCK + IsRegular prevent
+// blocking on FIFOs or device nodes.
+func openSkillRegularFile(skillBase, relPath string) (*os.File, error) {
+	if !filepath.IsLocal(relPath) {
+		return nil, errors.New("resource escapes skill directory")
+	}
+	root, err := os.OpenRoot(skillBase)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return openRegularFileInRoot(root, relPath)
+}
+
+// openSkillRegularFileInRoot opens relPath inside skillName under skillsRoot,
+// refusing top-level symlinks at skillsRoot/<skillName> that point outside
+// skillsRoot as well as interior escapes.
+func openSkillRegularFileInRoot(skillsRoot *os.Root, skillName, relPath string) (*os.File, error) {
+	if !filepath.IsLocal(relPath) {
+		return nil, errors.New("resource escapes skill directory")
+	}
+	skillDir, err := skillsRoot.OpenRoot(skillName)
+	if err != nil {
+		return nil, err
+	}
+	defer skillDir.Close()
+	return openRegularFileInRoot(skillDir, relPath)
 }
 
 func parseSkillFrontmatterDescription(block string, hasBlock bool) string {
@@ -183,13 +208,25 @@ func readSkillFrontmatterSnapshot(root string, entries []os.DirEntry) (string, [
 	h := sha256.New()
 	snapshot := make([]skillSnapshotEntry, 0, len(entries))
 	var opens uint64
+	skillsRoot, rootErr := os.OpenRoot(root)
+	if rootErr == nil {
+		defer skillsRoot.Close()
+	}
 	for _, ent := range entries {
 		if !ent.IsDir() {
 			continue
 		}
 		name := ent.Name()
 		base := filepath.Join(root, name)
-		f, err := openSkillRegularFile(base, "SKILL.md")
+		var (
+			f   *os.File
+			err error
+		)
+		if rootErr != nil {
+			err = rootErr
+		} else {
+			f, err = openSkillRegularFileInRoot(skillsRoot, name, "SKILL.md")
+		}
 		if err != nil {
 			fmt.Fprintf(h, "%q\x00missing/nonregular\n", name)
 			continue
@@ -242,6 +279,22 @@ func (a *App) listCanonicalSkills(filter string) (SkillListOut, error) {
 	return a.listCanonicalSkillsPage(filter, 0, false)
 }
 
+// truncateSkillListContent caps a rendered skill list at maxBytes on a UTF-8
+// rune boundary, ensuring the appended "\n[truncated]" marker never pushes the
+// result past maxBytes.
+func truncateSkillListContent(content string, maxBytes int) string {
+	if maxBytes <= 0 || len(content) <= maxBytes {
+		return content
+	}
+	const marker = "\n[truncated]"
+	if maxBytes < len(marker) {
+		clipped, _ := truncateUTF8(content, maxBytes)
+		return clipped
+	}
+	clipped, _ := truncateUTF8(content, maxBytes-len(marker))
+	return clipped + marker
+}
+
 // listCanonicalSkillsPage applies the optional limit and compact projection
 // after the shared catalogue read, so the cached parse is never duplicated.
 func (a *App) listCanonicalSkillsPage(filter string, limit int, compact bool) (SkillListOut, error) {
@@ -249,9 +302,10 @@ func (a *App) listCanonicalSkillsPage(filter string, limit int, compact bool) (S
 	if err != nil {
 		return listed, err
 	}
-	if limit <= 0 && !compact {
+	if (limit <= 0 && !compact) || len(listed.Skills) == 0 {
 		return listed, nil
 	}
+	maxBytes := a.config.Get().MaxOutputBytes
 	total := len(listed.Skills)
 	if limit > 0 && limit < total {
 		listed.Skills = listed.Skills[:limit]
@@ -260,14 +314,17 @@ func (a *App) listCanonicalSkillsPage(filter string, limit int, compact bool) (S
 	for _, skill := range listed.Skills {
 		if compact {
 			fmt.Fprintf(&b, "%s\n", skill.Name)
-			continue
+		} else {
+			fmt.Fprintf(&b, "%s — %s\n", skill.Name, skill.Description)
 		}
-		fmt.Fprintf(&b, "%s — %s\n", skill.Name, skill.Description)
+		if maxBytes > 0 && b.Len() > maxBytes {
+			break
+		}
 	}
 	if limit > 0 && limit < total {
 		fmt.Fprintf(&b, "[showing %d of %d Skills; raise limit for more]\n", limit, total)
 	}
-	listed.Content = b.String()
+	listed.Content = truncateSkillListContent(b.String(), maxBytes)
 	return listed, nil
 }
 
@@ -343,7 +400,7 @@ func (a *App) listCanonicalSkillsFull(filter string) (SkillListOut, error) {
 	var b strings.Builder
 	for _, skill := range skills {
 		fmt.Fprintf(&b, "%s — %s\n", skill.Name, skill.Description)
-		if b.Len() > c.MaxOutputBytes {
+		if c.MaxOutputBytes > 0 && b.Len() > c.MaxOutputBytes {
 			break
 		}
 	}
@@ -358,11 +415,10 @@ func (a *App) listCanonicalSkillsFull(filter string) (SkillListOut, error) {
 			content = "No Skills found in the configured Skills root.\n"
 		}
 	}
-	if clipped, cut := truncateUTF8(content, c.MaxOutputBytes); cut {
-		// Step back to a rune boundary so Chinese skill lists never emit
-		// invalid UTF-8 when the byte cap lands mid-character.
-		content = clipped + "\n[truncated]"
-	}
+	// Step back to a rune boundary so Chinese skill lists never emit invalid
+	// UTF-8 when the byte cap lands mid-character, while keeping the marker
+	// inside c.MaxOutputBytes.
+	content = truncateSkillListContent(content, c.MaxOutputBytes)
 	return SkillListOut{Skills: skills, Content: content}, nil
 }
 
@@ -394,7 +450,12 @@ func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
 	if in.Limit < 0 {
 		return SkillReadOut{}, errors.New("limit must be nonnegative")
 	}
-	f, err := openSkillRegularFile(base, rel)
+	skillsRoot, err := os.OpenRoot(c.SkillsRoot)
+	if err != nil {
+		return SkillReadOut{}, err
+	}
+	defer skillsRoot.Close()
+	f, err := openSkillRegularFileInRoot(skillsRoot, in.Name, rel)
 	if err != nil {
 		return SkillReadOut{}, err
 	}

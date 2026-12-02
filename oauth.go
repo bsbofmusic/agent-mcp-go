@@ -1476,6 +1476,15 @@ func (o *oauthServer) handleAuthorizationCodeGrant(w http.ResponseWriter, r *htt
 			return
 		}
 	}
+	resource := strings.TrimSpace(r.PostFormValue("resource"))
+	if resource != "" && !o.resourceAllowed(resource) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "resource is not served by this authorization server")
+		return
+	}
+	if rec.Resource != "" && resource != "" && resource != rec.Resource {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "resource does not match authorization request")
+		return
+	}
 	rawAT, rawRT, ttlSec, err := o.issueTokens(clientID, rec.Scopes)
 	if err != nil {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not persist issued tokens")
@@ -1491,6 +1500,11 @@ func (o *oauthServer) handleRefreshGrant(w http.ResponseWriter, r *http.Request,
 	rawRT := r.PostFormValue("refresh_token")
 	if rawRT == "" {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh_token is required")
+		return
+	}
+	resource := strings.TrimSpace(r.PostFormValue("resource"))
+	if resource != "" && !o.resourceAllowed(resource) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "resource is not served by this authorization server")
 		return
 	}
 	rawAT, scopes, ttlSec, err := o.refreshAccessToken(rawRT, clientID)

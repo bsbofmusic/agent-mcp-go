@@ -90,8 +90,10 @@ func readCodexPatch(patch string) ([]patchOp, error) {
 	for i < len(lines) {
 		line := lines[i]
 		if line == patchEnd {
-			i++
-			continue
+			if i != len(lines)-1 {
+				return nil, errors.New("unexpected content after '*** End Patch'")
+			}
+			break
 		}
 		if strings.HasPrefix(line, patchAddFile) {
 			path := strings.TrimSpace(strings.TrimPrefix(line, patchAddFile))

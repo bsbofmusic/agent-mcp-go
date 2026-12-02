@@ -118,10 +118,11 @@ func openRgTarget(c Config, requested string, allowFile bool) (*rgTarget, error)
 
 // rgResult describes how a ripgrep run ended.
 type rgResult struct {
-	stopped  bool   // the consumer stopped early and the child was killed
-	timedOut bool   // command_timeout_seconds elapsed; the child was killed
-	exitCode int    // rg exit code (-1 when killed by signal)
-	stderr   string // bounded stderr text
+	stopped         bool   // the consumer stopped early and the child was killed
+	timedOut        bool   // command_timeout_seconds elapsed; the child was killed
+	exitCode        int    // rg exit code (-1 when killed by signal)
+	stderr          string // bounded stderr text
+	stderrTruncated bool   // stderr exceeded the bounded buffer
 }
 
 // runRipgrep starts rg for target and hands its stdout to consume. The call is
@@ -164,15 +165,12 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 	}
 	_ = waitExecution(cmd)
 	res.stopped = stop
-	res.stderr, _ = stderr.Snapshot()
+	res.stderr, res.stderrTruncated = stderr.Snapshot()
 	res.stderr = strings.TrimSpace(res.stderr)
 	if cmd.ProcessState != nil {
 		res.exitCode = cmd.ProcessState.ExitCode()
 	} else {
 		res.exitCode = -1
-	}
-	if consumeErr != nil {
-		return res, consumeErr
 	}
 	if !stop {
 		if ctx.Err() != nil {
@@ -180,7 +178,11 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 		}
 		if timeoutCtx.Err() != nil {
 			res.timedOut = true
+			return res, nil
 		}
+	}
+	if consumeErr != nil {
+		return res, consumeErr
 	}
 	return res, nil
 }
@@ -197,7 +199,11 @@ func rgFatal(res rgResult) bool {
 		if res.stderr == "" {
 			return true
 		}
-		for _, line := range strings.Split(res.stderr, "\n") {
+		lines := strings.Split(res.stderr, "\n")
+		if res.stderrTruncated && len(lines) > 1 {
+			lines = lines[:len(lines)-1]
+		}
+		for _, line := range lines {
 			if strings.TrimSpace(line) != "" && !strings.Contains(line, "(os error ") {
 				return true
 			}
@@ -314,9 +320,6 @@ func readRecord(r *bufio.Reader, sep byte, max int, buf *bytes.Buffer) (rec []by
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
 		case errors.Is(err, io.EOF):
-			if buf.Len() > 0 {
-				return buf.Bytes(), false, nil
-			}
 			return nil, false, io.EOF
 		default:
 			return nil, false, err

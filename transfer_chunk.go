@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 )
 
 const chunkLimit = int64(16 * 1024 * 1024)
@@ -32,7 +33,7 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	defer unlock()
-	item, ok := t.get(id)
+	item, ok := t.getLocked(id)
 	if !ok || item.direction != "upload" || item.resource == nil {
 		http.NotFound(w, r)
 		return
@@ -88,6 +89,7 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	item.offset += n
+	item.expiry = time.Now().Add(transferTicketTTL)
 	t.mu.Lock()
 	t.tickets[id] = item
 	t.mu.Unlock()

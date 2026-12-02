@@ -43,9 +43,11 @@ type rgListOptions struct {
 	// hidden lists dot files and directories; otherwise dot paths are excluded
 	// even when include would match them.
 	hidden bool
-	// maxDepth bounds the walk; maxPaths bounds the number of listed files.
-	maxDepth int
-	maxPaths int
+	// maxDepth bounds the walk; reportDepth bounds reported paths without
+	// letting deeper probe entries consume maxPaths; maxPaths bounds listed files.
+	maxDepth    int
+	reportDepth int
+	maxPaths    int
 	// globLabel/userGlob name the caller's glob in "invalid <label> %q" errors.
 	globLabel string
 	userGlob  string
@@ -95,11 +97,16 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 			if tooLong {
 				return true, nil
 			}
+			p := rgDisplayPath(string(rec))
+			if opt.reportDepth > 0 && strings.Count(p, "/") >= opt.reportDepth {
+				out.limited = true
+				continue
+			}
 			if len(out.paths) >= opt.maxPaths {
 				out.limited = true
 				return true, nil
 			}
-			out.paths = append(out.paths, rgDisplayPath(string(rec)))
+			out.paths = append(out.paths, p)
 		}
 	})
 	if err != nil {
@@ -170,7 +177,7 @@ func (a *App) globFiles(ctx context.Context, in GlobInput) (TextOut, error) {
 	include := globToRg(in.Pattern)
 	listing, err := rgListFiles(ctx, c, target, rgListOptions{
 		include: include, hidden: globReachesDot(in.Pattern),
-		maxDepth: depth, maxPaths: c.MaxSearchEntries,
+		maxDepth: depth, reportDepth: c.MaxSearchDepth, maxPaths: c.MaxSearchEntries,
 		globLabel: "glob pattern", userGlob: in.Pattern,
 	})
 	if err != nil {
@@ -189,20 +196,23 @@ func (a *App) globFiles(ctx context.Context, in GlobInput) (TextOut, error) {
 	if len(paths) == 0 && !limitReached {
 		return TextOut{Output: "No files found matching pattern."}, nil
 	}
+	limitNote := "[search limit reached]\n"
+	tNote := timeoutNote(c)
+	noteReserve := len(limitNote) + len(tNote)
 	maxBytes := c.MaxOutputBytes
 	var b strings.Builder
 	for _, p := range paths {
-		if b.Len()+len(p)+30 > maxBytes {
+		if b.Len()+len(p)+1+noteReserve > maxBytes {
 			limitReached = true
 			break
 		}
 		fmt.Fprintln(&b, p)
 	}
-	if limitReached && b.Len()+28 <= maxBytes {
-		b.WriteString("[search limit reached]\n")
+	if limitReached && b.Len()+len(limitNote) <= maxBytes {
+		b.WriteString(limitNote)
 	}
-	if listing.timedOut {
-		b.WriteString(timeoutNote(c))
+	if listing.timedOut && b.Len()+len(tNote) <= maxBytes {
+		b.WriteString(tNote)
 	}
 	return TextOut{Output: b.String()}, nil
 }
@@ -218,11 +228,12 @@ func timeoutNote(c Config) string {
 // detects a NUL byte (binary) contributes nothing, and it stops the stream as
 // soon as a result or output bound is reached.
 type grepCollector struct {
-	maxBytes   int
-	maxResults int
-	context    int
-	filesOnly  bool
-	display    string // fixed display name for single-file search
+	maxBytes    int
+	noteReserve int
+	maxResults  int
+	context     int
+	filesOnly   bool
+	display     string // fixed display name for single-file search
 
 	out     strings.Builder
 	pending strings.Builder // current file's lines, committed on a text `end`
@@ -237,7 +248,7 @@ type grepCollector struct {
 }
 
 func (g *grepCollector) full(extra int) bool {
-	return g.out.Len()+g.pending.Len()+extra > g.maxBytes-128
+	return g.out.Len()+g.pending.Len()+extra > g.maxBytes-g.noteReserve
 }
 
 func (g *grepCollector) flush() {
@@ -246,11 +257,14 @@ func (g *grepCollector) flush() {
 }
 
 // add appends a line to the current file's buffer; false means the output
-// budget is exhausted (the buffer is flushed so what fits is returned).
+// budget is exhausted (pending stays uncommitted until the file's `end` event
+// proves it is not binary).
 func (g *grepCollector) add(line string) bool {
+	if g.overflow {
+		return false
+	}
 	if g.full(len(line)) {
 		g.overflow = true
-		g.flush()
 		return false
 	}
 	g.pending.WriteString(line)
@@ -272,50 +286,47 @@ func (g *grepCollector) handle(m *rgMessage) (stop bool) {
 		g.pending.Reset()
 		g.fileMatches, g.lastMatch = 0, 0
 	case "match":
-		if g.capped {
-			g.flush()
-			return true
+		if g.capped || g.overflow {
+			return false
 		}
 		line := g.path + "\n"
 		if !g.filesOnly {
 			line = g.format(":", m)
 		}
 		if !g.add(line) {
-			return true
+			return false
 		}
 		g.matches++
 		g.fileMatches++
 		g.lastMatch = m.Data.LineNumber
 		if g.maxResults > 0 && g.matches >= g.maxResults {
 			g.capped = true
-			if g.filesOnly || g.context == 0 {
-				g.flush()
-				return true
-			}
 		}
 	case "context":
+		if g.overflow {
+			return false
+		}
 		if g.capped {
 			// Only the trailing context of the last allowed match is kept.
 			n := m.Data.LineNumber
 			if n <= g.lastMatch || n-g.lastMatch > g.context {
-				g.flush()
-				return true
+				return false
 			}
 		}
-		if !g.add(g.format("-", m)) {
-			return true
-		}
+		g.add(g.format("-", m))
 	case "end":
 		if m.Data.BinaryOffset != nil {
 			// ripgrep found a NUL byte: binary files are not search results.
 			g.pending.Reset()
 			g.matches -= g.fileMatches
 			g.capped = false
-		} else {
-			g.flush()
+			g.overflow = false
+			g.fileMatches = 0
+			return false
 		}
+		g.flush()
 		g.fileMatches = 0
-		if g.capped {
+		if g.capped || g.overflow {
 			return true
 		}
 	case "summary":
@@ -382,9 +393,15 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 		args = append(args, "--", ".")
 	}
 
+	limitNote := "[search limit reached]\n"
+	tNote := timeoutNote(c)
+	noteReserve := len(limitNote) + len(tNote)
+	if noteReserve >= c.MaxOutputBytes {
+		noteReserve = max(0, c.MaxOutputBytes)
+	}
 	g := &grepCollector{
-		maxBytes: c.MaxOutputBytes, maxResults: in.MaxResults,
-		context: in.Context, filesOnly: in.FilesOnly,
+		maxBytes: c.MaxOutputBytes, noteReserve: noteReserve,
+		maxResults: in.MaxResults, context: in.Context, filesOnly: in.FilesOnly,
 	}
 	if single {
 		g.display = target.name
@@ -403,8 +420,8 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 				return false, err
 			}
 			if tooLong {
+				g.pending.Reset()
 				g.overflow = true
-				g.flush()
 				return true, nil
 			}
 			var m rgMessage
@@ -432,11 +449,11 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 	if out == "" && !limit && !res.timedOut {
 		return TextOut{Output: "No matches found."}, nil
 	}
-	if limit && len(out)+30 <= c.MaxOutputBytes {
-		out += "[search limit reached]\n"
+	if limit && len(out)+len(limitNote) <= c.MaxOutputBytes {
+		out += limitNote
 	}
-	if res.timedOut {
-		out += timeoutNote(c)
+	if res.timedOut && len(out)+len(tNote) <= c.MaxOutputBytes {
+		out += tNote
 	}
 	return TextOut{Output: out}, nil
 }

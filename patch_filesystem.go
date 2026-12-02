@@ -259,8 +259,6 @@ func rollbackPatchChange(ch *stagedChange) error {
 		if err := restorePatchFile(ch.source, ch.original, nil); err != nil {
 			return err
 		}
-	} else if err := ch.source.check(ch.original); err != nil {
-		return err
 	}
 	// This also handles a partial Move whose source removal failed. Any
 	// destination-cleanup failure is surfaced by the common rollback report.

@@ -132,8 +132,11 @@ func TestToolContractsTextAndErrors(t *testing.T) {
 	assertContractOutput(t, cs, "read_file", res)
 	obj := contractJSON(t, res.StructuredContent)
 	want := "1\t{\"content\":\"literal file text\"}\n"
-	if obj["content"] != want || obj["output"] != want || toolText(res) != want {
-		t.Errorf("expected literal text with both structured aliases; got %s", mustContractJSON(t, res))
+	if obj["output"] != want || toolText(res) != want {
+		t.Errorf("expected literal text and structured output; got %s", mustContractJSON(t, res))
+	}
+	if _, hasDup := obj["content"]; hasDup {
+		t.Errorf("unexpected duplicate content alias in structured output: %v", obj)
 	}
 	for _, args := range []map[string]any{{"path": "absent"}, {}, {"path": 7}} {
 		bad, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_file", Arguments: args})
@@ -174,8 +177,8 @@ func TestToolContractsListCopiesAndAnnotations(t *testing.T) {
 		got := result.(*mcp.ListToolsResult)
 		textSchema := contractJSON(t, got.Tools[0].OutputSchema)
 		props := textSchema["properties"].(map[string]any)
-		if props["content"] == nil || props["output"] == nil {
-			t.Errorf("canonical output schema absent: %v", textSchema)
+		if props["output"] == nil || props["content"] != nil {
+			t.Errorf("unexpected output schema mutation: %v", textSchema)
 		}
 		if got.Tools[0].Annotations == nil || !got.Tools[0].Annotations.ReadOnlyHint || got.Tools[0].Meta["keep"] != "metadata" {
 			t.Errorf("read-only annotation/metadata lost: %+v", got.Tools[0])
@@ -301,8 +304,8 @@ func TestToolContractsShellChunks(t *testing.T) {
 		if text := toolText(res); text != "failed" {
 			t.Errorf("shell text block = %q, want the bare output", text)
 		}
-		if obj["content"] != obj["output"] {
-			t.Errorf("shell structured aliases diverged: %v", obj)
+		if _, hasDup := obj["content"]; hasDup {
+			t.Errorf("shell structured output has unexpected duplicate content alias: %v", obj)
 		}
 		previous = chunk
 	}
@@ -382,9 +385,10 @@ func TestToolContractsRouteHelperProcess(t *testing.T) {
 func TestToolContractsDispatcherRoundTrip(t *testing.T) {
 	upstream := mcp.NewServer(&mcp.Implementation{Name: "upstream-fixture", Version: "1"}, nil)
 	wants := map[string]*mcp.CallToolResult{
-		"object": {Content: []mcp.Content{&mcp.TextContent{Text: "literal upstream text"}, &mcp.ImageContent{Data: []byte{1, 2, 3}, MIMEType: "image/png"}, &mcp.ResourceLink{URI: "fixture://artifact", Name: "artifact"}}, StructuredContent: map[string]any{"output": "upstream field", "payload": float64(23)}, Meta: mcp.Meta{"fixture": "keep"}},
-		"array":  {Content: []mcp.Content{&mcp.TextContent{Text: "array"}}, StructuredContent: []any{"one", float64(2)}, Meta: mcp.Meta{"fixture": "array"}},
-		"error":  {Content: []mcp.Content{&mcp.TextContent{Text: "upstream execution failed"}}, StructuredContent: map[string]any{"reason": "fixture"}, Meta: mcp.Meta{"fixture": "error"}, IsError: true},
+		"object":        {Content: []mcp.Content{&mcp.TextContent{Text: "literal upstream text"}, &mcp.ImageContent{Data: []byte{1, 2, 3}, MIMEType: "image/png"}, &mcp.ResourceLink{URI: "fixture://artifact", Name: "artifact"}}, StructuredContent: map[string]any{"output": "upstream field", "payload": float64(23)}, Meta: mcp.Meta{"fixture": "keep"}},
+		"text_with_out": {Content: []mcp.Content{&mcp.TextContent{Text: "preserved human summary"}}, StructuredContent: map[string]any{"output": "machine field", "count": float64(7)}, Meta: mcp.Meta{"fixture": "keep-text"}},
+		"array":         {Content: []mcp.Content{&mcp.TextContent{Text: "array"}}, StructuredContent: []any{"one", float64(2)}, Meta: mcp.Meta{"fixture": "array"}},
+		"error":         {Content: []mcp.Content{&mcp.TextContent{Text: "upstream execution failed"}}, StructuredContent: map[string]any{"reason": "fixture"}, Meta: mcp.Meta{"fixture": "error"}, IsError: true},
 	}
 	for name, want := range wants {
 		upstream.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) { return want, nil })
@@ -426,15 +430,10 @@ func TestToolContractsDispatcherRoundTrip(t *testing.T) {
 			if mustContractJSON(t, res.Content) != mustContractJSON(t, want.Content) || res.IsError != want.IsError {
 				t.Errorf("upstream content/error changed: got %s want %s", mustContractJSON(t, res), mustContractJSON(t, want))
 			}
-			// structuredContent may legitimately be an array or an object. For an
-			// object the contract adds the `content` alias on top of the upstream
-			// fields, so that one key is removed before comparing the rest.
+			// Upstream structuredContent must pass through untouched, with no
+			// injected compatibility keys.
 			if wantObj, ok := want.StructuredContent.(map[string]any); ok {
 				got := contractJSON(t, res.StructuredContent)
-				if got["content"] != got["output"] {
-					t.Errorf("content alias not mirrored from output: %v", got)
-				}
-				delete(got, "content")
 				if mustContractJSON(t, got) != mustContractJSON(t, wantObj) {
 					t.Errorf("upstream structured payload changed: got %s want %s", mustContractJSON(t, got), mustContractJSON(t, wantObj))
 				}
@@ -563,9 +562,9 @@ func TestToolContractsImageHasNoFakeStructuredOutput(t *testing.T) {
 		t.Errorf("image content blocks = %d, want the single native image: %+v", len(res.Content), res)
 	}
 	// The handler returns an empty TextOut on the image branch, so the SDK still
-	// fills a structured payload with empty strings. What must not happen is an
-	// invented image description masquerading as structured output.
-	if obj := contractJSON(t, res.StructuredContent); len(obj) != 0 && (obj["output"] != "" || obj["content"] != "") {
+	// fills a structured payload with an empty output string. What must not
+	// happen is an invented image description masquerading as structured output.
+	if obj := contractJSON(t, res.StructuredContent); len(obj) != 0 && (len(obj) != 1 || obj["output"] != "") {
 		t.Errorf("image got fabricated structured output: %v", obj)
 	}
 	if img, ok := res.Content[0].(*mcp.ImageContent); !ok || img.MIMEType != "image/png" || !bytes.Equal(img.Data, pngBytes.Bytes()) {

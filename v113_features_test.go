@@ -292,7 +292,7 @@ func TestV113RunCommandWorkdir(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	toplevel := func(out TextOut) string {
+	toplevel := func(out CommandOutput) string {
 		line := strings.TrimSpace(strings.SplitN(out.Output, "\n", 2)[0])
 		resolved, err := filepath.EvalSymlinks(line)
 		if err != nil {
@@ -300,7 +300,7 @@ func TestV113RunCommandWorkdir(t *testing.T) {
 		}
 		return resolved
 	}
-	run := func(workdir string) (TextOut, bool, error) {
+	run := func(workdir string) (CommandOutput, bool, error) {
 		return app.parityRunCommand(ctx, RunCommandInput{Command: "git", Args: []string{"rev-parse", "--show-toplevel"}, Workdir: workdir})
 	}
 	wantProject, _ := filepath.EvalSymlinks(project)

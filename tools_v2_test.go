@@ -426,8 +426,8 @@ func TestV2IncompleteCallsFail(t *testing.T) {
 		// A missing required field is refused by the SDK schema before the
 		// handler runs, so the message is the schema's, not the handler's.
 		{"shell", map[string]any{"cmd": "pwd"}, "missing properties"},
-		{"shell", map[string]any{"action": "exec"}, "requires cmd or command"},
-		{"shell", map[string]any{"action": "argv"}, "requires cmd or command"},
+		{"shell", map[string]any{"action": "exec"}, "requires cmd"},
+		{"shell", map[string]any{"action": "argv"}, "requires command"},
 		{"shell", map[string]any{"action": "stdin"}, "requires session_id"},
 		{"shell", map[string]any{"action": "stop"}, "requires session_id"},
 		{"shell", map[string]any{"action": "sideways"}, "must be exec, stdin, stop or argv"},

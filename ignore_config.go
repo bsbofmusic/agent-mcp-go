@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -43,12 +44,82 @@ func (i *IgnoreConfig) validate() error {
 		if strings.ContainsRune(pattern, '\x00') {
 			return errors.New("custom ignore patterns must not contain NUL")
 		}
-		if strings.HasPrefix(strings.TrimSpace(pattern), "!") {
+		if strings.ContainsAny(pattern, "\r\n") {
+			return errors.New("custom ignore patterns must be one line without control characters")
+		}
+		trimmed := strings.TrimSpace(pattern)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "!") {
 			return errors.New("custom ignore patterns do not support the negated (!pattern) re-include form; ripgrep override globs can only exclude")
+		}
+		if err := validateIgnoreGlobSyntax(trimmed); err != nil {
+			return fmt.Errorf("invalid custom ignore pattern %q: %w", trimmed, err)
 		}
 	}
 	if bytes > maxCustomIgnoreBytes {
 		return errors.New("custom ignore patterns exceed 1 MiB")
+	}
+	return nil
+}
+
+// validateIgnoreGlobSyntax catches malformed glob syntax in custom ignore
+// patterns early during config validation so bad patterns cannot silently
+// poison or fail searches later.
+func validateIgnoreGlobSyntax(pattern string) error {
+	inClass := false
+	classAtStart := false      // true right after '[' so leading '!' or '^' can negate
+	classLiteralClose := false // true right after '[', '[!', or '[^' so ']' is literal
+	braceDepth := 0
+
+	for i := 0; i < len(pattern); i++ {
+		ch := pattern[i]
+		if ch == '\\' {
+			if i+1 >= len(pattern) {
+				return errors.New("trailing backslash")
+			}
+			i++
+			classAtStart = false
+			classLiteralClose = false
+			continue
+		}
+		if inClass {
+			if classAtStart && (ch == '!' || ch == '^') {
+				classAtStart = false
+				continue
+			}
+			classAtStart = false
+			if ch == ']' {
+				if classLiteralClose {
+					classLiteralClose = false
+					continue
+				}
+				inClass = false
+				continue
+			}
+			classLiteralClose = false
+			continue
+		}
+		switch ch {
+		case '[':
+			inClass = true
+			classAtStart = true
+			classLiteralClose = true
+		case '{':
+			braceDepth++
+		case '}':
+			if braceDepth == 0 {
+				return errors.New("unmatched '}'")
+			}
+			braceDepth--
+		}
+	}
+	if inClass {
+		return errors.New("unclosed '['")
+	}
+	if braceDepth > 0 {
+		return errors.New("unclosed '{'")
 	}
 	return nil
 }

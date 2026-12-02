@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -55,18 +54,6 @@ func toolContractsMiddlewareForMode(modeOf func() string, next mcp.MethodHandler
 				tools := make([]*mcp.Tool, len(listed.Tools))
 				for i, tool := range listed.Tools {
 					clone := *tool
-					switch clone.Name {
-					case "shell":
-						clone.OutputSchema = shellContractSchema()
-					case "read_file":
-						clone.OutputSchema = textContractSchema(clone.OutputSchema)
-					case "brief", "settings":
-						// brief fans out to four renderers and settings to the
-						// config store; they share no one output shape, so a
-						// single required-field schema would fail a strict host
-						// on a valid call.
-						clone.OutputSchema = nil
-					}
 					if annotations := annotationsForMode(clone.Name, v2ToolAnnotations(clone.Name), modeOf()); annotations != nil {
 						if clone.Annotations != nil {
 							annotations.Title = clone.Annotations.Title
@@ -86,7 +73,7 @@ func toolContractsMiddlewareForMode(modeOf func() string, next mcp.MethodHandler
 				break
 			}
 			name := call.Params.Name
-			if v2ToolAnnotations(name) == nil {
+			if name == "mcp" || v2ToolAnnotations(name) == nil {
 				break
 			}
 			obj, ok := contractObject(res.StructuredContent)
@@ -97,15 +84,14 @@ func toolContractsMiddlewareForMode(modeOf func() string, next mcp.MethodHandler
 			if !ok {
 				break
 			}
-			if _, hasChunk := obj["chunk_id"].(string); !hasChunk && (name == "shell") {
+			copyResult := *res
+			if _, hasChunk := obj["chunk_id"].(string); !hasChunk && name == "shell" {
 				// A shell call that yields a session has no chunk identity of
 				// its own; one is minted so a host can correlate the reply
 				// with the session handle it will poll.
 				obj["chunk_id"] = fmt.Sprintf("chunk-%d", toolChunkCounter.Add(1))
+				copyResult.StructuredContent = obj
 			}
-			obj["content"] = text
-			copyResult := *res
-			copyResult.StructuredContent = obj
 			if len(res.Content) == 1 {
 				if original, ok := res.Content[0].(*mcp.TextContent); ok {
 					block := *original
@@ -167,43 +153,6 @@ func restoreErrorOutput(result *mcp.CallToolResult, out any) *mcp.CallToolResult
 		}
 	}
 	return &copyResult
-}
-
-// shellContractSchema advertises the union output of the merged shell tool, so
-// a client sees both the command result fields and the session chunk id.
-func shellContractSchema() any {
-	return map[string]any{"type": "object", "properties": map[string]any{
-		"output":               map[string]any{"type": "string"},
-		"content":              map[string]any{"type": "string", "description": "Compatibility alias for output."},
-		"session_id":           map[string]any{"type": "integer"},
-		"finished":             map[string]any{"type": "boolean"},
-		"exit_code":            map[string]any{"type": "integer"},
-		"error":                map[string]any{"type": "string"},
-		"truncated":            map[string]any{"type": "boolean"},
-		"original_token_count": map[string]any{"type": "integer"},
-		"wall_time_seconds":    map[string]any{"type": "number"},
-		"chunk_id":             map[string]any{"type": "string"},
-	}}
-}
-
-func textContractSchema(value any) any {
-	schema, ok := contractObject(value)
-	if !ok {
-		schema = map[string]any{"type": "object"}
-	}
-	props, ok := schema["properties"].(map[string]any)
-	if !ok {
-		props = map[string]any{}
-		schema["properties"] = props
-	}
-	props["content"] = map[string]any{"type": "string"}
-	props["output"] = map[string]any{"type": "string", "description": "Compatibility alias for content."}
-	required, _ := schema["required"].([]any)
-	if !slices.Contains(required, any("content")) {
-		required = append(required, "content")
-	}
-	schema["required"] = required
-	return schema
 }
 
 // v2ToolAnnotations is the safety contract of the surface. Every entry is

@@ -20,7 +20,6 @@ type boundedBuffer struct {
 	mu        sync.Mutex
 	b         bytes.Buffer
 	limit     int
-	consumed  int
 	truncated bool
 }
 
@@ -46,19 +45,17 @@ func (b *boundedBuffer) Snapshot() (string, bool) {
 	return b.b.String(), b.truncated
 }
 
-// CodexFree drains resident-command output on each poll. Keeping the bounded
-// backing buffer but returning only new text avoids filling model context
-// with the same output after every stdin write.
+// CodexFree drains resident-command output on each poll. Resetting the bounded
+// backing buffer on drain releases consumed bytes so long-lived sessions do not
+// fill to limit and drop subsequent output.
 func (b *boundedBuffer) Drain() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	raw := b.b.Bytes()
-	if b.consumed > len(raw) {
-		b.consumed = len(raw)
-	}
-	text := string(raw[b.consumed:])
-	b.consumed = len(raw)
-	return text, b.truncated
+	text := b.b.String()
+	truncated := b.truncated
+	b.b.Reset()
+	b.truncated = false
+	return text, truncated
 }
 
 type Session struct {
@@ -105,6 +102,7 @@ type CommandOutput struct {
 	Truncated          bool    `json:"truncated,omitempty"`
 	OriginalTokenCount int     `json:"original_token_count"`
 	WallTimeSeconds    float64 `json:"wall_time_seconds"`
+	ChunkID            string  `json:"chunk_id,omitempty"`
 }
 
 func NewSessionManager() *SessionManager { return &SessionManager{sessions: map[int64]*Session{}} }
