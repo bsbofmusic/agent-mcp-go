@@ -18,7 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "3.0.0"
+const version = "3.0.1"
 
 // versionString is the one-line build identity printed by --version. It reads
 // the same version constant the MCP serverInfo and startup log use, so a

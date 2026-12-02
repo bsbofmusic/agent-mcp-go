@@ -228,6 +228,12 @@ func (a *App) registerShell(s *mcp.Server) {
 			if in.TimeoutSeconds < 0 {
 				return nil, CommandOutput{}, errors.New("timeout_seconds must be nonnegative")
 			}
+			if in.YieldTimeMS < 0 {
+				return nil, CommandOutput{}, errors.New("yield_time_ms must be nonnegative")
+			}
+			if in.MaxOutputTokens < 0 {
+				return nil, CommandOutput{}, errors.New("max_output_tokens must be nonnegative")
+			}
 			if err := ctx.Err(); err != nil {
 				return nil, CommandOutput{}, err
 			}
@@ -271,6 +277,9 @@ func (a *App) registerShell(s *mcp.Server) {
 			}
 			return restoreErrorOutput(&mcp.CallToolResult{IsError: failed}, out), out, nil
 		case "stdin":
+			if in.YieldTimeMS < 0 {
+				return nil, CommandOutput{}, errors.New("yield_time_ms must be nonnegative")
+			}
 			session, err := a.sessions.getForOwner(in.SessionID, execSessionOwner(ctx, req))
 			if err != nil {
 				return nil, CommandOutput{}, err
@@ -470,6 +479,9 @@ func (a *App) registerSkills(s *mcp.Server) {
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SkillsInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Action {
 		case "list":
+			if in.Limit < 0 {
+				return nil, TextOut{}, errors.New("limit must be nonnegative")
+			}
 			v, err := a.listCanonicalSkillsPage(in.Search, in.Limit, in.Compact)
 			if err != nil {
 				return nil, TextOut{}, err
@@ -597,7 +609,7 @@ type FileTransferInput struct {
 	Action    string `json:"action" jsonschema:"prepare, export or import."`
 	Direction string `json:"direction,omitempty" jsonschema:"prepare only: upload or download."`
 	Path      string `json:"path,omitempty" jsonschema:"VPS path: upload target, download source, export source, or import destination."`
-	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"prepare upload only: allow replacing an existing file."`
+	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"prepare upload only: allow atomically replacing an existing file or leaf symlink (never follows symlinks)."`
 	File      any    `json:"file,omitempty" jsonschema:"import only: a host file object {download_url,file_id,mime_type,file_name}, or the string \"staged:<name>\". JSON Schema cannot express a string-or-object union, so the handler validates the exact shape."`
 }
 
@@ -668,6 +680,9 @@ func (a *App) registerSettings(s *mcp.Server) {
 		c, err := a.config.Update(in)
 		if err != nil {
 			return nil, TextOut{}, err
+		}
+		if in == (SettingsInput{}) {
+			return nil, TextOut{"no changes:\n" + tuningText(c)}, nil
 		}
 		return nil, TextOut{"saved and active:\n" + tuningText(c)}, nil
 	})

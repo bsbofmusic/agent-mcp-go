@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.1
+
+Hardcore audit follow-up patch tightening boundary consistency across `file_transfer`, `settings`, `skills`, and `shell`:
+- **`file_transfer` overwrite contract clarity (`tools.go`):** Document explicitly in the `overwrite` schema field that `overwrite=true` atomically replaces an existing file or leaf symlink and never follows symlinks (matching the existing `TestTransferBoundaryOverwriteReplacesLeafLink` security guarantee).
+- **`settings` empty-update clarity (`tools.go`):** Calling `settings {}` with no fields now reports `no changes:` instead of `saved and active:` (matching `ConfigStore.Update`'s no-op write skip).
+- **Consistent nonnegative parameter validation (`tools.go`):** Reject negative values for `skills(action=list, limit)`, `shell(action=exec|stdin, yield_time_ms)`, and `shell(action=exec, max_output_tokens)`.
+
 ## 3.0.0
 
 Major small-cannon architecture release: resolves all P0/P1 findings from the white-box audit, retires the redundant `show_changes` (review UI) and `task_state` (scope) layers, and slims the codebase to 10 orthogonal tools across 23 cohesive Go source files (net −5,082 lines vs. `v2.2.3`).
