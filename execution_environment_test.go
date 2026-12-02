@@ -30,17 +30,10 @@ func TestExecutionFindsUserToolsWithServicePATH(t *testing.T) {
 	}
 	defer app.sessions.shutdown()
 	result := session.wait(1000)
-	if !result.Finished || result.ExitCode != 0 || !strings.Contains(result.Output, "user-go") || !strings.Contains(result.Output, "user-skills") {
+	if !result.Finished || result.ExitCode != 0 || !strings.Contains(result.Output, "user-go") || !strings.Contains(result.Output, "user-skills") || !strings.Contains(result.Output, "user-git") {
 		t.Fatalf("cold shell cannot discover installed user tools: %+v", result)
 	}
-	// git_status was removed in v2.0.0; parityGit is the surviving direct Git
-	// entry behind shell(action=exec, cmd="git ..."), so it must resolve the
-	// same user-directory binary the shell above found.
-	gitResult, err := app.parityGit(t.Context(), "", "status")
-	if err != nil || !strings.Contains(gitResult.Output, "user-git") {
-		t.Fatalf("native Git lookup disagrees with Shell: %+v %v", gitResult, err)
-	}
-	out, failed, err := app.parityRunCommand(t.Context(), RunCommandInput{Command: "go", Args: []string{"version"}})
+	out, failed, err := app.runArgvCommand(t.Context(), RunCommandInput{Command: "go", Args: []string{"version"}})
 	if err != nil || failed || !strings.Contains(out.Output, "user-go") {
 		t.Fatalf("run_command disagrees with shell PATH: %+v failed=%v err=%v", out, failed, err)
 	}

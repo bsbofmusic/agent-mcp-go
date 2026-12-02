@@ -23,10 +23,19 @@ type SkillInfo struct {
 	Path        string `json:"path"`
 	Scope       string `json:"scope"`
 }
+
 type SkillListOut struct {
 	Skills  []SkillInfo `json:"skills"`
 	Content string      `json:"content"`
 }
+
+type SkillReadInput struct {
+	Name     string `json:"name"`
+	Resource string `json:"resource,omitempty" jsonschema:"Skill-relative support document; default SKILL.md."`
+	Offset   int    `json:"offset,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
 type SkillReadOut struct {
 	Content string `json:"content"`
 }
@@ -276,7 +285,8 @@ func readSkillStatFingerprint(root string, entries []os.DirEntry) (string, bool)
 }
 
 func (a *App) listCanonicalSkills(filter string) (SkillListOut, error) {
-	return a.listCanonicalSkillsPage(filter, 0, false)
+	c := a.config.Get()
+	return a.listCanonicalSkillsPageWithConfig(c, filter, 0, false)
 }
 
 // truncateSkillListContent caps a rendered skill list at maxBytes on a UTF-8
@@ -298,14 +308,19 @@ func truncateSkillListContent(content string, maxBytes int) string {
 // listCanonicalSkillsPage applies the optional limit and compact projection
 // after the shared catalogue read, so the cached parse is never duplicated.
 func (a *App) listCanonicalSkillsPage(filter string, limit int, compact bool) (SkillListOut, error) {
-	listed, err := a.listCanonicalSkillsFull(filter)
+	c := a.config.Get()
+	return a.listCanonicalSkillsPageWithConfig(c, filter, limit, compact)
+}
+
+func (a *App) listCanonicalSkillsPageWithConfig(c Config, filter string, limit int, compact bool) (SkillListOut, error) {
+	listed, err := a.listCanonicalSkillsFullWithConfig(c, filter)
 	if err != nil {
 		return listed, err
 	}
 	if (limit <= 0 && !compact) || len(listed.Skills) == 0 {
 		return listed, nil
 	}
-	maxBytes := a.config.Get().MaxOutputBytes
+	maxBytes := c.MaxOutputBytes
 	total := len(listed.Skills)
 	if limit > 0 && limit < total {
 		listed.Skills = listed.Skills[:limit]
@@ -330,6 +345,10 @@ func (a *App) listCanonicalSkillsPage(filter string, limit int, compact bool) (S
 
 func (a *App) listCanonicalSkillsFull(filter string) (SkillListOut, error) {
 	c := a.config.Get()
+	return a.listCanonicalSkillsFullWithConfig(c, filter)
+}
+
+func (a *App) listCanonicalSkillsFullWithConfig(c Config, filter string) (SkillListOut, error) {
 	root := c.SkillsRoot
 	if root == "" {
 		// A missing configuration is an operator mistake, not a filesystem
@@ -464,9 +483,9 @@ func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 4096), 4*1024*1024)
 	var b strings.Builder
-	// CodexFree skills_read preserves the original Markdown body rather than
-	// wrapping every line in a numbered file-view. A numbered YAML frontmatter
-	// is not valid YAML and wastes context in newly attached agents.
+	// Skill reads preserve the original Markdown body rather than wrapping
+	// every line in a numbered file-view. A numbered YAML frontmatter is not
+	// valid YAML and wastes context in newly attached agents.
 	fmt.Fprintf(&b, "%s — %s\n\n", in.Name, displayPath)
 	n := 0
 	last := in.Offset

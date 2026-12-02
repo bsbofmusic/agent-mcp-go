@@ -2,13 +2,10 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -220,16 +217,8 @@ func TestSymlinkEscapeRejectedByExecPaths(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if _, _, err := app.parityRunCommand(ctx, RunCommandInput{Command: "git", Args: []string{"status"}, Workdir: escape}); err == nil {
-		t.Fatal("run_command accepted a symlinked workdir outside work_root")
-	}
-	// git_status was removed in v2.0.0; the surviving direct Git entry is
-	// parityGit (shell action=exec uses the same boundary check).
-	if _, err := app.parityGit(ctx, escape, "status"); err == nil {
-		t.Fatal("parityGit accepted a symlinked directory outside work_root")
-	}
-	if _, err := app.gitWithEnv(ctx, escape, nil, "status"); err == nil {
-		t.Fatal("gitWithEnv accepted a symlinked directory outside work_root")
+	if _, _, err := app.runArgvCommand(ctx, RunCommandInput{Command: "git", Args: []string{"status"}, Workdir: escape}); err == nil {
+		t.Fatal("runArgvCommand accepted a symlinked workdir outside work_root")
 	}
 	if _, err := app.sessions.startForOwner(app.config.Get(), CommandInput{Cmd: "pwd", Workdir: escape}, ""); err == nil {
 		t.Fatal("exec_command accepted a symlinked workdir outside work_root")
@@ -291,214 +280,5 @@ func TestSymlinkEscapeRejectedByFileTools(t *testing.T) {
 	}
 	if !result.IsError {
 		t.Fatalf("shell action=argv accepted a symlinked workdir: %s", toolText(result))
-	}
-}
-
-// TestScopeLockRaceWithConcurrentSweeps is the regression test of the TOCTOU
-// fix: notes, plans, handover snapshots and the ephemeral marker of brand-new
-// durable and ephemeral scopes are written while two cleanup sweeps run in a
-// tight loop (one with the live 10 minute grace, one reclaiming every expired
-// ephemeral scope). The test must observe zero ENOENT errors and zero data
-// races under -race.
-func TestScopeLockRaceWithConcurrentSweeps(t *testing.T) {
-	root := t.TempDir()
-	app := newTestAppWithConfig(t, baseTestConfig(t, root, root))
-	// Disable the automatic hourly sweep: this test drives sweeps directly.
-	app.scopeSweepAt.Store(time.Now().UnixNano())
-	stateDir := app.config.Get().StateDir
-
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
-
-	// Anonymous MCP session scopes only exist for a real stateful transport,
-	// so drive them over the HTTP handler the daemon actually serves.
-	tokenBytes, err := os.ReadFile(app.config.Get().TokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	web := httptest.NewServer(app.handler())
-	t.Cleanup(web.Close)
-	const ephemeralWorkers = 4
-	sessions := make([]*mcp.ClientSession, 0, ephemeralWorkers)
-	for i := 0; i < ephemeralWorkers; i++ {
-		sessions = append(sessions, handoverHTTPClient(t, ctx, app, web, strings.TrimSpace(string(tokenBytes)), "/mcp"))
-	}
-
-	failures := make(chan string, 8192)
-	record := func(format string, args ...any) {
-		select {
-		case failures <- fmt.Sprintf(format, args...):
-		default:
-		}
-	}
-
-	stop := make(chan struct{})
-	var sweepers sync.WaitGroup
-	sweep := func(maxAge, grace time.Duration) {
-		defer sweepers.Done()
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			if err := app.cleanupStaleScopes(context.Background(), stateDir, maxAge, grace); err != nil {
-				record("cleanup(maxAge=%v,grace=%v): %v", maxAge, grace, err)
-				return
-			}
-		}
-	}
-	sweepers.Add(2)
-	go sweep(ephemeralSessionTTL, 10*time.Minute) // live traffic sweep
-	go sweep(0, 0)                                // expired scope + empty dir sweep
-
-	var workers sync.WaitGroup
-	const durableWorkers = 4
-	const rounds = 20
-	for i := 0; i < durableWorkers; i++ {
-		workers.Add(1)
-		go func(worker int) {
-			defer workers.Done()
-			scope := fmt.Sprintf("audit-durable-%02d", worker)
-			for round := 0; round < rounds; round++ {
-				value := fmt.Sprintf("%s-v%d", scope, round)
-				if _, err := app.rememberNote(ctx, nil, NoteInput{Scope: scope, Key: fmt.Sprintf("k%d", round), Value: value}); err != nil {
-					record("durable remember %s: %v", scope, err)
-					return
-				}
-				if _, err := app.recallNotes(ctx, nil, RecallInput{Scope: scope}); err != nil {
-					record("durable recall %s: %v", scope, err)
-					return
-				}
-				if _, err := app.parityUpdatePlan(ctx, nil, PlanInput{Scope: scope, Plan: []PlanStep{{Step: value, Status: "in_progress"}}}); err != nil {
-					record("durable plan %s: %v", scope, err)
-					return
-				}
-				brief, err := app.taskHandover(ctx, nil, scope)
-				if err != nil {
-					record("durable handover %s: %v", scope, err)
-					return
-				}
-				if !strings.Contains(brief, value) {
-					record("durable handover %s lost %q", scope, value)
-					return
-				}
-			}
-		}(i)
-	}
-	for i := 0; i < ephemeralWorkers; i++ {
-		workers.Add(1)
-		go func(worker int, session *mcp.ClientSession) {
-			defer workers.Done()
-			for round := 0; round < rounds; round++ {
-				value := fmt.Sprintf("ephemeral-%d-v%d", worker, round)
-				call := func(name string, args map[string]any) (*mcp.CallToolResult, error) {
-					return session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-				}
-				remember, err := call("task_state", map[string]any{"action": "note", "key": fmt.Sprintf("k%d", round), "value": value})
-				if err != nil {
-					record("ephemeral remember transport: %v", err)
-					return
-				}
-				if remember.IsError {
-					record("ephemeral remember: %s", toolText(remember))
-					return
-				}
-				recall, err := call("brief", map[string]any{"sections": "notes"})
-				if err != nil {
-					record("ephemeral recall transport: %v", err)
-					return
-				}
-				if recall.IsError {
-					record("ephemeral recall: %s", toolText(recall))
-					return
-				}
-				plan, err := call("task_state", map[string]any{"action": "plan", "plan": []map[string]string{{"step": value, "status": "pending"}}})
-				if err != nil {
-					record("ephemeral plan transport: %v", err)
-					return
-				}
-				if plan.IsError {
-					record("ephemeral plan: %s", toolText(plan))
-					return
-				}
-				brief, err := call("brief", map[string]any{})
-				if err != nil {
-					record("ephemeral brief transport: %v", err)
-					return
-				}
-				if brief.IsError {
-					record("ephemeral brief: %s", toolText(brief))
-					return
-				}
-			}
-		}(i, sessions[i])
-	}
-	workers.Wait()
-	close(stop)
-	sweepers.Wait()
-	close(failures)
-
-	failed := false
-	for message := range failures {
-		failed = true
-		if strings.Contains(message, "no such file or directory") || strings.Contains(message, "ENOENT") {
-			t.Errorf("ENOENT under the scope lock: %s", message)
-			continue
-		}
-		t.Errorf("%s", message)
-	}
-	if failed {
-		t.Fatal("concurrent scope state work failed; see the errors above")
-	}
-
-	// Durable scopes must survive both sweeps with their data intact.
-	for i := 0; i < durableWorkers; i++ {
-		scope := fmt.Sprintf("audit-durable-%02d", i)
-		last := fmt.Sprintf("%s-v%d", scope, rounds-1)
-		notes, err := app.recallNotes(context.Background(), nil, RecallInput{Scope: scope})
-		if err != nil {
-			t.Fatalf("durable recall %s: %v", scope, err)
-		}
-		if !strings.Contains(notes.Output, last) {
-			t.Fatalf("durable scope %s lost its final note: %s", scope, notes.Output)
-		}
-		brief, err := app.taskHandover(context.Background(), nil, scope)
-		if err != nil {
-			t.Fatalf("durable handover %s: %v", scope, err)
-		}
-		if !strings.Contains(brief, last) {
-			t.Fatalf("durable scope %s lost its handover state", scope)
-		}
-	}
-
-	// The sweeps must not have broken ephemeral scopes either: a fresh write
-	// after the sweeps stop recreates the marked directory and keeps it.
-	if result, err := sessions[0].CallTool(context.Background(), &mcp.CallToolParams{Name: "task_state", Arguments: map[string]any{"action": "note", "key": "after-sweep", "value": "ALIVE"}}); err != nil || result.IsError {
-		t.Fatalf("ephemeral write after the sweeps failed: %v %s", err, toolText(result))
-	}
-	entries, err := os.ReadDir(filepath.Join(stateDir, scopeSubdirName))
-	if err != nil {
-		t.Fatalf("scope directory unreadable: %v", err)
-	}
-	marked := 0
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(stateDir, scopeSubdirName, entry.Name(), ephemeralSessionMarker)); err == nil {
-			marked++
-		}
-	}
-	if marked == 0 {
-		t.Fatal("no ephemeral session scope survived the concurrent sweeps")
-	}
-
-	// The per-scope lock pool keeps no idle entries after the run.
-	app.stateGuards.mu.Lock()
-	idle := len(app.stateGuards.locks)
-	app.stateGuards.mu.Unlock()
-	if idle != 0 {
-		t.Fatalf("scope lock pool retained %d idle locks", idle)
 	}
 }

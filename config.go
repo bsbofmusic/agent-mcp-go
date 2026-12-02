@@ -41,13 +41,6 @@ type Config struct {
 	MaxImageBytes          int           `json:"max_image_bytes,omitempty"`
 	MCPDiscoveryTimeoutSec int           `json:"mcp_discovery_timeout_seconds,omitempty"`
 	MCPScanWorkers         int           `json:"mcp_scan_workers,omitempty"`
-	// ReviewBaselineTimeoutSec bounds the full-workspace snapshot that
-	// reviews capture before a mutation. Exceeding it degrades to HEAD^{tree}
-	// instead of blocking the tool call.
-	ReviewBaselineTimeoutSec int `json:"review_baseline_timeout_seconds,omitempty"`
-	// ReviewBaselineSkipPaths lists work_root-contained absolute path prefixes
-	// whose repositories never get the expensive full snapshot.
-	ReviewBaselineSkipPaths []string `json:"review_baseline_skip_paths,omitempty"`
 	// SkillIndexEntryBytes and SkillIndexMaxBytes bound the initialize-only
 	// Skills index: per-entry description and the whole described section.
 	// Entry bytes are real bytes; the section may grow by a name-only tail so
@@ -65,10 +58,6 @@ type Config struct {
 	// while the ~41% of volume that only mattered while diagnosing the merged
 	// surface is opt-in.
 	DebugRequestPhases *bool `json:"debug_request_phases,omitempty"`
-	// ReviewBaselineEnabled is the single on/off switch for review baseline
-	// capture; scope and skip_path rules still apply on top of it. Nil means
-	// enabled, so an existing config file keeps its behavior.
-	ReviewBaselineEnabled *bool `json:"review_baseline_enabled,omitempty"`
 }
 
 // requestPhaseDebugOn reports whether per-phase journal lines are kept. The
@@ -76,11 +65,6 @@ type Config struct {
 // debug_request_phases=true for one bounded investigation.
 func (c Config) requestPhaseDebugOn() bool {
 	return c.DebugRequestPhases != nil && *c.DebugRequestPhases
-}
-
-// reviewBaselineOn reports whether review baseline capture is enabled.
-func (c Config) reviewBaselineOn() bool {
-	return c.ReviewBaselineEnabled == nil || *c.ReviewBaselineEnabled
 }
 
 type ConfigStore struct {
@@ -236,21 +220,6 @@ func (c *Config) normalizeAndValidateDynamicFields() error {
 		}
 		clean[i] = resolved
 	}
-	skipPaths := make([]string, len(c.ReviewBaselineSkipPaths))
-	for i, skipPath := range c.ReviewBaselineSkipPaths {
-		trimmed := strings.TrimSpace(skipPath)
-		if strings.ContainsRune(trimmed, '\x00') {
-			return errors.New("review_baseline_skip_paths entries must not contain NUL")
-		}
-		if trimmed == "" || !filepath.IsAbs(trimmed) {
-			return errors.New("review_baseline_skip_paths must contain non-empty absolute paths")
-		}
-		resolved, err := resolveConfigPath(*c, trimmed)
-		if err != nil {
-			return fmt.Errorf("review_baseline_skip_paths entry must stay inside work_root: %w", err)
-		}
-		skipPaths[i] = resolved
-	}
 	mode := strings.ToLower(strings.TrimSpace(c.AnnotationsMode))
 	if mode == "" {
 		mode = "default"
@@ -259,7 +228,6 @@ func (c *Config) normalizeAndValidateDynamicFields() error {
 		return fmt.Errorf("annotations_mode must be \"default\" or \"trusted\", got %q", mode)
 	}
 	c.BootstrapFiles = clean
-	c.ReviewBaselineSkipPaths = skipPaths
 	c.AnnotationsMode = mode
 	return nil
 }
@@ -399,7 +367,6 @@ func cloneConfigSlices(c Config) Config {
 	out := c
 	out.AllowedOrigins = append([]string(nil), c.AllowedOrigins...)
 	out.BootstrapFiles = append([]string(nil), c.BootstrapFiles...)
-	out.ReviewBaselineSkipPaths = append([]string(nil), c.ReviewBaselineSkipPaths...)
 	if c.ExecutableDirs != nil {
 		out.ExecutableDirs = append([]string(nil), c.ExecutableDirs...)
 	}
@@ -445,9 +412,6 @@ func (c Config) withTuningDefaults() Config {
 	if c.MCPScanWorkers == 0 {
 		c.MCPScanWorkers = 8
 	}
-	if c.ReviewBaselineTimeoutSec == 0 {
-		c.ReviewBaselineTimeoutSec = 10
-	}
 	if c.SkillIndexEntryBytes == 0 {
 		c.SkillIndexEntryBytes = 160
 	}
@@ -479,7 +443,6 @@ func (c Config) tuningRanges() []tuningRange {
 		{"max_image_bytes", int64(c.MaxImageBytes), 1024, 32 << 20},
 		{"mcp_discovery_timeout_seconds", int64(c.MCPDiscoveryTimeoutSec), 1, 120},
 		{"mcp_scan_workers", int64(c.MCPScanWorkers), 1, 32},
-		{"review_baseline_timeout_seconds", int64(c.ReviewBaselineTimeoutSec), 1, 120},
 		{"skill_index_entry_bytes", int64(c.SkillIndexEntryBytes), 80, 4000},
 		{"skill_index_max_bytes", int64(c.SkillIndexMaxBytes), 1024, 1 << 20},
 		{"initialize_max_bytes", int64(c.InitializeMaxBytes), 8 << 10, 1 << 20},
@@ -567,12 +530,6 @@ func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
 	if in.MCPScanWorkers != nil {
 		next.MCPScanWorkers = *in.MCPScanWorkers
 	}
-	if in.ReviewBaselineTimeoutSeconds != nil {
-		next.ReviewBaselineTimeoutSec = *in.ReviewBaselineTimeoutSeconds
-	}
-	if in.ReviewBaselineSkipPaths != nil {
-		next.ReviewBaselineSkipPaths = append([]string(nil), (*in.ReviewBaselineSkipPaths)...)
-	}
 	if in.SkillIndexEntryBytes != nil {
 		next.SkillIndexEntryBytes = *in.SkillIndexEntryBytes
 	}
@@ -584,9 +541,6 @@ func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
 	}
 	if in.DebugRequestPhases != nil {
 		next.DebugRequestPhases = in.DebugRequestPhases
-	}
-	if in.ReviewBaselineEnabled != nil {
-		next.ReviewBaselineEnabled = in.ReviewBaselineEnabled
 	}
 	if err := next.normalizeAndValidateDynamicFields(); err != nil {
 		return Config{}, err

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -27,7 +26,7 @@ import (
 func mergedToolNames() []string {
 	names := []string{
 		"brief", "edit_file", "file_transfer", "find", "mcp", "read_file",
-		"search", "settings", "shell", "show_changes", "skills", "task_state",
+		"search", "settings", "shell", "skills",
 	}
 	sort.Strings(names)
 	return names
@@ -81,12 +80,6 @@ func TestV2CatalogShape(t *testing.T) {
 		}
 	}
 
-	// Host contracts survive: the MCP Apps review card on show_changes, and
-	// no tool carries any other host metadata.
-	review, _ := json.Marshal(toolByName(t, tools, "show_changes"))
-	if !strings.Contains(string(review), reviewUIURI) {
-		t.Error("show_changes lost its MCP Apps resource URI")
-	}
 	catalog := make(map[string]map[string]any, len(tools))
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
@@ -99,7 +92,6 @@ func TestV2CatalogShape(t *testing.T) {
 // absent from the map publishes none. Pinning the exact key set means a host
 // contract cannot reappear on the catalogue without this table changing.
 var v2ToolMetaKeys = map[string][]string{
-	"show_changes":  {"openai/outputTemplate", "ui"},
 	"file_transfer": {"openai/toolInvocation/invoked", "openai/toolInvocation/invoking"},
 }
 
@@ -210,17 +202,15 @@ func TestV2InputSchemasAreStrict(t *testing.T) {
 		required   []string
 		properties []string
 	}{
-		{"shell", []string{"action"}, []string{"action", "mode", "cmd", "command", "args", "session_id", "chars", "workdir", "yield_time_ms", "timeout_seconds", "shell", "max_output_tokens", "scope"}},
+		{"shell", []string{"action"}, []string{"action", "mode", "cmd", "command", "args", "session_id", "chars", "workdir", "yield_time_ms", "timeout_seconds", "shell", "max_output_tokens"}},
 		{"read_file", []string{"path"}, []string{"path", "offset", "limit"}},
-		{"edit_file", []string{"mode"}, []string{"mode", "path", "content", "patch", "dry_run", "scope"}},
+		{"edit_file", []string{"mode"}, []string{"mode", "path", "content", "patch", "dry_run"}},
 		{"find", []string{"mode"}, []string{"mode", "path", "pattern", "depth"}},
 		{"search", []string{"pattern"}, []string{"pattern", "path", "include", "context", "files_only", "ignore_case", "max_results"}},
 		{"skills", []string{"action"}, []string{"action", "search", "limit", "compact", "name", "resource", "offset", "max_lines"}},
 		{"mcp", []string{"action"}, []string{"action", "source", "query", "limit", "tool", "arguments"}},
-		{"show_changes", nil, []string{"directory", "since", "advance", "include_patch", "scope"}},
-		{"brief", nil, []string{"sections", "directory", "scope", "max_bytes", "key", "prefix"}},
-		{"task_state", []string{"action"}, []string{"action", "explanation", "plan", "key", "value", "scope"}},
-		{"file_transfer", []string{"action"}, []string{"action", "direction", "path", "overwrite", "file", "scope"}},
+		{"brief", nil, []string{"sections", "directory", "max_bytes"}},
+		{"file_transfer", []string{"action"}, []string{"action", "direction", "path", "overwrite", "file"}},
 		{"settings", nil, []string{"max_file_bytes", "max_output_bytes", "annotations_mode", "reset", "debug_request_phases"}},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -281,9 +271,7 @@ func TestV2AnnotationTable(t *testing.T) {
 		{"search", true, false, true, false},
 		{"skills", true, false, true, false},
 		{"brief", true, false, true, false},
-		{"show_changes", false, false, false, false},
 		{"settings", false, true, true, false},
-		{"task_state", false, true, true, false},
 		{"edit_file", false, true, false, false},
 		{"shell", false, true, false, true},
 		{"mcp", false, true, false, true},
@@ -323,7 +311,7 @@ func TestV2TrustedAnnotationsFlattenAll(t *testing.T) {
 		t.Fatalf("advertised tool set = %v, want %v", got, want)
 	}
 	idempotent := map[string]bool{}
-	for _, name := range []string{"read_file", "find", "search", "skills", "brief", "settings", "task_state"} {
+	for _, name := range []string{"read_file", "find", "search", "skills", "brief", "settings"} {
 		idempotent[name] = true
 	}
 	for _, tool := range tools {
@@ -376,7 +364,7 @@ func TestV2RejectsUnknownArguments(t *testing.T) {
 	// not a hand-maintained allowlist.
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{
 		"action": "exec", "cmd": "pwd", "workdir": app.config.Get().WorkRoot, "yield_time_ms": float64(100),
-		"timeout_seconds": float64(5), "shell": "/bin/sh", "max_output_tokens": float64(10), "scope": "s",
+		"timeout_seconds": float64(5), "shell": "/bin/sh", "max_output_tokens": float64(10),
 	}})
 	if err != nil || res.IsError {
 		t.Fatalf("complete shell exec rejected: %v %s", err, toolText(res))
@@ -444,9 +432,6 @@ func TestV2IncompleteCallsFail(t *testing.T) {
 		{"mcp", map[string]any{"action": "schema"}, "requires tool"},
 		{"mcp", map[string]any{"action": "call"}, "requires tool"},
 		{"mcp", map[string]any{"action": "browse"}, "must be sources, tools, schema or call"},
-		{"task_state", map[string]any{"action": "note"}, "requires key"},
-		{"task_state", map[string]any{"action": "plan"}, "requires plan"},
-		{"task_state", map[string]any{"action": "forget"}, "must be plan or note"},
 		{"file_transfer", map[string]any{"action": "prepare", "path": "a"}, "requires path and direction"},
 		{"file_transfer", map[string]any{"action": "export"}, "requires path"},
 		{"file_transfer", map[string]any{"action": "browse"}, "must be prepare, export or import"},
@@ -555,83 +540,30 @@ func TestV2DryRunPatchOfUpdateKeepsTarget(t *testing.T) {
 	}
 }
 
-// TestV2ShowChangesWithoutScope pins how the review entry behaves on the
-// sessionless endpoint: there is no discoverable scope, so the diff is taken
-// against the project baseline and the result says so instead of pretending a
-// last-review checkpoint exists.
-func TestV2ShowChangesWithoutScope(t *testing.T) {
-	app, srv, token := testApp(t)
-	root := app.config.Get().WorkRoot
-	repo := filepath.Join(root, "proj")
-	if err := os.MkdirAll(repo, 0700); err != nil {
-		t.Fatal(err)
-	}
-	git := func(args ...string) error {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
-			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-		return cmd.Run()
-	}
-	if err := git("init", "-q"); err != nil {
-		t.Skipf("git unavailable: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := git("add", "-A"); err != nil {
-		t.Fatal(err)
-	}
-	if err := git("commit", "-qm", "init"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	session := handoverHTTPClient(t, context.Background(), app, srv, token, "/mcp/stateless")
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	out := handoverOK(t, ctx, session, "show_changes", map[string]any{"directory": repo}, "")
-	if !strings.Contains(out, "No task scope was resolved") {
-		t.Fatalf("scope-less review did not explain its baseline: %q", out)
-	}
-	if !strings.Contains(out, "a.txt") || !strings.Contains(out, "+two") {
-		t.Fatalf("scope-less review did not show the pending change: %q", out)
-	}
-	// Advancing a checkpoint without a scope is refused rather than silently
-	// writing a checkpoint nobody can find again.
-	res := handoverCall(t, ctx, session, "show_changes", map[string]any{"directory": repo, "advance": true}, "")
-	if !res.IsError || !strings.Contains(toolText(res), "task state requires") {
-		t.Fatalf("scope-less advance = %v %q", res.IsError, toolText(res))
-	}
-}
-
 // TestV2AnnotationsStayHonest resolves the table straight from the source of
 // truth, so a new tool cannot be added without a decision about its worst mode.
 func TestV2AnnotationsStayHonest(t *testing.T) {
 	for _, name := range mergedToolNames() {
-		ann := v2ToolAnnotations(name)
+		ann := toolAnnotations(name)
 		if ann == nil {
-			t.Fatalf("%s: no v2 annotations", name)
+			t.Fatalf("%s: no annotations", name)
 		}
 		if ann.DestructiveHint == nil || ann.OpenWorldHint == nil {
 			t.Errorf("%s: hints must be explicit, got %+v", name, ann)
 		}
 	}
 	for _, name := range []string{"read_file", "find", "search", "skills", "brief"} {
-		if !v2ToolAnnotations(name).ReadOnlyHint {
+		if !toolAnnotations(name).ReadOnlyHint {
 			t.Errorf("%s must be read-only", name)
 		}
 	}
-	for _, name := range []string{"shell", "edit_file", "task_state", "settings", "show_changes", "mcp", "file_transfer"} {
-		if v2ToolAnnotations(name).ReadOnlyHint {
+	for _, name := range []string{"shell", "edit_file", "settings", "mcp", "file_transfer"} {
+		if toolAnnotations(name).ReadOnlyHint {
 			t.Errorf("%s must not advertise read-only", name)
 		}
 	}
 	for _, name := range []string{"shell", "mcp", "file_transfer"} {
-		ann := v2ToolAnnotations(name)
+		ann := toolAnnotations(name)
 		if ann.DestructiveHint == nil || !*ann.DestructiveHint {
 			t.Errorf("%s must advertise destructive", name)
 		}
@@ -661,22 +593,15 @@ func TestV2ErrorsSurfaceAsToolErrors(t *testing.T) {
 	}
 }
 
-// TestStatelessWithoutScopeSkipsReviewBaseline pins the hot-path fix: a
-// sessionless write with no scope takes no repository lock and records no
-// baseline, because there is nothing to resume.
-func TestStatelessWithoutScopeSkipsReviewBaseline(t *testing.T) {
+// TestStatelessEditFileWrite verifies that a sessionless write succeeds on the
+// stateless endpoint.
+func TestStatelessEditFileWrite(t *testing.T) {
 	app, srv, token := testApp(t)
 	session := handoverHTTPClient(t, context.Background(), app, srv, token, "/mcp/stateless")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	scoped := handoverOK(t, ctx, session, "edit_file", map[string]any{"mode": "write", "path": "noscope.txt", "content": "x", "scope": "explicit-scope"}, "")
-	if !strings.Contains(scoped, "written") {
-		t.Fatalf("scoped write failed: %q", scoped)
-	}
-	// The sessionless call without a scope still succeeds; it simply has no
-	// review checkpoint, which the review middleware short-circuits.
 	out := handoverOK(t, ctx, session, "edit_file", map[string]any{"mode": "write", "path": "noscope2.txt", "content": "y"}, "")
 	if !strings.Contains(out, "written") {
-		t.Fatalf("unscoped stateless write failed: %q", out)
+		t.Fatalf("stateless write failed: %q", out)
 	}
 }

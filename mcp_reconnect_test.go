@@ -130,9 +130,6 @@ func TestMCPReconnectAfterLostWriteResponse(t *testing.T) {
 				if !before["edit_file"] || !before["brief"] {
 					t.Fatal("fixture did not expose the real application tools")
 				}
-				const scope, note, step = "RECONNECT_TASK", "RECONNECT_NOTE", "RECONNECT_PLAN"
-				handoverOK(t, ctx, first, "task_state", map[string]any{"action": "note", "scope": scope, "key": "checkpoint", "value": note}, "")
-				handoverOK(t, ctx, first, "task_state", map[string]any{"action": "plan", "scope": scope, "plan": []map[string]string{{"step": step, "status": "in_progress"}}}, "")
 				callCtx, stopCall := context.WithCancel(ctx)
 				defer stopCall()
 				done := make(chan error, 1)
@@ -165,14 +162,9 @@ func TestMCPReconnectAfterLostWriteResponse(t *testing.T) {
 				if after := reconnectToolNames(t, ctx, fresh); !reflect.DeepEqual(before, after) {
 					t.Fatal("reinitialized application catalogue was incomplete")
 				}
-				brief := handoverOK(t, ctx, fresh, "brief", map[string]any{"scope": scope}, "")
-				notes := handoverOK(t, ctx, fresh, "brief", map[string]any{"scope": scope, "sections": "notes"}, "")
-				if !containsAll(brief, note, step) || !strings.Contains(notes, note) {
-					t.Fatal("new session did not restore the explicit scope plan and notes")
-				}
-				unknown := handoverOK(t, ctx, fresh, "brief", map[string]any{"scope": "RECONNECT_UNKNOWN"}, "")
-				if !strings.Contains(unknown, "No saved plan or notes exist") || strings.Contains(unknown, note) || strings.Contains(unknown, step) {
-					t.Fatal("unknown scope consumed another task")
+				readBack := handoverOK(t, ctx, fresh, "read_file", map[string]any{"path": "reconnect-write.txt"}, "")
+				if !strings.Contains(readBack, "COMMITTED_ONCE") {
+					t.Fatalf("new session did not observe committed write via read_file: %q", readBack)
 				}
 				raw, err := os.ReadFile(filepath.Join(app.config.Get().WorkRoot, "reconnect-write.txt"))
 				if err != nil || string(raw) != "COMMITTED_ONCE" {

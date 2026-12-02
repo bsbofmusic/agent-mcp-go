@@ -68,7 +68,7 @@ func glob(t *testing.T, app *App, in GlobInput) string {
 
 func tree(t *testing.T, app *App, in TreeInput) string {
 	t.Helper()
-	out, err := app.parityTree(context.Background(), in)
+	out, err := app.renderTree(context.Background(), in)
 	if err != nil {
 		t.Fatalf("tree %+v: %v", in, err)
 	}
@@ -414,11 +414,11 @@ func TestSearchAndFindFailLoudlyWithoutRipgrep(t *testing.T) {
 	if _, err := app.globFiles(context.Background(), GlobInput{Pattern: "*.txt"}); err == nil || !strings.Contains(err.Error(), "ripgrep") {
 		t.Fatalf("glob without rg must fail explicitly: %v", err)
 	}
-	if _, err := app.parityTree(context.Background(), TreeInput{}); err == nil || !strings.Contains(err.Error(), "ripgrep") {
+	if _, err := app.renderTree(context.Background(), TreeInput{}); err == nil || !strings.Contains(err.Error(), "ripgrep") {
 		t.Fatalf("tree without rg must fail explicitly: %v", err)
 	}
 	// find mode=list is plain directory reading and keeps working.
-	if _, out, err := app.listWorkspaceDirectory(context.Background(), PathInput{}); err != nil || !strings.Contains(out.Output, "a.txt") {
+	if _, out, err := app.listWorkspaceDirectory(context.Background(), ""); err != nil || !strings.Contains(out.Output, "a.txt") {
 		t.Fatalf("list must not need ripgrep: %v %q", err, out.Output)
 	}
 	// executable_dirs can supply the binary again.

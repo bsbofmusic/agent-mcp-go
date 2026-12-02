@@ -30,9 +30,8 @@ type ChatGPTFile struct {
 // ChatGPTImportInput is the validated native file object that
 // file_transfer(action=import) hands to importChatGPTFile.
 type ChatGPTImportInput struct {
-	File  ChatGPTFile `json:"file"`
-	Path  string      `json:"path"`
-	Scope string      `json:"scope,omitempty"`
+	File ChatGPTFile `json:"file"`
+	Path string      `json:"path"`
 }
 
 type ChatGPTImportOutput struct {
@@ -165,31 +164,20 @@ func (a *App) importChatGPTFile(ctx context.Context, in ChatGPTImportInput, clie
 		return ChatGPTImportOutput{}, err
 	}
 	defer parent.Close()
-	id, err := randomID()
-	if err != nil {
-		return ChatGPTImportOutput{}, err
-	}
-	staged := ".amg-attachment-" + id
-	f, err := parent.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	hash := sha256.New()
+	var n int64
+	staged, _, err := stageRootFile(parent, ".amg-attachment-", 0600, func(f *os.File) error {
+		var copyErr error
+		n, copyErr = io.Copy(io.MultiWriter(f, hash), io.LimitReader(resp.Body, cfg.MaxFileBytes+1))
+		if copyErr != nil || n > cfg.MaxFileBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {
+			return errors.New("attachment download incomplete or above the file size limit")
+		}
+		return ctx.Err()
+	})
 	if err != nil {
 		return ChatGPTImportOutput{}, err
 	}
 	defer parent.Remove(staged)
-	defer f.Close()
-	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, hash), io.LimitReader(resp.Body, cfg.MaxFileBytes+1))
-	if err != nil || n > cfg.MaxFileBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {
-		return ChatGPTImportOutput{}, errors.New("attachment download incomplete or above the file size limit")
-	}
-	if err := ctx.Err(); err != nil {
-		return ChatGPTImportOutput{}, err
-	}
-	if err := f.Sync(); err != nil {
-		return ChatGPTImportOutput{}, err
-	}
-	if err := f.Close(); err != nil {
-		return ChatGPTImportOutput{}, err
-	}
 	if err := parent.Link(staged, name); err != nil {
 		return ChatGPTImportOutput{}, err
 	}

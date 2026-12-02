@@ -396,12 +396,12 @@ func TestBatch1AgentInstructionsFixes(t *testing.T) {
 		BootstrapFiles: []string{bootFile},
 		MaxOutputBytes: 4096,
 	}}}
-	brief := app.buildAgentBrief(parseBriefSections("skills,bootstrap"), 0, "", "")
+	brief := app.buildAgentBrief(parseBriefSections("skills,bootstrap"), 0, "")
 	if !strings.Contains(brief, "BOOTSTRAP_SENTINEL") {
 		t.Fatalf("bootstrap_files swallowed when skills_root is empty:\n%s", brief)
 	}
 
-	// 3. writeProjectInstructionsBudgeted evaluates open code fence on the exact truncated prefix.
+	// 3. writeProjectInstructionsAt evaluates open code fence on the exact truncated prefix.
 	projRoot := t.TempDir()
 	// Place an opening fence near the cutoff boundary so subtracting len(closer) steps before it.
 	prefix := strings.Repeat("x", 180) + "\n```go\n" + strings.Repeat("y", 400) + "\n```\n"
@@ -415,7 +415,7 @@ func TestBatch1AgentInstructionsFixes(t *testing.T) {
 	for _, rem := range []int{250, 260, 270, 280, 290, 300, 320, 360} {
 		var out strings.Builder
 		r := rem
-		app2.writeProjectInstructionsBudgeted(&out, app2.config.Get(), &r)
+		app2.writeProjectInstructionsAt(&out, app2.config.Get(), "", &r)
 		if hasOpenCodeFence(out.String()) {
 			t.Fatalf("budget %d left an unclosed code fence:\n%s", rem, out.String())
 		}
@@ -472,7 +472,7 @@ func TestBatch1ShellArgvStructuredAndValidation(t *testing.T) {
 	app.config.cfg = cfg
 	app.config.mu.Unlock()
 
-	_, _, runErr := app.parityRunCommand(ctx, RunCommandInput{Command: "badbin"})
+	_, _, runErr := app.runArgvCommand(ctx, RunCommandInput{Command: "badbin"})
 	if runErr == nil {
 		t.Fatal("expected process startup error to be returned, not swallowed")
 	}
@@ -555,7 +555,7 @@ func TestBatch1OAuthTokenResourceValidation(t *testing.T) {
 
 func TestBatch1ApplyPatchRejectsTrailingContent(t *testing.T) {
 	patch := "*** Begin Patch\n*** Add File: a.txt\n+hello\n*** End Patch\n*** Add File: b.txt\n+sneaky\n*** End Patch"
-	if _, err := readCodexPatch(patch); err == nil {
-		t.Fatal("expected readCodexPatch to reject trailing content after first *** End Patch")
+	if _, err := readPatch(patch); err == nil {
+		t.Fatal("expected readPatch to reject trailing content after first *** End Patch")
 	}
 }

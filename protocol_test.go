@@ -148,7 +148,7 @@ func TestLiveFullCatalogAndSharedMemory(t *testing.T) {
 		}
 	}
 	for name := range found {
-		if v2ToolAnnotations(name) == nil {
+		if toolAnnotations(name) == nil {
 			t.Errorf("live catalogue advertises an unmapped tool: %s", name)
 		}
 	}

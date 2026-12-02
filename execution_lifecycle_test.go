@@ -50,9 +50,7 @@ func TestExecutionLifecycleInheritedPipes(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux process groups")
 	}
-	// git_status/git_log were removed in v2.0.0: the surviving paths are
-	// shell(action=argv) and the two direct Git helpers behind show_changes.
-	for _, route := range []string{"shell argv", "parityGit", "gitWithEnv"} {
+	for _, route := range []string{"shell argv"} {
 		for _, mode := range []string{"deadline", "cancel", "parent-exit"} {
 			t.Run(route+"/"+mode, func(t *testing.T) {
 				dir := t.TempDir()
@@ -63,28 +61,17 @@ func TestExecutionLifecycleInheritedPipes(t *testing.T) {
 				if mode != "parent-exit" {
 					script += "wait\n"
 				}
-				for _, name := range []string{"go", "git"} {
-					if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
-						t.Fatal(err)
-					}
+				if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0700); err != nil {
+					t.Fatal(err)
 				}
 				app := &App{config: &ConfigStore{cfg: Config{WorkRoot: dir, CommandTimeoutSec: 5, MaxOutputBytes: 4096}}}
 				ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
 				defer cancel()
 				done := make(chan error, 1)
 				go func() {
-					var err error
-					switch route {
-					case "shell argv":
-						_, failed, e := app.parityRunCommand(ctx, RunCommandInput{Command: "go", Timeout: 5000})
-						err = e
-						if err == nil && failed {
-							err = fmt.Errorf("command failed")
-						}
-					case "parityGit":
-						_, err = app.parityGit(ctx, "", "status")
-					case "gitWithEnv":
-						_, err = app.gitWithEnv(ctx, "", nil, "status")
+					_, failed, err := app.runArgvCommand(ctx, RunCommandInput{Command: "go", Timeout: 5000})
+					if err == nil && failed {
+						err = fmt.Errorf("command failed")
 					}
 					done <- err
 				}()

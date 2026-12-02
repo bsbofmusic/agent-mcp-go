@@ -12,9 +12,8 @@ import (
 // attribute, so journal queries written against the old JSON lines keep
 // matching.
 const (
-	eventRequest        = "amg_request"
-	eventReviewBaseline = "amg_review_baseline"
-	eventOAuth          = "amg_oauth"
+	eventRequest = "amg_request"
+	eventOAuth   = "amg_oauth"
 	// eventFileImport is the audit record for file_transfer(action=import):
 	// the source host only, never the signed URL or its query.
 	eventFileImport = "amg_file_import"

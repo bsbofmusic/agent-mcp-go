@@ -5,25 +5,171 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// This file is the whole tool surface. Each tool is registered once
-// and dispatched straight to the core helpers that already own the behaviour.
-// There is no legacy registry, no projection layer and no second profile: the
-// rollback for a deployment is the previous binary, not a runtime switch.
+// This file owns the complete v3.0.0 tool surface (10 orthogonal tools) and
+// shared core types/helpers. Each tool is registered once and dispatched
+// straight to the domain helper that owns its behaviour.
 //
 // Every input struct is the whole schema: the SDK advertises
 // additionalProperties=false, so an unknown argument fails the call instead of
-// being silently dropped, and a caller never believes it configured something
-// it did not. Annotations are the other half of that contract — the protocol
-// carries one static tuple per tool, so each tuple describes a tool's worst
-// mode rather than its most convenient one.
+// being silently dropped. Annotations are the other half of that contract — the
+// protocol carries one static tuple per tool, so each tuple describes a tool's
+// worst mode rather than its most convenient one.
+
+// ---- shared core types and helpers ---------------------------------------
+
+type TextOut struct {
+	Output string `json:"output"`
+}
+
+type ReadInput struct {
+	Path   string `json:"path"`
+	Offset int    `json:"offset,omitempty" jsonschema:"Zero-based starting line."`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Optional number of lines; omitted or zero reads until the configured output budget."`
+}
+
+type SettingsInput struct {
+	MaxFileBytes               *int64    `json:"max_file_bytes,omitempty"`
+	MaxOutputBytes             *int      `json:"max_output_bytes,omitempty"`
+	CommandTimeoutSeconds      *int      `json:"command_timeout_seconds,omitempty"`
+	DefaultYieldMS             *int      `json:"default_yield_ms,omitempty"`
+	MaxYieldMS                 *int      `json:"max_yield_ms,omitempty"`
+	AnnotationsMode            *string   `json:"annotations_mode,omitempty"`
+	BootstrapFiles             *[]string `json:"bootstrap_files,omitempty"`
+	MaxShellSessions           *int      `json:"max_shell_sessions,omitempty"`
+	MaxSearchEntries           *int      `json:"max_search_entries,omitempty"`
+	MaxSearchDepth             *int      `json:"max_search_depth,omitempty"`
+	MaxSearchFileBytes         *int      `json:"max_search_file_bytes,omitempty"`
+	MaxImageBytes              *int      `json:"max_image_bytes,omitempty"`
+	MCPDiscoveryTimeoutSeconds *int      `json:"mcp_discovery_timeout_seconds,omitempty"`
+	MCPScanWorkers             *int      `json:"mcp_scan_workers,omitempty"`
+	SkillIndexEntryBytes       *int      `json:"skill_index_entry_bytes,omitempty"`
+	SkillIndexMaxBytes         *int      `json:"skill_index_max_bytes,omitempty"`
+	InitializeMaxBytes         *int      `json:"initialize_max_bytes,omitempty"`
+	DebugRequestPhases         *bool     `json:"debug_request_phases,omitempty"`
+	// Reset restores every tunable field to its built-in default before the
+	// other supplied fields are applied, so an operator never needs a shell to
+	// undo a bad hot update.
+	Reset *bool `json:"reset,omitempty"`
+}
+
+func tuningText(c Config) string {
+	var b strings.Builder
+	defaults := (Config{}).withTuningDefaults().tuningRanges()
+	for i, t := range c.tuningRanges() {
+		var bound string
+		switch t.name {
+		case "default_yield_ms":
+			bound = ", <=max_yield_ms"
+		case "max_yield_ms":
+			bound = ", >=default_yield_ms"
+		}
+		fmt.Fprintf(&b, "%s=%d (default=%d, range=%d..%d%s)\n", t.name, t.value, defaults[i].value, t.low, t.high, bound)
+	}
+	mode := c.AnnotationsMode
+	if mode == "" {
+		mode = "default"
+	}
+	fmt.Fprintf(&b, "annotations_mode=%s (default=default, allowed=default|trusted)\n", mode)
+	fmt.Fprintf(&b, "bootstrap_files=%d paths=%v (default=[], work_root-contained absolute paths)\n", len(c.BootstrapFiles), c.BootstrapFiles)
+	fmt.Fprintf(&b, "debug_request_phases=%t (default=false)\n", c.requestPhaseDebugOn())
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func execSessionOwner(ctx context.Context, req *mcp.CallToolRequest) string {
+	if mode, _ := ctx.Value(mcpHTTPModeKey{}).(string); mode == "stateless" {
+		// Official Go SDK creates a fresh transport session for every
+		// Stateless HTTP POST. Continuity in that mode relies on the
+		// unpredictable, 46-bit numeric capability handle.
+		return ""
+	}
+	if req != nil && req.Session != nil {
+		return req.Session.ID()
+	}
+	return ""
+}
+
+func resolveWorkPath(root, requested string) (string, error) {
+	if requested == "" {
+		requested = root
+	}
+	var p string
+	if filepath.IsAbs(requested) {
+		p = filepath.Clean(requested)
+	} else {
+		p = filepath.Join(root, requested)
+	}
+	r, err := filepath.Rel(filepath.Clean(root), p)
+	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(os.PathSeparator)) {
+		return "", errors.New("path escapes configured work_root")
+	}
+	return p, nil
+}
+
+// resolveConfigPath resolves a caller-supplied path against the configured
+// default working directory. Empty paths and relative paths are anchored at
+// Config.defaultWorkdir(); absolute paths are honoured as-is. WorkRoot stays
+// the security confinement boundary in every case.
+func resolveConfigPath(c Config, requested string) (string, error) {
+	base := c.defaultWorkdir()
+	if strings.TrimSpace(requested) == "" {
+		requested = base
+	} else if !filepath.IsAbs(requested) {
+		requested = filepath.Join(base, requested)
+	}
+	return resolveWorkPath(c.WorkRoot, requested)
+}
+
+func formatFileSize(bytes int64) string {
+	if bytes < 1024 {
+		return fmt.Sprintf("%dB", bytes)
+	}
+	if bytes < 1024*1024 {
+		return fmt.Sprintf("%.1fKB", float64(bytes)/1024)
+	}
+	return fmt.Sprintf("%.1fMB", float64(bytes)/(1024*1024))
+}
+
+// argumentPresent reports whether the caller sent the named argument at all.
+// A typed input cannot tell an omitted string field from an explicit "" once
+// both have decoded to the zero value; the raw arguments can, and reading them
+// keeps the published schema a plain string instead of a nullable one.
+func argumentPresent(req *mcp.CallToolRequest, name string) bool {
+	if req == nil || req.Params == nil {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(req.Params.Arguments, &fields) != nil {
+		return false
+	}
+	_, ok := fields[name]
+	return ok
+}
+
+func isImagePath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		return true
+	}
+	return false
+}
+
+func countTrue(set map[string]bool) int {
+	n := 0
+	for _, on := range set {
+		if on {
+			n++
+		}
+	}
+	return n
+}
 
 // ---- shell ---------------------------------------------------------------
 
@@ -40,7 +186,6 @@ type ShellInput struct {
 	TimeoutSeconds  int      `json:"timeout_seconds,omitempty" jsonschema:"Command timeout override in seconds."`
 	ShellBinary     string   `json:"shell,omitempty" jsonschema:"Shell binary override for mode=shell."`
 	MaxOutputTokens int      `json:"max_output_tokens,omitempty" jsonschema:"Bound returned output tokens for action=exec."`
-	Scope           string   `json:"scope,omitempty" jsonschema:"Stable task scope for review and continuity."`
 }
 
 func (a *App) registerShell(s *mcp.Server) {
@@ -86,11 +231,12 @@ func (a *App) registerShell(s *mcp.Server) {
 			if err := ctx.Err(); err != nil {
 				return nil, CommandOutput{}, err
 			}
+			c := a.config.Get()
 			logRequestPhase(ctx, "command_start")
-			session, err := a.sessions.startForOwner(a.config.Get(), CommandInput{
+			session, err := a.sessions.startForOwner(c, CommandInput{
 				Cmd: in.Cmd, Workdir: in.Workdir, YieldTimeMS: in.YieldTimeMS,
 				TimeoutSeconds: in.TimeoutSeconds, Shell: in.ShellBinary,
-				MaxOutputTokens: in.MaxOutputTokens, Scope: in.Scope,
+				MaxOutputTokens: in.MaxOutputTokens,
 			}, execSessionOwner(ctx, req))
 			if err != nil {
 				return nil, CommandOutput{}, err
@@ -116,9 +262,9 @@ func (a *App) registerShell(s *mcp.Server) {
 			if in.TimeoutSeconds > 0 {
 				timeout = in.TimeoutSeconds * 1000
 			}
-			out, failed, err := a.parityRunCommand(ctx, RunCommandInput{
+			out, failed, err := a.runArgvCommand(ctx, RunCommandInput{
 				Command: in.Command, Args: in.Args, Timeout: timeout,
-				Scope: in.Scope, Workdir: in.Workdir,
+				Workdir: in.Workdir,
 			})
 			if err != nil {
 				return nil, CommandOutput{}, err
@@ -189,13 +335,12 @@ type EditFileInput struct {
 	Content string `json:"content,omitempty" jsonschema:"Complete new content, not a fragment, for mode=write. An empty string writes an empty file; omitting the field is an error."`
 	Patch   string `json:"patch,omitempty" jsonschema:"Patch text from *** Begin Patch through *** End Patch for mode=patch."`
 	DryRun  bool   `json:"dry_run,omitempty" jsonschema:"For mode=patch only: preflight and report the plan without writing."`
-	Scope   string `json:"scope,omitempty" jsonschema:"Stable task scope for review continuity."`
 }
 
 func (a *App) registerEditFile(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "edit_file", Title: "Edit",
-		Description: "Change files. mode=write replaces one file atomically and takes complete content. mode=patch applies a *** Begin Patch block (add, delete, update, move) with preflight and best-effort rollback; dry_run reports the plan without writing.",
+		Description: "Change files. mode=write replaces one file atomically and takes complete content. mode=patch applies a *** Begin Patch block (add, delete, update, move) with preflight and best-effort rollback; dry_run reports the plan without writing.\n\n" + patchToolDescription,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in EditFileInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Mode {
 		case "write":
@@ -224,10 +369,10 @@ func (a *App) registerEditFile(s *mcp.Server) {
 				return nil, TextOut{}, errors.New("edit_file mode=patch requires patch")
 			}
 			if in.DryRun {
-				out, err := a.applyCodexPatchDryRun(ctx, in.Patch)
+				out, err := a.applyPatchDryRun(ctx, in.Patch)
 				return nil, out, err
 			}
-			out, err := a.applyCodexPatch(ctx, in.Patch)
+			out, err := a.applyPatch(ctx, in.Patch)
 			return nil, out, err
 		default:
 			return nil, TextOut{}, errors.New("edit_file mode must be write or patch")
@@ -254,12 +399,12 @@ func (a *App) registerFind(s *mcp.Server) {
 			if in.Depth != 0 {
 				return nil, TextOut{}, errors.New("find mode=list does not take depth; use mode=tree")
 			}
-			return a.listWorkspaceDirectory(ctx, PathInput{Path: in.Path})
+			return a.listWorkspaceDirectory(ctx, in.Path)
 		case "tree":
 			if in.Pattern != "" {
 				return nil, TextOut{}, errors.New("find mode=tree does not take pattern; use mode=glob")
 			}
-			v, e := a.parityTree(ctx, TreeInput{Path: in.Path, Depth: in.Depth})
+			v, e := a.renderTree(ctx, TreeInput{Path: in.Path, Depth: in.Depth})
 			return nil, v, e
 		case "glob":
 			if strings.TrimSpace(in.Pattern) == "" {
@@ -408,49 +553,22 @@ func (a *App) registerMCP(s *mcp.Server) {
 	})
 }
 
-// ---- show_changes --------------------------------------------------------
-
-func (a *App) registerShowChanges(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
-		Name: "show_changes", Title: "Review changes",
-		Description: "Diff the project since its review baseline and, on MCP Apps clients, render the review card. The summary lists every changed path; include_patch adds the patch. since is project_open or last_review. Pass an explicit scope to keep a last-review checkpoint across reconnects; without one the project baseline is used and the result says so.",
-		Meta:        mcp.Meta{"ui": map[string]any{"resourceUri": reviewUIURI}, "openai/outputTemplate": reviewUIURI},
-		InputSchema: inputSchemaWithEnums[ShowChangesInput](map[string][]any{"since": {"project_open", "last_review"}}),
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in ShowChangesInput) (*mcp.CallToolResult, ShowChangesOutput, error) {
-		out, payload, err := a.reviewChanges(ctx, req, in)
-		if err != nil {
-			return nil, out, err
-		}
-		if req.Session != nil {
-			if init := req.Session.InitializeParams(); init != nil && init.Capabilities != nil {
-				if _, ok := init.Capabilities.Extensions[reviewExtension]; ok && payload.PatchIncluded {
-					out.Output = strings.TrimSuffix(out.Output, payload.Patch)
-				}
-			}
-		}
-		return &mcp.CallToolResult{Meta: mcp.Meta{reviewMetaKey: payload}}, out, nil
-	})
-}
-
 // ---- brief ---------------------------------------------------------------
 
 type BriefInput struct {
-	Sections  string `json:"sections,omitempty" jsonschema:"Comma-separated subset of identity,skills,project,bootstrap,saved (or all), or exactly one of config,notes,time. Default identity,project,saved. Any other value is an error."`
+	Sections  string `json:"sections,omitempty" jsonschema:"Comma-separated subset of identity,skills,project,bootstrap (or all), or exactly one of config,time. Default identity,project. Any other value is an error."`
 	Directory string `json:"directory,omitempty" jsonschema:"Project directory whose AGENTS.md rules the project section should render."`
-	Scope     string `json:"scope,omitempty" jsonschema:"Stable task scope; required on the sessionless endpoint for saved state."`
 	MaxBytes  int    `json:"max_bytes,omitempty" jsonschema:"Byte cap for the whole response, section titles included; 0 leaves it uncapped (the Skills section stays bounded by max_output_bytes)."`
-	Key       string `json:"key,omitempty" jsonschema:"Note key for sections=notes."`
-	Prefix    string `json:"prefix,omitempty" jsonschema:"Note key prefix for sections=notes."`
 }
 
 func (a *App) registerBrief(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "brief", Title: "Brief",
-		Description: "The single read-only status entry. sections picks what to render: identity, project rules, saved task state (the default three), the Skill catalogue, bootstrap context, configuration, notes, or the current time. The full Skill catalogue is only included when asked for.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in BriefInput) (*mcp.CallToolResult, TextOut, error) {
+		Description: "The single read-only status entry. sections picks what to render: identity and project rules (the default two), the Skill catalogue, bootstrap context, configuration, or the current time. The full Skill catalogue is only included when asked for.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in BriefInput) (*mcp.CallToolResult, TextOut, error) {
 		requested := strings.TrimSpace(in.Sections)
 		if requested == "" {
-			requested = "identity,project,saved"
+			requested = "identity,project"
 		}
 		if err := validateBriefSections(requested); err != nil {
 			return nil, TextOut{}, err
@@ -462,68 +580,14 @@ func (a *App) registerBrief(s *mcp.Server) {
 		only := func(name string) bool { return sections[name] && countTrue(sections) == 1 }
 		switch {
 		case only("config"):
+			c := a.config.Get()
 			// The running build names itself first, from the one version
 			// constant, so no document has to carry the live version.
-			return nil, TextOut{capBriefBytes("version="+version+"\n"+tuningText(a.config.Get()), in.MaxBytes)}, nil
-		case only("notes"):
-			v, err := a.recallNotes(ctx, req, RecallInput{Scope: in.Scope, Key: in.Key, Prefix: in.Prefix})
-			v.Output = capBriefBytes(v.Output, in.MaxBytes)
-			return nil, v, err
+			return nil, TextOut{capBriefBytes("version="+version+"\n"+tuningText(c), in.MaxBytes)}, nil
 		case only("time"):
 			return nil, TextOut{capBriefBytes(time.Now().UTC().Format("2006-01-02 15:04:05 UTC"), in.MaxBytes)}, nil
 		}
-		saved := ""
-		if sections["saved"] {
-			handover, err := a.taskHandover(ctx, req, in.Scope)
-			if err != nil {
-				if !errors.Is(err, errTaskScopeRequired) {
-					return nil, TextOut{}, err
-				}
-				saved = "No task scope was resolved; saved plan/notes were not restored. Reuse an explicit task scope to resume."
-			} else if handover != "" {
-				saved = strings.TrimRight(handover, "\n")
-			} else {
-				saved = "No saved plan or notes exist for this task scope. Start this task fresh; do not search or import another task's state."
-			}
-		}
-		return nil, TextOut{capBriefBytes(a.buildAgentBrief(sections, in.MaxBytes, saved, in.Directory), in.MaxBytes)}, nil
-	})
-}
-
-// ---- task_state ----------------------------------------------------------
-
-type TaskStateInput struct {
-	Action      string     `json:"action" jsonschema:"plan or note."`
-	Explanation string     `json:"explanation,omitempty" jsonschema:"Why the plan changed."`
-	Plan        []PlanStep `json:"plan,omitempty" jsonschema:"Plan steps for action=plan; an empty list clears the saved plan."`
-	Key         string     `json:"key,omitempty" jsonschema:"Note key for action=note."`
-	Value       string     `json:"value,omitempty" jsonschema:"Note value; an empty string deletes the key."`
-	Scope       string     `json:"scope,omitempty" jsonschema:"Stable task scope; required on the sessionless endpoint."`
-}
-
-func (a *App) registerTaskState(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
-		Name: "task_state", Title: "Task state",
-		Description: "Write task scratch state; this is not long-term memory. action=plan replaces the plan, and an empty plan list clears it. action=note saves one bounded note, and an empty value deletes the key. Read either back through the read-only status entry with sections=saved or sections=notes.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in TaskStateInput) (*mcp.CallToolResult, TextOut, error) {
-		switch in.Action {
-		case "plan":
-			// nil is an omitted plan; an explicit [] decodes to an empty,
-			// non-nil slice and clears the saved plan.
-			if in.Plan == nil {
-				return nil, TextOut{}, errors.New("task_state action=plan requires plan")
-			}
-			v, err := a.parityUpdatePlan(ctx, req, PlanInput{Explanation: in.Explanation, Plan: in.Plan, Scope: in.Scope})
-			return nil, v, err
-		case "note":
-			if strings.TrimSpace(in.Key) == "" {
-				return nil, TextOut{}, errors.New("task_state action=note requires key")
-			}
-			v, err := a.rememberNote(ctx, req, NoteInput{Key: in.Key, Value: in.Value, Scope: in.Scope})
-			return nil, v, err
-		default:
-			return nil, TextOut{}, errors.New("task_state action must be plan or note")
-		}
+		return nil, TextOut{capBriefBytes(a.buildAgentBrief(sections, in.MaxBytes, in.Directory), in.MaxBytes)}, nil
 	})
 }
 
@@ -535,7 +599,6 @@ type FileTransferInput struct {
 	Path      string `json:"path,omitempty" jsonschema:"VPS path: upload target, download source, export source, or import destination."`
 	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"prepare upload only: allow replacing an existing file."`
 	File      any    `json:"file,omitempty" jsonschema:"import only: a host file object {download_url,file_id,mime_type,file_name}, or the string \"staged:<name>\". JSON Schema cannot express a string-or-object union, so the handler validates the exact shape."`
-	Scope     string `json:"scope,omitempty" jsonschema:"Stable task scope for review continuity."`
 }
 
 func (a *App) registerFileTransfer(s *mcp.Server) {
@@ -550,7 +613,7 @@ func (a *App) registerFileTransfer(s *mcp.Server) {
 				return nil, nil, errors.New("file_transfer action=prepare requires path and direction=upload|download")
 			}
 			c := a.config.Get()
-			id, err := a.transfers.prepareWorkspace(c, TransferInput{Direction: in.Direction, Scope: in.Scope, Path: in.Path, Overwrite: in.Overwrite})
+			id, err := a.transfers.prepareWorkspace(c, TransferInput{Direction: in.Direction, Path: in.Path, Overwrite: in.Overwrite})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -584,7 +647,7 @@ func (a *App) registerFileTransfer(s *mcp.Server) {
 			if strings.TrimSpace(in.Path) == "" || in.File == nil {
 				return nil, nil, errors.New("file_transfer action=import requires path and file")
 			}
-			v, err := a.importHostFile(ctx, HostImportInput{File: in.File, Path: in.Path, Scope: in.Scope}, attachmentHTTP)
+			v, err := a.importHostFile(ctx, HostImportInput{File: in.File, Path: in.Path}, attachmentHTTP)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -621,68 +684,9 @@ func (a *App) registerAllTools(s *mcp.Server) {
 	a.registerSearch(s)
 	a.registerSkills(s)
 	a.registerMCP(s)
-	a.registerShowChanges(s)
 	a.registerBrief(s)
-	a.registerTaskState(s)
 	a.registerFileTransfer(s)
 	a.registerSettings(s)
-	// Non-tool protocol surface: the versioned artifact resource and the
-	// review-UI resource the show_changes card points at.
+	// Non-tool protocol surface: the versioned artifact resource.
 	a.registerExportResources(s)
-	a.registerReviewUI(s)
-}
-
-// ---- shared helpers ------------------------------------------------------
-
-// inputSchemaWithEnums infers In's input schema exactly as the SDK would and
-// adds an enum to the named string properties, which a struct tag cannot
-// express. A name that is not a property is a programming error and panics at
-// registration, like any other invalid tool definition.
-func inputSchemaWithEnums[In any](enums map[string][]any) *jsonschema.Schema {
-	schema, err := jsonschema.For[In](nil)
-	if err != nil {
-		panic(err)
-	}
-	for name, values := range enums {
-		property := schema.Properties[name]
-		if property == nil {
-			panic("enum for unknown input property " + name)
-		}
-		property.Enum = values
-	}
-	return schema
-}
-
-// argumentPresent reports whether the caller sent the named argument at all.
-// A typed input cannot tell an omitted string field from an explicit "" once
-// both have decoded to the zero value; the raw arguments can, and reading them
-// keeps the published schema a plain string instead of a nullable one.
-func argumentPresent(req *mcp.CallToolRequest, name string) bool {
-	if req == nil || req.Params == nil {
-		return false
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(req.Params.Arguments, &fields) != nil {
-		return false
-	}
-	_, ok := fields[name]
-	return ok
-}
-
-func isImagePath(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
-		return true
-	}
-	return false
-}
-
-func countTrue(set map[string]bool) int {
-	n := 0
-	for _, on := range set {
-		if on {
-			n++
-		}
-	}
-	return n
 }

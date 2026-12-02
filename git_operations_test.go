@@ -12,7 +12,7 @@ import (
 )
 
 // The four Git wrappers (git_status, git_log, git_commit, git_push) were
-// removed in v2.0.0; git access is shell(action=exec) plus show_changes. This
+// removed in v2.0.0; git access goes through shell(action=exec|argv). This
 // test keeps its original intent — a commit reaches a local bare remote — by
 // driving the same operations through the shell tool, which is the only
 // remaining entry point.

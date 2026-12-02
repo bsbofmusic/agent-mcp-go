@@ -93,23 +93,6 @@ not "no matches". If a
 result looks truncated, narrow the pattern or path rather than raising `max_results` first — the
 entry ceiling is a runtime setting and raising it has a cost on large trees.
 
-## `show_changes` — review bookkeeping
-
-```json
-{"directory": "/srv/app", "since": "project_open", "include_patch": true}
-```
-```json
-{"directory": "/srv/app", "since": "last_review", "advance": true, "scope": "app-review-2026-11"}
-```
-
-- `since` accepts only `project_open` and `last_review`; anything else is rejected.
-- The summary lists every changed path with its status, with or without `include_patch`.
-- `project_open` diffs against the tree captured when the project baseline was taken.
-- `last_review` diffs against the stored checkpoint for that scope.
-- `advance=true` stores the current tree as the new checkpoint **after** the review succeeds.
-- Without a scope there is no checkpoint file: the call still returns a project-baseline diff and
-  says so. `advance=true` in that situation errors instead of silently pretending.
-
 ## `skills` — catalogue reads
 
 ```json
@@ -148,32 +131,21 @@ keep the listing small; `resource` addresses a support document relative to the 
   `limit` returns all matches; a negative `limit` is rejected.
 - Never conclude a module has zero tools from a failed discovery; report the failure instead.
 
-## `task_state` + `brief` — resuming a task
-
-Write:
+## `brief` — status, project instructions and runtime limits
 
 ```json
-{"action": "plan", "explanation": "review before editing", "scope": "app-review-2026-11",
- "plan": [{"step": "diff", "status": "in_progress"}, {"step": "patch", "status": "pending"}]}
+{"sections": "identity,project", "directory": "/srv/app"}
 ```
 ```json
-{"action": "note", "key": "review.baseline", "value": "abc123", "scope": "app-review-2026-11"}
-```
-
-Read back:
-
-```json
-{"sections": "saved", "scope": "app-review-2026-11"}
+{"sections": "config"}
 ```
 ```json
-{"sections": "notes", "prefix": "review.", "scope": "app-review-2026-11"}
+{"sections": "time"}
 ```
 
-- `plan` replaces; it does not append. `"plan": []` clears the saved plan.
-- `{"action":"note","key":"review.baseline","value":""}` deletes the key and answers
-  `task-local note deleted`.
-- If `saved` comes back empty for a scope that should have state, report that the scope has no saved
-  state and start fresh. Do not search the filesystem for another scope's state.
+- `sections` defaults to `identity,project` and accepts any comma-separated subset of `identity`,
+  `skills`, `project`, `bootstrap` (or `all`). `config` and `time` must each be requested alone.
+- `max_bytes` caps the entire response, headings included.
 
 ## `file_transfer` — protocol detail
 
@@ -251,7 +223,6 @@ Operational rules:
 
 ## Concurrency checklist
 
-- One `scope` per task; identical scopes serialize writes to the same state file.
 - One `git worktree` per agent that edits the same repository, passed as `workdir` or `directory`.
 - Shared services, deployment switches and configuration files stay single-writer even when
   worktrees are isolated.

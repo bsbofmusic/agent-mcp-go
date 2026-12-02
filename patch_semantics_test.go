@@ -41,7 +41,7 @@ func patchReadFile(t *testing.T, path string) string {
 // patchRun applies a patch through the registered tool entry point.
 func patchRun(t *testing.T, a *App, patch string) error {
 	t.Helper()
-	_, err := a.applyCodexPatch(context.Background(), patch)
+	_, err := a.applyPatch(context.Background(), patch)
 	return err
 }
 
@@ -283,7 +283,7 @@ func TestPatchUpdateRejectsNonUTF8File(t *testing.T) {
 // reference implementation's observable behaviour.
 func TestPatchApplyUpdateMatchesUpstreamFixtures(t *testing.T) {
 	t.Run("applies update", func(t *testing.T) {
-		ops, err := readCodexPatch("*** Begin Patch\n*** Update File: f\n@@\n one\n-two\n+TWO\n three\n*** End Patch")
+		ops, err := readPatch("*** Begin Patch\n*** Update File: f\n@@\n one\n-two\n+TWO\n three\n*** End Patch")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -296,7 +296,7 @@ func TestPatchApplyUpdateMatchesUpstreamFixtures(t *testing.T) {
 		}
 	})
 	t.Run("update hunk without leading context marker", func(t *testing.T) {
-		ops, err := readCodexPatch("*** Begin Patch\n*** Update File: f\n one\n-two\n+TWO\n three\n*** End Patch")
+		ops, err := readPatch("*** Begin Patch\n*** Update File: f\n one\n-two\n+TWO\n three\n*** End Patch")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -312,7 +312,7 @@ func TestPatchApplyUpdateMatchesUpstreamFixtures(t *testing.T) {
 		}
 	})
 	t.Run("fuzzy matches curly quotes", func(t *testing.T) {
-		ops, err := readCodexPatch("*** Begin Patch\n*** Update File: f\n@@\n-let s = \"hi\";\n+let s = \"bye\";\n*** End Patch")
+		ops, err := readPatch("*** Begin Patch\n*** Update File: f\n@@\n-let s = \"hi\";\n+let s = \"bye\";\n*** End Patch")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +325,7 @@ func TestPatchApplyUpdateMatchesUpstreamFixtures(t *testing.T) {
 		}
 	})
 	t.Run("preserves crlf", func(t *testing.T) {
-		ops, err := readCodexPatch("*** Begin Patch\n*** Update File: f\n@@\n a\n-b\n+B\n*** End Patch")
+		ops, err := readPatch("*** Begin Patch\n*** Update File: f\n@@\n a\n-b\n+B\n*** End Patch")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -338,7 +338,7 @@ func TestPatchApplyUpdateMatchesUpstreamFixtures(t *testing.T) {
 		}
 	})
 	t.Run("reports the upstream apply errors", func(t *testing.T) {
-		ops, err := readCodexPatch("*** Begin Patch\n*** Update File: f\n@@\n-nope\n+x\n*** End Patch")
+		ops, err := readPatch("*** Begin Patch\n*** Update File: f\n@@\n-nope\n+x\n*** End Patch")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +347,7 @@ func TestPatchApplyUpdateMatchesUpstreamFixtures(t *testing.T) {
 		} else if !strings.Contains(err.Error(), "Failed to find expected lines in f") {
 			t.Fatalf("unexpected error %v", err)
 		}
-		ops, err = readCodexPatch("*** Begin Patch\n*** Update File: f\n@@ missing\n-one\n+two\n*** End Patch")
+		ops, err = readPatch("*** Begin Patch\n*** Update File: f\n@@ missing\n-one\n+two\n*** End Patch")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -371,7 +371,7 @@ func TestPatchRejectsOverlappingEOFChunksWithoutMutation(t *testing.T) {
 		}
 	}()
 	patch := "*** Begin Patch\n*** Update File: overlap.txt\n@@\n-a\n-b\n-c\n@@\n-a\n-b\n-c\n*** End of File\n*** End Patch"
-	if _, err := a.applyCodexPatch(t.Context(), patch); err == nil {
+	if _, err := a.applyPatch(t.Context(), patch); err == nil {
 		t.Fatal("overlapping chunks were accepted")
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "a\nb\nc\n" {
@@ -380,7 +380,7 @@ func TestPatchRejectsOverlappingEOFChunksWithoutMutation(t *testing.T) {
 }
 
 func TestPatchParseUpstreamGrammar(t *testing.T) {
-	ops, err := readCodexPatch("*** Begin Patch\n*** Add File: a.txt\n+hello\n+world\n*** End Patch")
+	ops, err := readPatch("*** Begin Patch\n*** Add File: a.txt\n+hello\n+world\n*** End Patch")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestPatchParseUpstreamGrammar(t *testing.T) {
 }
 
 func TestPatchParseChunkStructure(t *testing.T) {
-	ops, err := readCodexPatch("*** Begin Patch\n*** Update File: f\n@@ func main() {\n ctx\n-old\n+new\n*** End of File\n*** End Patch")
+	ops, err := readPatch("*** Begin Patch\n*** Update File: f\n@@ func main() {\n ctx\n-old\n+new\n*** End of File\n*** End Patch")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestPatchParseChunkStructure(t *testing.T) {
 }
 
 func TestPatchParseSynthesisesContextlessChunk(t *testing.T) {
-	ops, err := readCodexPatch("*** Begin Patch\n*** Update File: f\n ctx\n-old\n+new\n*** End Patch")
+	ops, err := readPatch("*** Begin Patch\n*** Update File: f\n ctx\n-old\n+new\n*** End Patch")
 	if err != nil {
 		t.Fatal(err)
 	}

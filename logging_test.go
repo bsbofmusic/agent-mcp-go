@@ -107,35 +107,9 @@ func TestRequestTraceWithoutLoggerWritesNothing(t *testing.T) {
 	ctx, finish := app.traceRequest(context.Background(), "rpc", "tools/call", "shell")
 	logRequestPhase(ctx, "review_lock")
 	finish("ok")
-	app.logReviewBaseline("/repo", "timeout", errors.New("boom"))
 	app.emitOAuthProbe("token", http.MethodPost, 401, "bad_client")
 	if buffer.text() != "" {
 		t.Fatal("a nil logger must stay silent")
-	}
-}
-
-func TestReviewBaselineEventKeepsFieldsAndIsWarn(t *testing.T) {
-	var buffer diagnosticBuffer
-	app := &App{requestLogger: newRequestLogger(&buffer)}
-	app.logReviewBaseline("/work/repo", "timeout", errors.New("git add timed out"))
-	app.logReviewBaseline("/work/repo", "empty_tree", nil)
-	entries := diagnosticEntries(t, &buffer)
-	if len(entries) != 2 {
-		t.Fatalf("got %s", buffer.text())
-	}
-	first, second := entries[0], entries[1]
-	if first["msg"] != "amg_review_baseline" || first["event"] != "amg_review_baseline" || first["level"] != "WARN" {
-		t.Fatalf("baseline line %v", first)
-	}
-	if first["repo"] != "/work/repo" || first["reason"] != "timeout" || first["error"] != "git add timed out" {
-		t.Fatalf("baseline fields %v", first)
-	}
-	if _, ok := second["error"]; ok {
-		t.Fatalf("nil cause must omit error: %v", second)
-	}
-	// review_baseline_guard_test and operators grep the compact form.
-	if !strings.Contains(buffer.text(), `"reason":"timeout"`) {
-		t.Fatalf("compact reason field changed: %s", buffer.text())
 	}
 }
 
@@ -274,12 +248,12 @@ func TestLoggingNeverCarriesSecretsOrRequestContent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{"mode": "write", "path": "PRIVATE_FILENAME", "content": "PRIVATE_FILE_CONTENT", "scope": "leak-scope"}}); err != nil || out.IsError {
+		if out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{"mode": "write", "path": "PRIVATE_FILENAME", "content": "PRIVATE_FILE_CONTENT"}}); err != nil || out.IsError {
 			t.Fatalf("write failed: %v %v", out, err)
 		}
 		// One call succeeds, one fails on a path outside work_root; both carry private text.
-		_, _ = session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": "echo PRIVATE_COMMAND", "scope": "leak-scope"}})
-		_, _ = session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": "echo PRIVATE_COMMAND", "workdir": "/PRIVATE_DIR", "scope": "leak-scope"}})
+		_, _ = session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": "echo PRIVATE_COMMAND"}})
+		_, _ = session.CallTool(ctx, &mcp.CallToolParams{Name: "shell", Arguments: map[string]any{"action": "exec", "cmd": "echo PRIVATE_COMMAND", "workdir": "/PRIVATE_DIR"}})
 		// Unknown tool name: the SDK answers with an error and the trace labels it "other".
 		_, _ = session.CallTool(ctx, &mcp.CallToolParams{Name: "PRIVATE_TOOL", Arguments: map[string]any{"PRIVATE_ARG": "PRIVATE_VALUE"}})
 		session.Close()

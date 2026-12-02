@@ -52,14 +52,14 @@ func TestRequestDiagnosticsCancelBeforeHandlerReturns(t *testing.T) {
 	defer cancel()
 	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	handler := app.requestDiagnosticsMiddleware(requestDispatchMiddleware(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
-		logRequestPhase(ctx, "review_lock")
+		logRequestPhase(ctx, "file_read")
 		close(entered)
 		<-release
 		return nil, ctx.Err()
 	}))
 	go func() {
 		defer close(returned)
-		_, _ = handler(ctx, "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "shell", Arguments: json.RawMessage(`{"action":"exec","cmd":"PRIVATE_COMMAND","scope":"PRIVATE_SCOPE"}`)}})
+		_, _ = handler(ctx, "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "shell", Arguments: json.RawMessage(`{"action":"exec","cmd":"PRIVATE_COMMAND"}`)}})
 	}()
 	<-entered
 	cancel()
@@ -217,9 +217,7 @@ func TestRequestDiagnosticsHTTPBothModesPreserveProtocolAndPrivacy(t *testing.T)
 				t.Fatal(err)
 			}
 			defer session.Close()
-			// An explicit scope keeps the review-baseline path exercised: a
-			// stateless call with no scope now skips it by design.
-			out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{"mode": "write", "path": "PRIVATE_FILENAME", "content": "PRIVATE_FILE_CONTENT", "scope": "diag-scope"}})
+			out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{"mode": "write", "path": "PRIVATE_FILENAME", "content": "PRIVATE_FILE_CONTENT"}})
 			if err != nil || out.IsError {
 				t.Fatalf("write failed: %v %v", out, err)
 			}
@@ -251,7 +249,7 @@ func TestRequestDiagnosticsHTTPBothModesPreserveProtocolAndPrivacy(t *testing.T)
 					}
 				}
 			}
-			for _, phase := range []string{"received", "review_locate", "review_lock", "review_baseline", "handler_start", "finished"} {
+			for _, phase := range []string{"received", "handler_start", "finished"} {
 				if !phases[phase] {
 					t.Fatalf("missing %s: %s", phase, text)
 				}
@@ -272,7 +270,7 @@ func TestRequestDiagnosticsSlowWarningIsBoundedAndPhaseAware(t *testing.T) {
 	_, finishHTTP := app.traceRequest(context.Background(), "http", "stateless", "")
 	_, finishIdle := app.traceRequest(context.Background(), "rpc", "other", "")
 	logRequestPhase(ctx, "handler_start")
-	logRequestPhase(ctx, "review_lock")
+	logRequestPhase(ctx, "file_read")
 	deadline := time.NewTimer(2500 * time.Millisecond)
 	defer deadline.Stop()
 	ticker := time.NewTicker(5 * time.Millisecond)
@@ -296,7 +294,7 @@ func TestRequestDiagnosticsSlowWarningIsBoundedAndPhaseAware(t *testing.T) {
 	for _, e := range entries {
 		if e["phase"] == "slow" {
 			count++
-			if e["method"] != "tools/call" || e["level"] != "WARN" || e["stage"] != "review_lock" || e["elapsed_ms"].(float64) < 2000 {
+			if e["method"] != "tools/call" || e["level"] != "WARN" || e["stage"] != "file_read" || e["elapsed_ms"].(float64) < 2000 {
 				t.Fatalf("missing slow phase evidence: %v", e)
 			}
 		}

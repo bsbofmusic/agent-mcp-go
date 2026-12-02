@@ -96,7 +96,7 @@ func TestUnconfiguredSkillsAndMCPStayClearlyUsable(t *testing.T) {
 	app := newTestAppWithConfig(t, cfg)
 
 	compact := app.buildInitializeInstructions()
-	full := app.buildAgentInstructions()
+	full := app.buildAgentBrief(parseBriefSections("all"), 0, "")
 	for name, text := range map[string]string{"initialize": compact, "brief": full} {
 		if !strings.Contains(text, "Skills integration is not configured") {
 			t.Fatalf("%s instructions do not state that Skills are unconfigured", name)
@@ -158,7 +158,7 @@ func TestUnconfiguredSkillsAndMCPStayClearlyUsable(t *testing.T) {
 	// Core capabilities must initialize and run while Skills are absent.
 	ctx := t.Context()
 	server := mcp.NewServer(&mcp.Implementation{Name: "unconfigured-core", Version: "1"},
-		&mcp.ServerOptions{Instructions: app.buildAgentInstructions()})
+		&mcp.ServerOptions{Instructions: app.buildAgentBrief(parseBriefSections("all"), 0, "")})
 	app.registerAllTools(server)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	go server.Run(ctx, serverTransport)
@@ -222,7 +222,7 @@ func TestNativeAgentBriefRefreshesSkillCatalogAndPreservesDescriptions(t *testin
 	if err := os.MkdirAll(cfg.SkillsRoot, 0700); err != nil {
 		t.Fatal(err)
 	}
-	first := a.buildAgentInstructions()
+	first := a.buildAgentBrief(parseBriefSections("all"), 0, "")
 	if !strings.Contains(first, "## Available Skills") {
 		t.Fatalf("missing skills section")
 	}
@@ -241,7 +241,7 @@ func TestNativeAgentBriefRefreshesSkillCatalogAndPreservesDescriptions(t *testin
 	if err := os.WriteFile(skill, []byte("---\nname: dynamic-owner\ndescription: "+strings.Repeat("长", 300)+"\n---\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	second := a.buildAgentInstructions()
+	second := a.buildAgentBrief(parseBriefSections("all"), 0, "")
 	if strings.Contains(first, "dynamic-owner") || !strings.Contains(second, "dynamic-owner") {
 		t.Fatalf("catalogue failed to reflect on-disk Skill change")
 	}
@@ -344,7 +344,7 @@ func TestBootstrapFilesInlineAndTruncation(t *testing.T) {
 	if _, err := a.config.Update(SettingsInput{BootstrapFiles: &[]string{first}}); err != nil {
 		t.Fatal(err)
 	}
-	out := a.buildAgentInstructions()
+	out := a.buildAgentBrief(parseBriefSections("all"), 0, "")
 	if !strings.Contains(out, "## Bootstrap context") {
 		t.Fatalf("bootstrap section missing from agent instructions")
 	}
@@ -359,7 +359,7 @@ func TestBootstrapFilesInlineAndTruncation(t *testing.T) {
 	if _, err := a.config.Update(SettingsInput{BootstrapFiles: &[]string{first, second}}); err != nil {
 		t.Fatal(err)
 	}
-	out = a.buildAgentInstructions()
+	out = a.buildAgentBrief(parseBriefSections("all"), 0, "")
 	if !strings.Contains(out, "## Bootstrap context") || !containsAll(out, "BOOTSTRAP_ONE_MARKER", "BOOTSTRAP_TWO_MARKER") {
 		t.Fatal("hot-updated bootstrap_files did not reach the instructions")
 	}
@@ -369,7 +369,7 @@ func TestBootstrapFilesInlineAndTruncation(t *testing.T) {
 	if _, err := a.config.Update(SettingsInput{BootstrapFiles: &[]string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(a.buildAgentInstructions(), "## Bootstrap context") {
+	if strings.Contains(a.buildAgentBrief(parseBriefSections("all"), 0, ""), "## Bootstrap context") {
 		t.Fatal("cleared bootstrap_files still inlined context")
 	}
 
@@ -385,7 +385,7 @@ func TestBootstrapFilesInlineAndTruncation(t *testing.T) {
 	if len(body) <= a.config.Get().MaxOutputBytes {
 		t.Fatalf("fixture too small to exercise truncation: %d bytes", len(body))
 	}
-	out = a.buildAgentInstructions()
+	out = a.buildAgentBrief(parseBriefSections("all"), 0, "")
 	if !strings.Contains(out, "[Bootstrap file truncated; call read_file for full content.]") {
 		t.Fatal("oversized bootstrap file was not truncated")
 	}
@@ -425,7 +425,7 @@ func TestBootstrapSectionBudgetWithEmptyAndUnavailableFiles(t *testing.T) {
 			if _, err := a.config.Update(SettingsInput{MaxOutputBytes: testPointer(budget), BootstrapFiles: &files}); err != nil {
 				t.Fatal(err)
 			}
-			out := a.buildAgentInstructions()
+			out := a.buildAgentBrief(parseBriefSections("all"), 0, "")
 			idx := strings.Index(out, "\n\n## Bootstrap context\n")
 			if idx < 0 {
 				t.Fatal("bootstrap section heading missing")
@@ -462,7 +462,7 @@ func TestBootstrapFilesTotalSectionBudgetCap(t *testing.T) {
 			if _, err := a.config.Update(SettingsInput{MaxOutputBytes: testPointer(budget), BootstrapFiles: &[]string{path}}); err != nil {
 				t.Fatal(err)
 			}
-			out := a.buildAgentInstructions()
+			out := a.buildAgentBrief(parseBriefSections("all"), 0, "")
 			idx := strings.Index(out, "\n\n## Bootstrap context\n")
 			if idx < 0 {
 				t.Fatal("bootstrap section heading missing")
@@ -497,7 +497,6 @@ func TestBootstrapAgentBriefNormalizesWithinSectionBudget(t *testing.T) {
 	path := filepath.Join(a.config.Get().WorkRoot, "invalid-utf8.md")
 	const budget = 1024
 	const heading = "\n\n## Bootstrap context\n"
-	const savedHeading = "## Saved state (current task only)\n\n"
 	handoverOK(t, ctx, client, "settings", map[string]any{"max_output_bytes": budget, "bootstrap_files": []string{path}}, "")
 	for _, tc := range []struct {
 		name      string
@@ -513,19 +512,15 @@ func TestBootstrapAgentBriefNormalizesWithinSectionBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			// bootstrap is not in the default section set any more, so it has to
-			// be asked for explicitly; saved and skills stay for the ordering
-			// assertions below.
-			brief := handoverOK(t, ctx, client, "brief", map[string]any{"scope": "AMG-BOOTSTRAP-FRESH", "sections": "saved,skills,bootstrap"}, "")
+			// be asked for explicitly; skills stays for the ordering assertion
+			// below.
+			brief := handoverOK(t, ctx, client, "brief", map[string]any{"sections": "skills,bootstrap"}, "")
 			beforeHeading, afterHeading, ok := strings.Cut(brief, heading)
 			if !ok {
 				t.Fatal("bootstrap section heading missing")
 			}
-			if !strings.Contains(brief, savedHeading+"No saved plan or notes exist for this task scope.") {
-				t.Error("fresh scope message does not start in its own saved-state section")
-			}
-			savedIndex := strings.Index(brief, "## Saved state (current task only)")
-			if savedIndex < 0 || savedIndex >= strings.Index(brief, "## Available Skills") || savedIndex >= len(beforeHeading) {
-				t.Error("saved state must precede Available Skills and Bootstrap context")
+			if !strings.Contains(beforeHeading, "## Available Skills") {
+				t.Error("Available Skills must precede Bootstrap context")
 			}
 			section := heading + afterHeading
 			if !utf8.ValidString(section) || len(section) > budget {

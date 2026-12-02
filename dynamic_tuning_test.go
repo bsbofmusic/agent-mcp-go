@@ -322,25 +322,14 @@ func TestDynamicMCPModuleFullInventory(t *testing.T) {
 		}
 	}
 }
-func TestDynamicReviewBeyondLegacyCount(t *testing.T) {
-	var stats strings.Builder
-	for i := 0; i < 250; i++ {
-		fmt.Fprintf(&stats, "1\t2\tf-%03d.txt\x00", i)
-	}
-	out, err := parseReviewStats(stats.String())
-	if err != nil || len(out.Files) != 250 || out.FilesOmitted != 0 {
-		t.Fatalf("review truncated: %v", err)
-	}
-}
-
 func TestDynamicArgvCommandAndSearchBudget(t *testing.T) {
 	a, _, _ := testApp(t)
-	out, failed, err := a.parityRunCommand(context.Background(), RunCommandInput{Command: "printf", Args: []string{"%s", "DYNAMIC_ARGV"}, Timeout: 1000})
+	out, failed, err := a.runArgvCommand(context.Background(), RunCommandInput{Command: "printf", Args: []string{"%s", "DYNAMIC_ARGV"}, Timeout: 1000})
 	if err != nil || failed || !strings.Contains(out.Output, "DYNAMIC_ARGV") {
 		t.Fatalf("dynamic PATH command failed: %v %s", err, out.Output)
 	}
 	for _, name := range []string{"../printf", ".", "..", "/bin/sh"} {
-		if _, _, err := a.parityRunCommand(context.Background(), RunCommandInput{Command: name}); err == nil {
+		if _, _, err := a.runArgvCommand(context.Background(), RunCommandInput{Command: name}); err == nil {
 			t.Fatalf("escaped executable accepted: %q", name)
 		}
 	}
@@ -379,14 +368,6 @@ func TestDynamicSettingsMCPPartialAndParallelPlan(t *testing.T) {
 	got = coreBoundaryCall(t, client, "brief", map[string]any{"sections": "config"})
 	if got.IsError || !strings.Contains(toolText(got), "max_image_bytes=8388608") {
 		t.Fatalf("settings not exposed: %s", toolText(got))
-	}
-	steps := make([]map[string]any, 100)
-	for i := range steps {
-		steps[i] = map[string]any{"step": fmt.Sprintf("parallel-%d", i), "status": "in_progress"}
-	}
-	got = coreBoundaryCall(t, client, "task_state", map[string]any{"action": "plan", "scope": "dynamic-tuning-test", "plan": steps})
-	if got.IsError || !strings.Contains(toolText(got), "parallel-99") {
-		t.Fatalf("parallel plan failed: %s", toolText(got))
 	}
 }
 
@@ -438,11 +419,7 @@ func TestDynamicSettingsResetRestoresDefaults(t *testing.T) {
 	if got.MaxShellSessions != 8 {
 		t.Fatalf("reset left max_shell_sessions at %d", got.MaxShellSessions)
 	}
-	// The tri-state switches go back to their defaults: review baseline on,
-	// phase debug off.
-	if !got.reviewBaselineOn() {
-		t.Fatal("reset did not restore review_baseline_enabled")
-	}
+	// The tri-state switch goes back to its default: phase debug off.
 	if got.requestPhaseDebugOn() {
 		t.Fatal("reset did not restore debug_request_phases=false")
 	}

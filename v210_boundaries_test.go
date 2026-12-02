@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -114,49 +112,6 @@ func TestEditFileWriteDistinguishesMissingFromEmptyContent(t *testing.T) {
 	}
 }
 
-func TestTaskStateEmptyPlanClears(t *testing.T) {
-	app, _, _ := testApp(t)
-	cs := contractToolsClient(t, app)
-	scope := "plan-clear"
-	res := callTool(t, cs, "task_state", map[string]any{"action": "plan", "scope": scope, "plan": []any{map[string]any{"step": "remembered step", "status": "pending"}}})
-	if res.IsError {
-		t.Fatal(toolText(res))
-	}
-	if saved := toolText(callTool(t, cs, "brief", map[string]any{"sections": "saved", "scope": scope})); !strings.Contains(saved, "remembered step") {
-		t.Fatalf("plan not saved: %s", saved)
-	}
-	res = callTool(t, cs, "task_state", map[string]any{"action": "plan", "scope": scope, "plan": []any{}})
-	if res.IsError || !strings.Contains(toolText(res), "plan cleared") {
-		t.Fatalf("explicit empty plan did not clear: error=%t %s", res.IsError, toolText(res))
-	}
-	if saved := toolText(callTool(t, cs, "brief", map[string]any{"sections": "saved", "scope": scope})); strings.Contains(saved, "remembered step") {
-		t.Fatalf("cleared plan still restored: %s", saved)
-	}
-	res = callTool(t, cs, "task_state", map[string]any{"action": "plan", "scope": scope})
-	if !res.IsError || !strings.Contains(toolText(res), "requires plan") {
-		t.Fatalf("omitted plan accepted: %s", toolText(res))
-	}
-}
-
-func TestTaskStateNoteDeletionSaysDeleted(t *testing.T) {
-	app, _, _ := testApp(t)
-	cs := contractToolsClient(t, app)
-	note := func(value string) string {
-		t.Helper()
-		res := callTool(t, cs, "task_state", map[string]any{"action": "note", "scope": "note-delete", "key": "k", "value": value})
-		if res.IsError {
-			t.Fatal(toolText(res))
-		}
-		return toolText(res)
-	}
-	if got := note("v"); got != "task-local note stored" {
-		t.Fatalf("store reply = %q", got)
-	}
-	if got := note(""); got != "task-local note deleted" {
-		t.Fatalf("delete reply = %q", got)
-	}
-}
-
 func TestBriefRejectsUnknownSections(t *testing.T) {
 	app, _, _ := testApp(t)
 	cs := contractToolsClient(t, app)
@@ -165,7 +120,7 @@ func TestBriefRejectsUnknownSections(t *testing.T) {
 	if !res.IsError || !strings.Contains(text, "bogus-section") {
 		t.Fatalf("unknown section accepted: error=%t %q", res.IsError, text)
 	}
-	for _, legal := range []string{"identity", "skills", "project", "bootstrap", "saved", "config", "notes", "time"} {
+	for _, legal := range []string{"identity", "skills", "project", "bootstrap", "config", "time"} {
 		if !strings.Contains(text, legal) {
 			t.Errorf("error does not list legal section %q: %s", legal, text)
 		}
@@ -194,9 +149,9 @@ func TestBriefMaxBytesCapsWholeResponse(t *testing.T) {
 		writeTestSkill(t, skillsRoot, fmt.Sprintf("skill-%02d", i), strings.Repeat("多字节描述 ", 6)+fmt.Sprintf("entry %d", i))
 	}
 	cs := contractToolsClient(t, app)
-	for _, sections := range []string{"skills", "identity,skills", "identity,project,saved", "config"} {
+	for _, sections := range []string{"skills", "identity,skills", "identity,project,bootstrap", "config"} {
 		for _, limit := range []int{64, 200, 512, 1024} {
-			res := callTool(t, cs, "brief", map[string]any{"sections": sections, "max_bytes": limit, "scope": "cap"})
+			res := callTool(t, cs, "brief", map[string]any{"sections": sections, "max_bytes": limit})
 			text := toolText(res)
 			if res.IsError || len(text) > limit || !utf8.ValidString(text) || text == "" {
 				t.Errorf("sections=%s max_bytes=%d: error=%t len=%d valid=%t", sections, limit, res.IsError, len(text), utf8.ValidString(text))
@@ -226,75 +181,5 @@ func TestFindGlobRejectsInvalidPattern(t *testing.T) {
 	}
 	if res := callTool(t, cs, "find", map[string]any{"mode": "glob", "pattern": "**/*.none"}); res.IsError || !strings.Contains(toolText(res), "No files found") {
 		t.Fatalf("a valid pattern with no match must still report no match: %s", toolText(res))
-	}
-}
-
-func TestShowChangesSummaryListsPathsAndSinceIsClosed(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-	app, _, _ := testApp(t)
-	repo := filepath.Join(app.config.Get().WorkRoot, "proj")
-	if err := os.MkdirAll(repo, 0700); err != nil {
-		t.Fatal(err)
-	}
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-	}
-	write := func(name, data string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(repo, name), []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git("init", "-q")
-	write("kept.txt", "one\n")
-	write("gone.txt", "bye\n")
-	git("add", "-A")
-	git("commit", "-qm", "init")
-	write("kept.txt", "one\ntwo\n")
-	write("added.txt", "new\n")
-	if err := os.Remove(filepath.Join(repo, "gone.txt")); err != nil {
-		t.Fatal(err)
-	}
-	cs := contractToolsClient(t, app)
-	for _, includePatch := range []bool{false, true} {
-		res := callTool(t, cs, "show_changes", map[string]any{"directory": repo, "scope": "summary", "include_patch": includePatch})
-		text := toolText(res)
-		if res.IsError {
-			t.Fatalf("include_patch=%t: %s", includePatch, text)
-		}
-		summary, _, _ := strings.Cut(text, "diff --git")
-		for _, line := range []string{"modified kept.txt (+1 -0)", "added added.txt (+1 -0)", "deleted gone.txt (+0 -1)"} {
-			if !strings.Contains(summary, line) {
-				t.Errorf("include_patch=%t: summary lacks %q:\n%s", includePatch, line, text)
-			}
-		}
-		if hasPatch := strings.Contains(text, "+two"); hasPatch != includePatch {
-			t.Errorf("include_patch=%t but patch present=%t", includePatch, hasPatch)
-		}
-	}
-	listed, err := cs.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range listed.Tools {
-		if tool.Name != "show_changes" {
-			continue
-		}
-		props, _ := contractJSON(t, tool.InputSchema)["properties"].(map[string]any)
-		since, _ := props["since"].(map[string]any)
-		enum, _ := since["enum"].([]any)
-		if !slices.Equal(enum, []any{"project_open", "last_review"}) {
-			t.Fatalf("since schema = %v, want enum [project_open last_review]", since)
-		}
-	}
-	if res := callTool(t, cs, "show_changes", map[string]any{"directory": repo, "since": "yesterday"}); !res.IsError {
-		t.Fatalf("since=yesterday accepted: %s", toolText(res))
 	}
 }

@@ -54,7 +54,7 @@ func toolContractsMiddlewareForMode(modeOf func() string, next mcp.MethodHandler
 				tools := make([]*mcp.Tool, len(listed.Tools))
 				for i, tool := range listed.Tools {
 					clone := *tool
-					if annotations := annotationsForMode(clone.Name, v2ToolAnnotations(clone.Name), modeOf()); annotations != nil {
+					if annotations := annotationsForMode(clone.Name, toolAnnotations(clone.Name), modeOf()); annotations != nil {
 						if clone.Annotations != nil {
 							annotations.Title = clone.Annotations.Title
 						}
@@ -73,7 +73,7 @@ func toolContractsMiddlewareForMode(modeOf func() string, next mcp.MethodHandler
 				break
 			}
 			name := call.Params.Name
-			if name == "mcp" || v2ToolAnnotations(name) == nil {
+			if name == "mcp" || toolAnnotations(name) == nil {
 				break
 			}
 			obj, ok := contractObject(res.StructuredContent)
@@ -128,8 +128,8 @@ func contractObject(value any) (map[string]any, bool) {
 // a non-zero exit still has an exit code, a session handle and a chunk id, and
 // the failing command's output is the only thing the host can act on. With the
 // strip in place a failed `shell` reached the host as `{isError:true,
-// content:[]}` — no output, no exit code, no receipt — and v2.0.2 has to keep
-// the CodexFree-v1.9.1 observable contract.
+// content:[]}` — no output, no exit code, no receipt — breaking the
+// observable shell error receipt contract.
 //
 // No MCPGODEBUG flag reverts #1397, and the strip happens after middleware
 // returns, so it cannot be undone downstream: the value is re-attached here.
@@ -155,30 +155,24 @@ func restoreErrorOutput(result *mcp.CallToolResult, out any) *mcp.CallToolResult
 	return &copyResult
 }
 
-// v2ToolAnnotations is the safety contract of the surface. Every entry is
+// toolAnnotations is the safety contract of the surface. Every entry is
 // explicit and carries all four hints: the protocol allows only one static
 // tuple per tool, so a merged tool that has a read mode and a write mode must
 // advertise its worst mode rather than a convenient one.
-func v2ToolAnnotations(name string) *mcp.ToolAnnotations {
+func toolAnnotations(name string) *mcp.ToolAnnotations {
 	yes, no, idem, open := true, false, true, false
 	ann := &mcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: idem, OpenWorldHint: &open}
 	switch name {
 	case "read_file", "find", "search", "skills", "brief":
 		ann.ReadOnlyHint = true
-	case "show_changes":
-		// Read view plus an optional checkpoint write, and advancing the
-		// checkpoint makes two identical calls return different diffs.
-		ann.ReadOnlyHint, ann.IdempotentHint = false, false
-	case "settings", "task_state":
+	case "settings":
 		ann.DestructiveHint, ann.IdempotentHint = &yes, true
 	case "edit_file":
 		// write is idempotent, patch is not: the merged tool advertises the
 		// worst of its modes.
 		ann.DestructiveHint, ann.IdempotentHint = &yes, false
-	case "shell", "mcp":
-		ann.DestructiveHint, ann.IdempotentHint, ann.OpenWorldHint = &yes, false, &yes
-	case "file_transfer":
-		// prepare(direction=upload, overwrite=true) replaces an existing file.
+	case "shell", "mcp", "file_transfer":
+		// file_transfer prepare(direction=upload, overwrite=true) replaces an existing file.
 		ann.DestructiveHint, ann.IdempotentHint, ann.OpenWorldHint = &yes, false, &yes
 	default:
 		return nil

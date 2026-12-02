@@ -45,7 +45,7 @@ func (b *boundedBuffer) Snapshot() (string, bool) {
 	return b.b.String(), b.truncated
 }
 
-// CodexFree drains resident-command output on each poll. Resetting the bounded
+// Resident-command polls drain output incrementally. Resetting the bounded
 // backing buffer on drain releases consumed bytes so long-lived sessions do not
 // fill to limit and drop subsequent output.
 func (b *boundedBuffer) Drain() (string, bool) {
@@ -91,7 +91,6 @@ type CommandInput struct {
 	TimeoutSeconds  int    `json:"timeout_seconds,omitempty" jsonschema:"Override timeout in seconds, maximum configured timeout."`
 	Shell           string `json:"shell,omitempty"`
 	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
-	Scope           string `json:"scope,omitempty" jsonschema:"Stable task scope for review and reconnection continuity."`
 }
 type CommandOutput struct {
 	Output             string  `json:"output"`

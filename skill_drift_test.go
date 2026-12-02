@@ -20,16 +20,17 @@ import (
 
 // retiredToolNames are tool names an earlier release advertised and the
 // current binary does not register: every v1.2.5 tool not carried into v2,
-// plus the v2.0.x attachment entry removed in v2.1.0.
+// the v2.0.x attachment entry removed in v2.1.0, and show_changes/task_state
+// removed in v3.0.0.
 var retiredToolNames = []string{
 	"apply_patch", "clock_curr_time", "clock_sleep", "exec_command", "export_host_file",
 	"get_agent_brief", "get_environment", "get_project_doc", "git_commit", "git_log",
 	"git_push", "git_status", "glob", "grep", "import_chatgpt_file", "import_host_file",
 	"list_directory", "mcp_call_tool", "mcp_get_tool", "mcp_list_sources", "mcp_search_tools",
 	"recall", "remember", "run_command", "settings_get", "settings_update", "shared_mcp_call",
-	"shared_mcp_routes", "shared_mcp_tools", "skills_list", "skills_read", "stop_command",
-	"transfer_prepare", "tree", "update_plan", "view_image", "write_file", "write_stdin",
-	"import_attachment",
+	"shared_mcp_routes", "shared_mcp_tools", "show_changes", "skills_list", "skills_read",
+	"stop_command", "task_state", "transfer_prepare", "tree", "update_plan", "view_image",
+	"write_file", "write_stdin", "import_attachment",
 }
 
 // retiredHomonyms are retired tool names that are also live vocabulary: glob

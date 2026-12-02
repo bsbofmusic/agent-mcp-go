@@ -341,7 +341,7 @@ func TestPatchMatchingWorkLimitsPreflightWithoutMutation(t *testing.T) {
 			}
 			first := patchWriteFile(t, a, "first.txt", before)
 			second := patchWriteFile(t, a, "second.txt", "a\n")
-			_, err := a.applyCodexPatchWithMatchBudget(context.Background(), patchBegin+"\n"+body+patchEnd, work)
+			_, err := a.applyPatchWithMatchBudget(context.Background(), patchBegin+"\n"+body+patchEnd, work)
 			if !errors.Is(err, errPatchMatchBudget) {
 				t.Errorf("missing matching budget error: %v", err)
 			}
@@ -380,7 +380,7 @@ func TestPatchMatchingChecksCancellationDuringSearch(t *testing.T) {
 	body := "*** Update File: first.txt\n@@\n" + strings.Repeat("-a\n", 63) + "-b\n+B\n"
 	// The injected budget context cancels after matching has begun. The app
 	// context stays live so entry/preflight checks cannot satisfy this test.
-	_, err := a.applyCodexPatchWithMatchBudget(context.Background(), patchBegin+"\n"+body+patchEnd, work)
+	_, err := a.applyPatchWithMatchBudget(context.Background(), patchBegin+"\n"+body+patchEnd, work)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("matcher did not propagate cancellation: %v", err)
 	}

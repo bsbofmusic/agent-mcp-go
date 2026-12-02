@@ -1,0 +1,688 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// binarySampleBytes is the prefix read_file inspects before it returns text.
+// 8 KiB is the size of Git's own binary probe (buffer_is_binary reads 8000
+// bytes looking for NUL).
+const binarySampleBytes = 8 << 10
+
+// looksBinary reports whether a file prefix is binary content rather than
+// text. A NUL byte decides it on its own, as in Git. Without one, the prefix
+// is binary when more than 30% of its bytes are control characters that text
+// does not use: every C0 control except tab, newline, vertical tab, form feed,
+// carriage return, backspace and ESC (ANSI colour), plus DEL. The ratio is the
+// conservative one-third rule of Perl's -T/-B file test, so text carrying a
+// few stray control bytes still reads; bytes >= 0x80 are never counted, so
+// UTF-8 and legacy 8-bit text are unaffected.
+func looksBinary(sample []byte) bool {
+	odd := 0
+	for _, b := range sample {
+		switch {
+		case b == 0:
+			return true
+		case b == '\t', b == '\n', b == '\v', b == '\f', b == '\r', b == '\b', b == 0x1b:
+		case b < 0x20, b == 0x7f:
+			odd++
+		}
+	}
+	return odd*10 > len(sample)*3
+}
+
+func (a *App) readFileWindow(ctx context.Context, in ReadInput) (*mcp.CallToolResult, TextOut, error) {
+	c := a.config.Get()
+	path, err := resolveConfigPath(c, in.Path)
+	if err != nil {
+		return nil, TextOut{}, err
+	}
+	if in.Offset < 0 {
+		return nil, TextOut{}, errors.New("offset must be nonnegative")
+	}
+	if in.Limit < 0 {
+		return nil, TextOut{}, errors.New("limit must be nonnegative")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, TextOut{}, err
+	}
+	logRequestPhase(ctx, "file_open")
+	f, err := openWorkspaceFile(c, path)
+	if err != nil {
+		return nil, TextOut{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, TextOut{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, TextOut{}, errors.New("read_file requires a regular file")
+	}
+	logRequestPhase(ctx, "file_read")
+	sample := make([]byte, binarySampleBytes)
+	n, err := io.ReadFull(f, sample)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, TextOut{}, err
+	}
+	sample = sample[:n]
+	if looksBinary(sample) {
+		return nil, TextOut{}, fmt.Errorf("%s is binary content (NUL or control bytes in its first 8 KiB) and read_file returns text only; fetch the bytes with file_transfer(action=export) or file_transfer(action=prepare, direction=download). Images with an image extension are returned as image blocks", path)
+	}
+	r := bufio.NewScanner(io.MultiReader(bytes.NewReader(sample), f))
+	r.Buffer(make([]byte, 4096), 4*1024*1024)
+	var b strings.Builder
+	last := in.Offset
+	more := false
+	for n := 0; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return nil, TextOut{}, err
+		}
+		if !r.Scan() {
+			break
+		}
+		if n < in.Offset {
+			continue
+		}
+		if in.Limit > 0 && n-in.Offset >= in.Limit {
+			more = true
+			break
+		}
+		line := r.Text()
+		if b.Len()+len(line)+128 > c.MaxOutputBytes {
+			more = true
+			if last == in.Offset {
+				return nil, TextOut{}, errors.New("line exceeds max_output_bytes; raise the budget or use byte-oriented shell/transfer")
+			}
+			break
+		}
+		fmt.Fprintf(&b, "%d\t%s\n", n+1, line)
+		last = n + 1
+	}
+	if err = r.Err(); err != nil {
+		return nil, TextOut{}, err
+	}
+	if more {
+		fmt.Fprintf(&b, "\n(showing lines %d-%d; request offset=%d for more)\n", in.Offset+1, last, last)
+	}
+	return nil, TextOut{b.String()}, nil
+}
+
+func (a *App) listWorkspaceDirectory(ctx context.Context, requestPath string) (*mcp.CallToolResult, TextOut, error) {
+	c := a.config.Get()
+	p, e := resolveConfigPath(c, requestPath)
+	if e != nil {
+		return nil, TextOut{}, e
+	}
+	entries, e := readWorkspaceDirectory(c, p)
+	if e != nil {
+		return nil, TextOut{}, e
+	}
+	visible := entries
+	if len(visible) == 0 {
+		return nil, TextOut{"Directory is empty."}, nil
+	}
+	var b strings.Builder
+	shown := 0
+	for _, x := range visible {
+		line := ""
+		if x.IsDir() {
+			line = fmt.Sprintf("dir\t-\t%s/\n", x.Name())
+		} else {
+			entryPath := filepath.Join(p, x.Name())
+			if fi, err := statWorkspacePath(c, entryPath); err == nil {
+				if fi.IsDir() {
+					line = fmt.Sprintf("dir\t-\t%s/\n", x.Name())
+				} else {
+					line = fmt.Sprintf("file\t%s\t%s\n", formatFileSize(fi.Size()), x.Name())
+				}
+			} else if lfi, lerr := lstatWorkspacePath(c, entryPath); lerr == nil && lfi.Mode()&os.ModeSymlink != 0 {
+				// Absolute or dangling symlinks (such as NixOS ~/.nix-profile) are
+				// rejected by os.Root.Stat(RESOLVE_BENEATH); degrade that single entry
+				// to symlink metadata rather than failing the whole directory listing.
+				line = fmt.Sprintf("symlink\t-\t%s\n", x.Name())
+			} else {
+				return nil, TextOut{}, err
+			}
+		}
+		if b.Len()+len(line)+128 > c.MaxOutputBytes {
+			break
+		}
+		b.WriteString(line)
+		shown++
+	}
+	if shown < len(visible) {
+		fmt.Fprintf(&b, "\n(showing %d of %d entries; use find with mode=glob and a pattern to narrow the listing)", shown, len(visible))
+	}
+	return nil, TextOut{strings.TrimSuffix(b.String(), "\n")}, nil
+}
+
+func (a *App) viewImage(ctx context.Context, requestPath string) (*mcp.CallToolResult, error) {
+	c := a.config.Get()
+	path, e := resolveConfigPath(c, requestPath)
+	if e != nil {
+		return nil, e
+	}
+	f, e := openWorkspaceFile(c, path)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	imageCap := int64(c.MaxImageBytes)
+	fi, e := f.Stat()
+	if e != nil || !fi.Mode().IsRegular() || fi.Size() > imageCap {
+		return nil, errors.New("image is not a regular file within max_image_bytes")
+	}
+	b, e := io.ReadAll(io.LimitReader(f, imageCap+1))
+	if e != nil {
+		return nil, e
+	}
+	if int64(len(b)) > imageCap {
+		return nil, errors.New("image exceeds max_image_bytes")
+	}
+	mimeType := http.DetectContentType(b)
+	if strings.HasSuffix(strings.ToLower(path), ".webp") && len(b) > 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP" {
+		mimeType = "image/webp"
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".bmp") && len(b) > 2 && string(b[:2]) == "BM" {
+		mimeType = "image/bmp"
+	}
+	valid := map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true, "image/bmp": true}
+	if !valid[mimeType] {
+		return nil, fmt.Errorf("unsupported image content type %q", mimeType)
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{MIMEType: mimeType, Data: b}}}, nil
+}
+
+// treeNode is one directory or file of the rendered tree.
+type treeNode struct {
+	name string
+	dir  bool
+	kids map[string]*treeNode
+}
+
+type TreeInput struct {
+	Path  string `json:"path,omitempty"`
+	Depth int    `json:"depth,omitempty"`
+}
+
+// renderTree renders the tree from `rg --files`, so a directory appears only
+// when ripgrep lists at least one non-ignored file at or below it within
+// depth+1 levels of the root; empty directories never appear. Entries are
+// shown to `depth` levels. The listing is sorted by ripgrep and again here, so
+// the output is deterministic.
+func (a *App) renderTree(ctx context.Context, in TreeInput) (TextOut, error) {
+	c := a.config.Get()
+	if _, err := resolveConfigPath(c, in.Path); err != nil {
+		return TextOut{}, err
+	}
+	depth := in.Depth
+	if depth < 0 {
+		return TextOut{}, errors.New("depth must be >= 0")
+	}
+	if depth == 0 {
+		depth = min(3, c.MaxSearchDepth)
+	}
+	if depth > c.MaxSearchDepth {
+		return TextOut{}, errors.New("depth exceeds max_search_depth; adjust settings or narrow the root")
+	}
+	target, err := openRgTarget(c, in.Path, false)
+	if err != nil {
+		return TextOut{}, err
+	}
+	defer target.Close()
+	listing, err := rgListFiles(ctx, c, target, rgListOptions{
+		hidden: true, maxDepth: depth + 1, maxPaths: c.MaxSearchEntries,
+	})
+	if err != nil {
+		return TextOut{}, err
+	}
+	top := &treeNode{dir: true, kids: map[string]*treeNode{}}
+	for _, p := range listing.paths {
+		parts := strings.Split(p, "/")
+		node := top
+		for i, part := range parts {
+			if i >= depth {
+				break
+			}
+			isDir := i < len(parts)-1
+			child := node.kids[part]
+			if child == nil {
+				child = &treeNode{name: part, dir: isDir}
+				if isDir {
+					child.kids = map[string]*treeNode{}
+				}
+				node.kids[part] = child
+			}
+			node = child
+		}
+	}
+	nodes := 0
+	stopped := false
+	var b strings.Builder
+	fmt.Fprintln(&b, ".")
+	var render func(*treeNode, string)
+	render = func(dir *treeNode, prefix string) {
+		kids := make([]*treeNode, 0, len(dir.kids))
+		for _, k := range dir.kids {
+			kids = append(kids, k)
+		}
+		sort.Slice(kids, func(i, j int) bool {
+			if kids[i].dir != kids[j].dir {
+				return kids[i].dir
+			}
+			return kids[i].name < kids[j].name
+		})
+		for i, ent := range kids {
+			if stopped {
+				return
+			}
+			if nodes >= c.MaxSearchEntries || b.Len() >= c.MaxOutputBytes-150 {
+				stopped = true
+				return
+			}
+			marker, childPrefix := "├── ", "│   "
+			if i == len(kids)-1 {
+				marker, childPrefix = "└── ", "    "
+			}
+			name := ent.name
+			if ent.dir {
+				name += "/"
+			}
+			if b.Len()+len(prefix)+len(marker)+len(name)+151 > c.MaxOutputBytes {
+				stopped = true
+				return
+			}
+			nodes++
+			fmt.Fprintln(&b, prefix+marker+name)
+			if ent.dir {
+				render(ent, prefix+childPrefix)
+			}
+		}
+	}
+	render(top, "")
+	if stopped || listing.limited || listing.timedOut {
+		fmt.Fprintf(&b, "\n(stopped at %d nodes; lower depth or select a subdirectory)\n", nodes)
+	}
+	return TextOut{strings.TrimSuffix(b.String(), "\n")}, nil
+}
+
+type ProjectDocFile struct {
+	Path      string `json:"path"`
+	Truncated bool   `json:"truncated"`
+}
+
+type ProjectDocOut struct {
+	Content string           `json:"content"`
+	Files   []ProjectDocFile `json:"files"`
+}
+
+func (a *App) projectDoc() (ProjectDocOut, error) {
+	return a.projectDocAt("")
+}
+
+func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
+	cfg := a.config.Get()
+	root := filepath.Clean(cfg.WorkRoot)
+	candidates := []string{filepath.Join(root, "AGENTS.md")}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, "AGENTS.md"))
+	}
+	rootFD, err := os.OpenRoot(root)
+	if err != nil {
+		return ProjectDocOut{}, err
+	}
+	defer rootFD.Close()
+	// Without an explicit directory the project rules start at the configured
+	// default working directory, so the AGENTS.md that actually governs the
+	// default scope is the first specific candidate.
+	target := cfg.defaultWorkdir()
+	if strings.TrimSpace(directory) != "" {
+		target, err = resolveConfigPath(cfg, directory)
+		if err != nil {
+			return ProjectDocOut{}, err
+		}
+	}
+	if target != root {
+		rel, err := filepath.Rel(root, target)
+		if err != nil {
+			return ProjectDocOut{}, err
+		}
+		if info, err := rootFD.Stat(rel); err != nil || !info.IsDir() {
+			return ProjectDocOut{}, errors.New("project directory is unavailable or outside the workspace")
+		}
+		var chain []string
+		for dir := target; dir != root && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			chain = append(chain, filepath.Join(dir, "AGENTS.md"))
+		}
+		for i := len(chain) - 1; i >= 0; i-- {
+			candidates = append(candidates, chain[i])
+		}
+	}
+	seen := map[string]bool{}
+	out := ProjectDocOut{Files: []ProjectDocFile{}}
+	for _, p := range candidates {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		rel, err := filepath.Rel(root, p)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		f, e := rootFD.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if e != nil {
+			continue
+		}
+		if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+			f.Close()
+			continue
+		}
+		header := fmt.Sprintf("\n### %s\n", p)
+		rem := max(0, cfg.MaxOutputBytes-len(out.Content)-len(header)-1)
+		raw, e := io.ReadAll(io.LimitReader(f, int64(rem)+1))
+		f.Close()
+		if e != nil {
+			return ProjectDocOut{}, e
+		}
+		text, truncated := truncateUTF8(string(raw), rem)
+		raw = []byte(text)
+
+		if rem > 0 {
+			out.Content += header + string(raw) + "\n"
+		} else {
+			truncated = true
+		}
+		out.Files = append(out.Files, ProjectDocFile{Path: p, Truncated: truncated})
+	}
+	return out, nil
+}
+
+type ExportInput struct {
+	Path string `json:"path"`
+}
+
+type ExportOutput struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Bytes       int64  `json:"bytes"`
+	Sha256      string `json:"sha256"`
+	MimeType    string `json:"mimeType"`
+	ExpiresInMs int64  `json:"expiresInMs"`
+	URL         string `json:"url"`
+}
+
+type ImportInput struct {
+	File string `json:"file" jsonschema:"Name of a file an operator already staged under state_dir/staged; the value must be \"staged:\" followed by that staged name."`
+	Path string `json:"path"`
+}
+
+type ImportOutput struct {
+	Path   string `json:"path"`
+	Bytes  int64  `json:"bytes"`
+	Sha256 string `json:"sha256"`
+	Source string `json:"source"`
+}
+
+func (a *App) exportFile(ctx context.Context, in ExportInput) (ExportOutput, error) {
+	c := a.config.Get()
+	p, e := resolveConfigPath(c, in.Path)
+	if e != nil {
+		return ExportOutput{}, e
+	}
+	source, e := openWorkspaceFile(c, p)
+	if e != nil {
+		return ExportOutput{}, e
+	}
+	defer source.Close()
+	fi, e := source.Stat()
+	if e != nil || !fi.Mode().IsRegular() || fi.Size() > c.MaxFileBytes {
+		return ExportOutput{}, errors.New("export source is not a regular in-limit file")
+	}
+	state, e := os.OpenRoot(c.StateDir)
+	if e != nil {
+		return ExportOutput{}, e
+	}
+	defer state.Close()
+	if e = state.MkdirAll("exports", 0700); e != nil {
+		return ExportOutput{}, e
+	}
+	snapshots, e := state.OpenRoot("exports")
+	if e != nil {
+		return ExportOutput{}, e
+	}
+	retain := false
+	defer func() {
+		if !retain {
+			_ = snapshots.Close()
+		}
+	}()
+	dir, e := snapshots.Open(".")
+	if e != nil {
+		return ExportOutput{}, e
+	}
+	entries, e := dir.ReadDir(-1)
+	_ = dir.Close()
+	if e != nil {
+		return ExportOutput{}, e
+	}
+	total := int64(0)
+	for _, ent := range entries {
+		f, e := snapshots.Lstat(ent.Name())
+		if e != nil {
+			continue
+		}
+		if time.Since(f.ModTime()) > 30*time.Minute {
+			_ = snapshots.Remove(ent.Name())
+			continue
+		}
+		total += f.Size()
+	}
+	if total+fi.Size() > 1024*1024*1024 {
+		return ExportOutput{}, errors.New("snapshot cache 1 GiB limit exceeded")
+	}
+	tmp, name, e := createTransferStage(snapshots, "snapshot-")
+	if e != nil {
+		return ExportOutput{}, e
+	}
+	defer tmp.Close()
+	defer func() {
+		if !retain {
+			_ = snapshots.Remove(name)
+		}
+	}()
+	hasher := sha256.New()
+	n, e := io.CopyN(io.MultiWriter(tmp, hasher), source, c.MaxFileBytes+1)
+	if e != nil && e != io.EOF {
+		return ExportOutput{}, e
+	}
+	if n > c.MaxFileBytes {
+		return ExportOutput{}, errors.New("source changed beyond configured size")
+	}
+	if e = ctx.Err(); e != nil {
+		return ExportOutput{}, e
+	}
+	if e = tmp.Sync(); e != nil {
+		return ExportOutput{}, e
+	}
+	if e = tmp.Close(); e != nil {
+		return ExportOutput{}, e
+	}
+	snapshotPath := filepath.Join(c.StateDir, "exports", name)
+	item := ticket{direction: "download", path: snapshotPath, tempPath: snapshotPath, maxBytes: c.MaxFileBytes, name: filepath.Base(p), resource: &transferResource{parent: snapshots, target: name, removeTarget: true}}
+	item.mimeType, _, _ = strings.Cut(mime.TypeByExtension(filepath.Ext(p)), ";")
+	if item.mimeType == "" {
+		item.mimeType = "application/octet-stream"
+	}
+	id, e := a.transfers.addTicket(item)
+	if e != nil {
+		return ExportOutput{}, e
+	}
+	retain = true
+	base := strings.TrimRight(c.PublicURL, "/")
+	if base == "" {
+		base = "http://" + c.Listen
+	}
+	return ExportOutput{Name: item.name, Path: p, Bytes: n, Sha256: hex.EncodeToString(hasher.Sum(nil)), MimeType: item.mimeType, ExpiresInMs: 20 * 60 * 1000, URL: base + "/transfer/" + id}, nil
+}
+
+func (a *App) importFile(ctx context.Context, in ImportInput) (ImportOutput, error) {
+	if !strings.HasPrefix(in.File, "staged:") {
+		return ImportOutput{}, errors.New("expected a staged:<name> reference already placed by an operator in state_dir/staged; generic clients upload directly to a work_root target with file_transfer(action=prepare)")
+	}
+	id := strings.TrimPrefix(in.File, "staged:")
+	if id == "" || id != filepath.Base(id) || strings.Contains(id, "..") {
+		return ImportOutput{}, errors.New("invalid staged file reference")
+	}
+	c := a.config.Get()
+	state, e := os.OpenRoot(c.StateDir)
+	if e != nil {
+		return ImportOutput{}, e
+	}
+	defer state.Close()
+	staged, e := state.OpenRoot("staged")
+	if e != nil {
+		return ImportOutput{}, e
+	}
+	defer staged.Close()
+	fi, e := staged.Lstat(id)
+	if e != nil || !fi.Mode().IsRegular() || fi.Size() > c.MaxFileBytes {
+		return ImportOutput{}, errors.New("staged file absent or oversized")
+	}
+	source, e := staged.OpenFile(id, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return ImportOutput{}, e
+	}
+	defer source.Close()
+	fi, e = source.Stat()
+	if e != nil || !fi.Mode().IsRegular() || fi.Size() > c.MaxFileBytes {
+		return ImportOutput{}, errors.New("staged file absent or oversized")
+	}
+	dest, e := resolveConfigPath(c, in.Path)
+	if e != nil {
+		return ImportOutput{}, e
+	}
+	parent, name, e := openTransferParent(c, dest)
+	if e != nil {
+		return ImportOutput{}, e
+	}
+	defer parent.Close()
+	if _, e = parent.Lstat(name); !os.IsNotExist(e) {
+		return ImportOutput{}, errors.New("destination exists or is inaccessible")
+	}
+	tmp, tmpName, e := createTransferStage(parent, ".agent-mcp-import-")
+	if e != nil {
+		return ImportOutput{}, e
+	}
+	defer tmp.Close()
+	defer parent.Remove(tmpName)
+	hash := sha256.New()
+	n, e := io.CopyN(io.MultiWriter(tmp, hash), source, c.MaxFileBytes+1)
+	if e != nil && e != io.EOF {
+		return ImportOutput{}, e
+	}
+	if n > c.MaxFileBytes {
+		return ImportOutput{}, errors.New("staged file changed beyond configured size")
+	}
+	if e = ctx.Err(); e != nil {
+		return ImportOutput{}, e
+	}
+	if e = tmp.Sync(); e != nil {
+		return ImportOutput{}, e
+	}
+	if e = tmp.Close(); e != nil {
+		return ImportOutput{}, e
+	}
+	if e = commitTransferFile(parent, tmpName, name, false); e != nil {
+		return ImportOutput{}, fmt.Errorf("destination exists or import failed: %w", e)
+	}
+	// Delete only after successful publication; rejected imports remain retryable.
+	_ = staged.Remove(id)
+	return ImportOutput{Path: dest, Bytes: n, Sha256: hex.EncodeToString(hash.Sum(nil)), Source: "staged_transfer"}, nil
+}
+
+type HostImportInput struct {
+	File any    `json:"file"`
+	Path string `json:"path"`
+}
+
+// importHostFile accepts the two shapes a host can actually send: the portable
+// "staged:<name>" reference as a JSON string, or a native file object. The
+// field is `any` rather than json.RawMessage because the SDK derives the wire
+// schema from the Go type: json.RawMessage is advertised as
+// {type: ["null","array"]}, which rejects both real shapes before the handler
+// ever runs. The union stays documented and is validated here instead.
+func (a *App) importHostFile(ctx context.Context, in HostImportInput, client *http.Client) (ChatGPTImportOutput, error) {
+	if strings.TrimSpace(in.Path) == "" {
+		return ChatGPTImportOutput{}, errors.New("attachment destination must be a new workspace file")
+	}
+	raw, err := json.Marshal(in.File)
+	if err != nil {
+		return ChatGPTImportOutput{}, errors.New("file must be a native file object or staged:<name> reference")
+	}
+	var staged string
+	if json.Unmarshal(raw, &staged) == nil {
+		out, err := a.importFile(ctx, ImportInput{File: staged, Path: in.Path})
+		return ChatGPTImportOutput{ImportOutput: out}, err
+	}
+	var fields map[string]*string
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil || fields["download_url"] == nil || fields["file_id"] == nil {
+		return ChatGPTImportOutput{}, errors.New("file must be a native file object or staged:<name> reference")
+	}
+	for key, value := range fields {
+		switch key {
+		case "download_url", "file_id", "mime_type", "file_name":
+		default:
+			return ChatGPTImportOutput{}, errors.New("native file object contains an unknown field")
+		}
+		if value == nil || strings.TrimSpace(*value) == "" || strings.ContainsFunc(*value, unicode.IsControl) {
+			return ChatGPTImportOutput{}, errors.New("invalid native file metadata")
+		}
+	}
+	file := ChatGPTFile{DownloadURL: *fields["download_url"], FileID: *fields["file_id"]}
+	if mimeType := fields["mime_type"]; mimeType != nil {
+		file.MIMEType = *mimeType
+	}
+	if name := fields["file_name"]; name != nil {
+		file.FileName = *name
+	}
+	return a.importChatGPTFile(ctx, ChatGPTImportInput{File: file, Path: in.Path}, client)
+}
+
+func cleanupOrphanExports(stateDir string) error {
+	dir := filepath.Join(stateDir, "exports")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if ent.Type().IsRegular() && strings.HasPrefix(ent.Name(), "snapshot-") {
+			if err := os.Remove(filepath.Join(dir, ent.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

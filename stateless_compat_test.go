@@ -87,10 +87,6 @@ func TestStatelessMCPCompatibilityAndAuth(t *testing.T) {
 		}
 	}
 	assertToolMetaKeys(t, catalog)
-	review, _ := json.Marshal(catalog["show_changes"])
-	if !containsAll(string(review), reviewUIURI, "resourceUri") {
-		t.Fatal("review did not advertise its MCP Apps resource")
-	}
 	// A second request without an initialization handshake or session header
 	// must remain functional, unlike the original stateful endpoint.
 	second, _, _ := request("/mcp/stateless", "POST", listBody, true)
@@ -104,9 +100,9 @@ func TestStatelessMCPCompatibilityAndAuth(t *testing.T) {
 	if parsed["error"] == nil {
 		t.Fatalf("stateful endpoint unexpectedly accepted tools/list before initialization")
 	}
-	call := func(tool, session, args string) map[string]any {
+	call := func(tool, args string) map[string]any {
 		t.Helper()
-		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":%q,"arguments":%s,"_meta":{"openai/session":%q}}}`, tool, args, session)
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, args)
 		status, parsed, _ := request("/mcp/stateless", "POST", body, true)
 		result, ok := parsed["result"].(map[string]any)
 		if status != 200 || !ok || result["isError"] == true {
@@ -114,10 +110,16 @@ func TestStatelessMCPCompatibilityAndAuth(t *testing.T) {
 		}
 		return result
 	}
-	call("task_state", "conversation-one", `{"action":"note","key":"fixture","value":"restore-only-in-first-chat"}`)
-	recovered, _ := json.Marshal(call("brief", "conversation-one", `{}`))
-	other, _ := json.Marshal(call("brief", "conversation-two", `{}`))
-	if !strings.Contains(string(recovered), "restore-only-in-first-chat") || strings.Contains(string(other), "restore-only-in-first-chat") {
-		t.Fatal("ChatGPT task state did not survive a stateless request or crossed conversations")
+	written, _ := json.Marshal(call("edit_file", `{"mode":"write","path":"stateless.txt","content":"stateless-ok\n"}`))
+	if !strings.Contains(string(written), "written") {
+		t.Fatalf("stateless edit_file did not confirm write: %s", written)
+	}
+	readBack, _ := json.Marshal(call("read_file", `{"path":"stateless.txt"}`))
+	if !strings.Contains(string(readBack), "stateless-ok") {
+		t.Fatalf("stateless read_file did not return written file: %s", readBack)
+	}
+	identity, _ := json.Marshal(call("brief", `{"sections":"identity"}`))
+	if !strings.Contains(string(identity), "Agent Operating Guide") && !strings.Contains(string(identity), "Work method") {
+		t.Fatalf("stateless brief(sections=identity) missing identity text: %s", identity)
 	}
 }

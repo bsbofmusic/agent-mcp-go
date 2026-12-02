@@ -165,7 +165,7 @@ func TestToolContractsListCopiesAndAnnotations(t *testing.T) {
 	// nothing.
 	original := &mcp.ListToolsResult{Tools: []*mcp.Tool{
 		{Name: "read_file", OutputSchema: schema, Meta: mcp.Meta{"keep": "metadata"}},
-		{Name: "shell"}, {Name: "skills"}, {Name: "file_transfer"}, {Name: "show_changes"},
+		{Name: "shell"}, {Name: "skills"}, {Name: "file_transfer"}, {Name: "settings"}, {Name: "edit_file"},
 	}}
 	before := mustContractJSON(t, original)
 	next := func(context.Context, string, mcp.Request) (mcp.Result, error) { return original, nil }
@@ -187,8 +187,8 @@ func TestToolContractsListCopiesAndAnnotations(t *testing.T) {
 			index                               int
 			read, destructive, idempotent, open bool
 		}{
-			// shell, skills, file_transfer, show_changes
-			{1, false, true, false, true}, {2, true, false, true, false}, {3, false, true, false, true}, {4, false, false, false, false},
+			// shell, skills, file_transfer, settings, edit_file
+			{1, false, true, false, true}, {2, true, false, true, false}, {3, false, true, false, true}, {4, false, true, true, false}, {5, false, true, false, false},
 		} {
 			a := got.Tools[tc.index].Annotations
 			if a == nil || a.ReadOnlyHint != tc.read || a.DestructiveHint == nil || *a.DestructiveHint != tc.destructive || a.IdempotentHint != tc.idempotent || a.OpenWorldHint == nil || *a.OpenWorldHint != tc.open {
@@ -236,7 +236,7 @@ func TestToolContractsAnnotationsModeTrustedAndDynamic(t *testing.T) {
 		}
 	}
 
-	// One representative per shape of the v2 annotation table.
+	// One representative per shape of the annotation table.
 	honest := map[string]want{
 		"shell":         {read: false, destructive: true, idempotent: false, open: true},
 		"edit_file":     {read: false, destructive: true, idempotent: false, open: false},
@@ -244,8 +244,6 @@ func TestToolContractsAnnotationsModeTrustedAndDynamic(t *testing.T) {
 		"file_transfer": {read: false, destructive: true, idempotent: false, open: true},
 		"read_file":     {read: true, destructive: false, idempotent: true, open: false},
 		"settings":      {read: false, destructive: true, idempotent: true, open: false},
-		"task_state":    {read: false, destructive: true, idempotent: true, open: false},
-		"show_changes":  {read: false, destructive: false, idempotent: false, open: false},
 	}
 	assert("default mode", honest)
 
@@ -484,7 +482,7 @@ func TestToolContractsFileTransferImport(t *testing.T) {
 	}
 	import_ := func(file any, path string) *mcp.CallToolResult {
 		t.Helper()
-		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "import", "file": file, "path": path, "scope": "contract-task"}})
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "import", "file": file, "path": path}})
 		if err != nil {
 			t.Fatalf("transport error: %v", err)
 		}

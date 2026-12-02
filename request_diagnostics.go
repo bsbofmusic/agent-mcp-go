@@ -177,7 +177,7 @@ func (a *App) requestDiagnosticsMiddleware(next mcp.MethodHandler) mcp.MethodHan
 			// The name is a server-side tool name already validated by the
 			// registry, so it is safe to log; only client-supplied text is
 			// never echoed.
-			if v2ToolAnnotations(call.Params.Name) != nil {
+			if toolAnnotations(call.Params.Name) != nil {
 				tool = call.Params.Name
 			}
 		}

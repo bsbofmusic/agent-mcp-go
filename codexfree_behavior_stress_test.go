@@ -18,13 +18,13 @@ import (
 // tool names. They intentionally run against disposable testApp state.
 func TestCodexFreeRunCommandStatusAndErrorPropagation(t *testing.T) {
 	app, _, _ := testApp(t)
-	ok, failed, err := app.parityRunCommand(context.Background(), RunCommandInput{
+	ok, failed, err := app.runArgvCommand(context.Background(), RunCommandInput{
 		Command: "git", Args: []string{"--version"},
 	})
 	if err != nil || failed || !strings.Contains(ok.Output, "exit code: 0") {
 		t.Fatalf("successful command must report exit code 0: %+v, %t, %v", ok, failed, err)
 	}
-	bad, failed, err := app.parityRunCommand(context.Background(), RunCommandInput{
+	bad, failed, err := app.runArgvCommand(context.Background(), RunCommandInput{
 		Command: "git", Args: []string{"-C", "/nonexistent-parity-dir", "status"},
 	})
 	if err != nil || !failed || !strings.Contains(bad.Output, "exit code: 128") {

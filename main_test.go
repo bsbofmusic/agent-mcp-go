@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func testApp(t *testing.T) (*App, *httptest.Server, string) {
@@ -285,4 +288,67 @@ func TestUploadsFailClosedUnlessOverwriteExplicit(t *testing.T) {
 			}
 		})
 	}
+}
+
+type handoverHTTPTransport struct {
+	base        http.RoundTripper
+	host, token string
+}
+
+func (tr handoverHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	copy := req.Clone(req.Context())
+	copy.Header = req.Header.Clone()
+	copy.Host = tr.host
+	copy.Header.Set("Authorization", "Bearer "+tr.token)
+	return tr.base.RoundTrip(copy)
+}
+
+func handoverHTTPClient(t *testing.T, ctx context.Context, app *App, web *httptest.Server, token, endpoint string) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "simulated-handover-client", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: web.URL + endpoint, DisableStandaloneSSE: true,
+		HTTPClient: &http.Client{Transport: handoverHTTPTransport{
+			base: web.Client().Transport, host: app.config.Get().Listen, token: token,
+		}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect %s: %v", endpoint, err)
+	}
+	t.Cleanup(func() { session.Close() })
+	if (endpoint == "/mcp") != (session.ID() != "") {
+		t.Fatalf("unexpected protocol session identity for %s", endpoint)
+	}
+	return session
+}
+
+func handoverCall(t *testing.T, ctx context.Context, client *mcp.ClientSession, name string, args map[string]any, conversation string) *mcp.CallToolResult {
+	t.Helper()
+	params := &mcp.CallToolParams{Name: name, Arguments: args}
+	if conversation != "" {
+		params.Meta = mcp.Meta{"openai/session": conversation}
+	}
+	result, err := client.CallTool(ctx, params)
+	if err != nil {
+		t.Fatalf("%s protocol error: %v", name, err)
+	}
+	return result
+}
+
+func handoverOK(t *testing.T, ctx context.Context, client *mcp.ClientSession, name string, args map[string]any, conversation string) string {
+	t.Helper()
+	result := handoverCall(t, ctx, client, name, args, conversation)
+	if result.IsError {
+		t.Fatalf("%s failed: %s", name, toolText(result))
+	}
+	return toolText(result)
+}
+
+func containsAll(haystack string, needles ...string) bool {
+	for _, needle := range needles {
+		if !strings.Contains(haystack, needle) {
+			return false
+		}
+	}
+	return true
 }

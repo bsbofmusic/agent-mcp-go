@@ -17,7 +17,7 @@ func TestCodexPatchFileOpsAndPreflight(t *testing.T) {
 		t.Fatal(e)
 	}
 	patch := "*** Begin Patch\n*** Update File: main.txt\n@@\n alpha\n-beta\n+BETTER\n gamma\n*** Add File: notes.txt\n+hello\n*** End Patch"
-	result, e := a.applyCodexPatch(context.Background(), patch)
+	result, e := a.applyPatch(context.Background(), patch)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -32,7 +32,7 @@ func TestCodexPatchFileOpsAndPreflight(t *testing.T) {
 	if e != nil || string(note) != "hello\n" {
 		t.Fatal("add file failed")
 	}
-	if _, e := a.applyCodexPatch(context.Background(), patch); e == nil {
+	if _, e := a.applyPatch(context.Background(), patch); e == nil {
 		t.Fatal("duplicate add reapply accepted")
 	}
 	again, _ := os.ReadFile(initial)
@@ -40,7 +40,7 @@ func TestCodexPatchFileOpsAndPreflight(t *testing.T) {
 		t.Fatal("failed patch partially overwrote file")
 	}
 	move := "*** Begin Patch\n*** Update File: main.txt\n*** Move to: moved.txt\n@@\n-BETTER\n+IMPROVED\n*** End Patch"
-	_, e = a.applyCodexPatch(context.Background(), move)
+	_, e = a.applyPatch(context.Background(), move)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -51,14 +51,14 @@ func TestCodexPatchFileOpsAndPreflight(t *testing.T) {
 	if e != nil || string(moved) != "alpha\nIMPROVED\ngamma\n" {
 		t.Fatalf("move content wrong %q %v", moved, e)
 	}
-	_, e = a.applyCodexPatch(context.Background(), "*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch")
+	_, e = a.applyPatch(context.Background(), "*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch")
 	if e != nil {
 		t.Fatal(e)
 	}
 	if _, e = os.Stat(filepath.Join(root, "notes.txt")); !os.IsNotExist(e) {
 		t.Fatal("delete failed")
 	}
-	if _, e = a.applyCodexPatch(context.Background(), "*** Begin Patch\n*** Add File: ../forbidden\n+fail\n*** End Patch"); e == nil {
+	if _, e = a.applyPatch(context.Background(), "*** Begin Patch\n*** Add File: ../forbidden\n+fail\n*** End Patch"); e == nil {
 		t.Fatal("patch escaped work root")
 	}
 }
@@ -93,7 +93,7 @@ func TestCodexPatchRollsBackCommittedFilesWhenCommitFails(t *testing.T) {
 	t.Cleanup(failCommitFor("second.txt"))
 
 	patch := "*** Begin Patch\n*** Update File: first.txt\n@@\n-original\n+updated\n*** Update File: second.txt\n@@\n-target\n+changed\n*** End Patch"
-	_, e := a.applyCodexPatch(context.Background(), patch)
+	_, e := a.applyPatch(context.Background(), patch)
 	if e == nil {
 		t.Fatal("patch reported success although a commit failed")
 	}
@@ -123,7 +123,7 @@ func TestCodexPatchRollbackRemovesFilesCreatedBeforeTheFailure(t *testing.T) {
 	t.Cleanup(failCommitFor("second.txt"))
 
 	patch := "*** Begin Patch\n*** Add File: first.txt\n+one\n*** Add File: second.txt\n+two\n*** End Patch"
-	if _, e := a.applyCodexPatch(context.Background(), patch); e == nil {
+	if _, e := a.applyPatch(context.Background(), patch); e == nil {
 		t.Fatal("patch reported success although a commit failed")
 	}
 	if _, e := os.Stat(filepath.Join(root, "first.txt")); !os.IsNotExist(e) {
@@ -142,14 +142,14 @@ func TestCodexPatchRefusesToClobberExistingFiles(t *testing.T) {
 	if e := os.WriteFile(moved, []byte("other\n"), 0644); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := a.applyCodexPatch(context.Background(), "*** Begin Patch\n*** Add File: existing.txt\n+clobber\n*** End Patch"); e == nil {
+	if _, e := a.applyPatch(context.Background(), "*** Begin Patch\n*** Add File: existing.txt\n+clobber\n*** End Patch"); e == nil {
 		t.Fatal("Add overwrote an existing file")
 	}
 	if b, _ := os.ReadFile(existing); string(b) != "keep\n" {
 		t.Fatalf("refused Add still changed the file: %q", b)
 	}
 	move := "*** Begin Patch\n*** Update File: existing.txt\n*** Move to: moved.txt\n@@\n-keep\n+changed\n*** End Patch"
-	if _, e := a.applyCodexPatch(context.Background(), move); e == nil {
+	if _, e := a.applyPatch(context.Background(), move); e == nil {
 		t.Fatal("Move overwrote an existing destination")
 	}
 	if b, _ := os.ReadFile(moved); string(b) != "other\n" {
@@ -170,7 +170,7 @@ func TestCodexPatchPreservesFileModeOnUpdate(t *testing.T) {
 	if e := os.Chmod(p, 0640); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := a.applyCodexPatch(context.Background(), "*** Begin Patch\n*** Update File: mode.txt\n@@\n-a\n+b\n*** End Patch"); e != nil {
+	if _, e := a.applyPatch(context.Background(), "*** Begin Patch\n*** Update File: mode.txt\n@@\n-a\n+b\n*** End Patch"); e != nil {
 		t.Fatal(e)
 	}
 	info, err := os.Stat(p)
@@ -190,7 +190,7 @@ func TestCodexPatchRejectsDuplicateTargets(t *testing.T) {
 		t.Fatal(e)
 	}
 	patch := "*** Begin Patch\n*** Update File: dup.txt\n@@\n-a\n+b\n*** Update File: dup.txt\n@@\n-b\n+c\n*** End Patch"
-	if _, e := a.applyCodexPatch(context.Background(), patch); e == nil {
+	if _, e := a.applyPatch(context.Background(), patch); e == nil {
 		t.Fatal("patch with two operations on the same file was accepted")
 	}
 	if b, _ := os.ReadFile(p); string(b) != "a\n" {
@@ -210,7 +210,7 @@ func TestCodexPatchRefusesSymlinkTargets(t *testing.T) {
 		t.Skipf("symlinks unsupported here: %v", e)
 	}
 	patch := "*** Begin Patch\n*** Update File: link.txt\n@@\n-a\n+b\n*** End Patch"
-	if _, e := a.applyCodexPatch(context.Background(), patch); e == nil {
+	if _, e := a.applyPatch(context.Background(), patch); e == nil {
 		t.Fatal("patch followed a symlink target")
 	}
 	if b, _ := os.ReadFile(real); string(b) != "a\n" {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -86,4 +87,70 @@ func lstatWorkspacePath(c Config, absPath string) (os.FileInfo, error) {
 	}
 	defer root.Close()
 	return root.Lstat(rel)
+}
+
+// stageRootFile creates an exclusively owned temporary file inside parent,
+// sets its mode independent of umask, populates it via write, syncs and stats
+// it, and closes it. On any failure the staged entry is removed.
+func stageRootFile(parent *os.Root, prefix string, mode os.FileMode, write func(*os.File) error) (name string, info os.FileInfo, err error) {
+	name = prefix + rand.Text()
+	file, err := parent.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", nil, err
+	}
+	if err = file.Chmod(mode); err == nil {
+		err = write(file)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if err == nil {
+		info, err = file.Stat()
+	}
+	closeErr := file.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		removeErr := parent.Remove(name)
+		return "", nil, errors.Join(err, removeErr)
+	}
+	return name, info, nil
+}
+
+// Keep the opened parent as the authority through staging and rename. A parent
+// symlink changed after validation cannot redirect this write outside WorkRoot.
+func atomicWorkspaceFile(c Config, path string, data []byte) error {
+	root, rel, err := openWorkspaceRoot(c, path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	directory, name := filepath.Dir(rel), filepath.Base(rel)
+	if err := root.MkdirAll(directory, 0700); err != nil {
+		return err
+	}
+	parent, err := root.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	mode := os.FileMode(0600)
+	if info, err := parent.Lstat(name); err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("write target must be a regular file")
+		}
+		mode = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	staged, _, err := stageRootFile(parent, ".agent-mcp-write-", mode, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	defer parent.Remove(staged)
+	return parent.Rename(staged, name)
 }

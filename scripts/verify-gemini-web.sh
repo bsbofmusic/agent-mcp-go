@@ -19,8 +19,8 @@ DENIED_ORIGIN="https://evil.example"
 # The advertised surface is the tools the binary registers, with no legacy
 # surface and no runtime profile switch, so the exact name set is the contract
 # for the release this script ships with.
-EXPECTED_TOOLS="${EXPECTED_TOOLS:-12}"
-EXPECTED_TOOL_NAMES="shell,read_file,edit_file,find,search,show_changes,skills,mcp,brief,task_state,file_transfer,settings"
+EXPECTED_TOOLS="${EXPECTED_TOOLS:-10}"
+EXPECTED_TOOL_NAMES="shell,read_file,edit_file,find,search,skills,mcp,brief,file_transfer,settings"
 
 usage() {
 	cat <<'EOF'
@@ -41,9 +41,9 @@ Options:
                          (default https://evil.example)
 
 Environment:
-  EXPECTED_TOOLS         advertised tool count to accept (default 12)
+  EXPECTED_TOOLS         advertised tool count to accept (default 10)
   EXPECTED_TOOL_NAMES    comma-separated tool names to require, in order
-                         (default the 12 registered tools)
+                         (default the 10 registered tools)
   -h, --help             show this help
 
 Examples:

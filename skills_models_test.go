@@ -287,7 +287,7 @@ func TestListDirectoryIsolatesAbsoluteAndDanglingSymlinks(t *testing.T) {
 
 func TestInitialInstructionsReferenceAMGConfigTruth(t *testing.T) {
 	app, _, _ := testApp(t)
-	brief := app.buildAgentInstructions()
+	brief := app.buildAgentBrief(parseBriefSections("all"), 0, "")
 	if !strings.Contains(brief, "agent-mcp-go-operations") || !strings.Contains(brief, "docs/configuration.md") {
 		t.Fatalf("expected AMG config truth pointer in initial instructions, got: %q", brief)
 	}

@@ -398,7 +398,7 @@ func TestAgentInstructionsKeepProjectDocAndSkillCatalog(t *testing.T) {
 	if len(skills.Skills) != 250 {
 		t.Fatalf("canonical Skills = %d, want 250", len(skills.Skills))
 	}
-	doc, err := app.parityDoc()
+	doc, err := app.projectDoc()
 	if err != nil {
 		t.Fatalf("project doc failed: %v", err)
 	}
@@ -406,7 +406,7 @@ func TestAgentInstructionsKeepProjectDocAndSkillCatalog(t *testing.T) {
 		t.Fatal("project doc does not carry the 9 KiB AGENTS.md")
 	}
 
-	instructions := app.buildAgentInstructions()
+	instructions := app.buildAgentBrief(parseBriefSections("all"), 0, "")
 
 	if !strings.Contains(instructions, "AGENTS_TAIL_MARKER") {
 		t.Fatal("AGENTS.md was truncated in the bootstrap instructions")
@@ -470,7 +470,7 @@ func TestProjectDocStartsAtDefaultWorkdir(t *testing.T) {
 				t.Fatal(err)
 			}
 			app := newTestAppWithConfig(t, baseTestConfig(t, root, project))
-			doc, err := app.parityDoc()
+			doc, err := app.projectDoc()
 			if err != nil {
 				t.Fatalf("project doc failed: %v", err)
 			}

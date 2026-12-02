@@ -42,7 +42,7 @@ func TestInitializeInstructionsTrimCatalogButBriefKeepsFullDescriptions(t *testi
 	}
 
 	compact := app.buildInitializeInstructions()
-	full := app.buildAgentInstructions()
+	full := app.buildAgentBrief(parseBriefSections("all"), 0, "")
 
 	if !strings.Contains(compact, "skills(action=list)") {
 		t.Fatal("initialization index does not point at skills(action=list) for full descriptions")
@@ -97,7 +97,7 @@ func TestInitializeInstructionsDescribeUnconfiguredSkillsAsOptional(t *testing.T
 
 	for name, text := range map[string]string{
 		"initialize": app.buildInitializeInstructions(),
-		"brief":      app.buildAgentInstructions(),
+		"brief":      app.buildAgentBrief(parseBriefSections("all"), 0, ""),
 	} {
 		if !strings.Contains(text, "Skills integration is not configured on this server") {
 			t.Fatalf("%s instructions do not report the absent Skills integration as a choice", name)

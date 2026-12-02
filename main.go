@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -19,7 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "2.2.3"
+const version = "3.0.0"
 
 // versionString is the one-line build identity printed by --version. It reads
 // the same version constant the MCP serverInfo and startup log use, so a
@@ -27,26 +26,15 @@ const version = "2.2.3"
 func versionString() string { return "agent-mcp-go " + version }
 
 type App struct {
-	config        *ConfigStore
-	token         []byte
-	oauth         *oauthServer
-	sessions      *SessionManager
-	transfers     *TransferManager
-	projectGuards projectLockPool
-	// stateGuards serializes all per-scope task state work (notes, plans,
-	// handover snapshots and the ephemeral marker). Locks are keyed by the
-	// resolved scope directory path, so independent scopes stay concurrent
-	// while the state files of one scope are never observed halfway through
-	// an update and the cleanup sweep can never race a live writer.
-	stateGuards  projectLockPool
-	scopeSweepAt atomic.Int64
+	config    *ConfigStore
+	token     []byte
+	oauth     *oauthServer
+	sessions  *SessionManager
+	transfers *TransferManager
 	// skillsCache reuses parsed metadata while skill names, file metadata,
 	// and bounded frontmatter match the current catalog fingerprint.
-	skillsCache skillCatalogCache
-	// reviewBaselineCooldown suppresses repeated full snapshot attempts for a
-	// repository that recently timed out or matched review_baseline_skip_paths.
-	reviewBaselineCooldown reviewBaselineCooldownState
-	requestLogger          *slog.Logger
+	skillsCache   skillCatalogCache
+	requestLogger *slog.Logger
 }
 
 type mcpHTTPModeKey struct{}
@@ -92,13 +80,6 @@ func newApp(configPath string) (*App, error) {
 			return nil, err
 		}
 		app.oauth = oauth
-	}
-	// Task state of expired anonymous MCP sessions is disposable; explicit
-	// and ChatGPT scopes are durable and are never touched by this sweep.
-	// A zero grace period also reclaims empty orphan directories left behind
-	// by an earlier crash, before the server accepts any traffic.
-	if err = app.cleanupStaleScopes(context.Background(), c.StateDir, ephemeralSessionTTL, 0); err != nil {
-		return nil, err
 	}
 	return app, nil
 }
@@ -218,17 +199,16 @@ func (a *App) handler() http.Handler {
 		Logging: &mcp.LoggingCapabilities{},
 		Tools:   &mcp.ToolCapabilities{ListChanged: false},
 	}
-	capabilities.AddExtension(reviewExtension, nil)
 	// The SDK logs through the process logger, but only WARN and above; see
 	// sdkLogger. A nil request logger leaves SDK logging off.
 	sdkLog := sdkLogger(a.requestLogger)
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-mcp-go", Version: version},
-		&mcp.ServerOptions{Instructions: a.buildAgentInstructions(), Capabilities: capabilities, Logger: sdkLog})
+		&mcp.ServerOptions{Capabilities: capabilities, Logger: sdkLog})
 	// Every tool is registered once, straight onto its handler.
 	a.registerAllTools(server)
 	// Order is outermost first. Diagnostics stays outermost so the trace keeps
 	// the tool name the client actually called.
-	server.AddReceivingMiddleware(a.requestDiagnosticsMiddleware, a.refreshInstructionsMiddleware, a.reviewLifecycleMiddleware, requestDispatchMiddleware, a.toolContractsMiddleware)
+	server.AddReceivingMiddleware(a.requestDiagnosticsMiddleware, a.refreshInstructionsMiddleware, requestDispatchMiddleware, a.toolContractsMiddleware)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -245,7 +225,6 @@ func (a *App) handler() http.Handler {
 	// Some MCP clients do not preserve Mcp-Session-Id across their HTTP
 	// requests. Provide an opt-in sessionless endpoint using the official SDK,
 	// without weakening or changing the existing stateful /mcp contract.
-	// Tools that store task-local scratch state still require an explicit scope.
 	mux.Handle("/mcp/stateless", a.auth(a.requestHTTPDiagnostics("stateless", markMCPHTTPMode("stateless", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true, Logger: sdkLog})))))
 	a.registerOAuth(mux)

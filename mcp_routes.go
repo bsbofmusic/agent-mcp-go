@@ -4,30 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type SourceQuery struct {
-	Query string `json:"query,omitempty"`
-	Limit int    `json:"limit,omitempty"`
-}
 type SearchMCPInput struct {
 	Query  string `json:"query,omitempty" jsonschema:"Optional literal name/description filter when source is selected; required for unscoped fallback."`
 	Source string `json:"source,omitempty" jsonschema:"Module identifier that scopes this call to one live MCP module; when set, the query is optional."`
 	Limit  int    `json:"limit,omitempty"`
 }
-type GetMCPInput struct {
-	Source string `json:"source"`
-	Tool   string `json:"tool"`
-}
-type CallMCPInput struct {
-	Source    string         `json:"source"`
-	Tool      string         `json:"tool"`
-	Arguments map[string]any `json:"arguments,omitempty"`
-}
+
 type UpstreamSource struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -35,10 +28,12 @@ type UpstreamSource struct {
 	Description string `json:"description,omitempty"`
 	ToolCount   *int   `json:"toolCount,omitempty"`
 }
+
 type SourcesOut struct {
 	Sources []UpstreamSource `json:"sources"`
 	Total   int              `json:"total"`
 }
+
 type SearchMatch struct {
 	SourceId    string  `json:"sourceId"`
 	ToolId      string  `json:"toolId"`
@@ -46,12 +41,14 @@ type SearchMatch struct {
 	Description string  `json:"description"`
 	Score       float64 `json:"score"`
 }
+
 type CatalogSourceFailure struct {
 	Source     string `json:"source"`
 	Stage      string `json:"stage"`
 	Kind       string `json:"kind"`
 	DurationMS int64  `json:"durationMs"`
 }
+
 type SearchMCPOut struct {
 	Matches            []SearchMatch          `json:"matches"`
 	Query              string                 `json:"query"`
@@ -63,9 +60,63 @@ type SearchMCPOut struct {
 	SourceFailures     []CatalogSourceFailure `json:"sourceFailures,omitempty"`
 	Stale              bool                   `json:"stale,omitempty"`
 }
+
 type GetMCPOut struct {
 	Source UpstreamSource `json:"source"`
 	Tool   map[string]any `json:"tool"`
+}
+
+// sharedCall runs one tool on the canonical shared MCP helper binary. The host's
+// AgentGateway routes stay the only route registry: this process keeps no tool
+// index of its own and asks the helper on every discovery.
+func (a *App) sharedCall(ctx context.Context, tool string, args map[string]any) (TextOut, error) {
+	cfg := a.config.Get()
+	exe := cfg.SharedMCPBin
+	if exe == "" {
+		return TextOut{}, errors.New("shared_mcp_bin not configured")
+	}
+	if _, err := os.Stat(exe); err != nil {
+		return TextOut{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.CommandTimeoutSec)*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "agent-mcp-go-shared-client", Version: version}, nil)
+	command := exec.Command(exe)
+	command.Env = executionEnvironment(cfg)
+	logRequestPhase(ctx, "helper_connect")
+	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: command}, nil)
+	if err != nil {
+		return TextOut{}, fmt.Errorf("shared MCP client startup: %w", err)
+	}
+	defer func() {
+		logRequestPhase(ctx, "helper_close")
+		_ = session.Close()
+	}()
+	logRequestPhase(ctx, "helper_call")
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		return TextOut{}, err
+	}
+	if result.IsError {
+		for _, v := range result.Content {
+			if t, ok := v.(*mcp.TextContent); ok {
+				return TextOut{}, fmt.Errorf("upstream tool: %s", t.Text)
+			}
+		}
+		return TextOut{}, errors.New("shared upstream tool failed")
+	}
+	if result.StructuredContent != nil {
+		b, e := json.Marshal(result.StructuredContent)
+		if e == nil {
+			return TextOut{string(b)}, nil
+		}
+	}
+	for _, v := range result.Content {
+		if t, ok := v.(*mcp.TextContent); ok {
+			return TextOut{t.Text}, nil
+		}
+	}
+	return TextOut{"{}"}, nil
 }
 
 func unpackSharedOutput(out TextOut) ([]byte, error) {
@@ -80,6 +131,7 @@ func unpackSharedOutput(out TextOut) ([]byte, error) {
 	}
 	return nil, errors.New("unexpected shared MCP result envelope")
 }
+
 func (a *App) listSources(ctx context.Context) ([]UpstreamSource, error) {
 	logRequestPhase(ctx, "route_discovery")
 	v, err := a.sharedCall(ctx, "mcp_list_routes", map[string]any{})
@@ -111,6 +163,7 @@ func (a *App) listSources(ctx context.Context) ([]UpstreamSource, error) {
 	sort.Slice(sources, func(i, j int) bool { return sources[i].ID < sources[j].ID })
 	return sources, nil
 }
+
 func selectSource(sources []UpstreamSource, id string) (UpstreamSource, error) {
 	for _, source := range sources {
 		if source.ID == id || source.Name == id {
@@ -139,9 +192,10 @@ func (e *moduleDirectoryError) Error() string {
 func (e *moduleDirectoryError) Unwrap() error { return e.err }
 
 func (a *App) listRouteTools(parent context.Context, source UpstreamSource) ([]json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(parent, time.Duration(a.config.Get().MCPDiscoveryTimeoutSec)*time.Second)
+	cfg := a.config.Get()
+	ctx, cancel := context.WithTimeout(parent, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
 	defer cancel()
-	out, err := a.sharedCall(ctx, "mcp_list_tools", map[string]any{"server": source.URL, "timeout_seconds": a.config.Get().MCPDiscoveryTimeoutSec})
+	out, err := a.sharedCall(ctx, "mcp_list_tools", map[string]any{"server": source.URL, "timeout_seconds": cfg.MCPDiscoveryTimeoutSec})
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -248,6 +302,7 @@ func moduleSummaries(source string, tools []json.RawMessage) []SearchMatch {
 }
 
 func (a *App) searchRouteTools(ctx context.Context, in SearchMCPInput) (SearchMCPOut, error) {
+	cfg := a.config.Get()
 	query := strings.ToLower(strings.TrimSpace(in.Query))
 	if in.Source == "" && query == "" {
 		return SearchMCPOut{}, errors.New("query is required without source; select a module with mcp(action=sources)")
@@ -272,7 +327,7 @@ func (a *App) searchRouteTools(ctx context.Context, in SearchMCPInput) (SearchMC
 		out.Matches = moduleSummaries(source.ID, tools)
 	} else {
 		logRequestPhase(ctx, "module_scan")
-		out, err = scanModuleTools(withoutRequestTrace(ctx), a.config.Get(), sources, a.listRouteTools)
+		out, err = scanModuleTools(withoutRequestTrace(ctx), cfg, sources, a.listRouteTools)
 		if err != nil {
 			return SearchMCPOut{}, err
 		}
@@ -304,6 +359,7 @@ func hasExactToolSchema(raw json.RawMessage) bool {
 	}
 	return json.Unmarshal(raw, &tool) == nil && tool.InputSchema != nil
 }
+
 func decodedTool(raw json.RawMessage) (map[string]any, error) {
 	var tool map[string]any
 	if err := json.Unmarshal(raw, &tool); err != nil {
@@ -314,6 +370,7 @@ func decodedTool(raw json.RawMessage) (map[string]any, error) {
 	}
 	return tool, nil
 }
+
 func exactModuleTool(raw json.RawMessage, name string) (map[string]any, error) {
 	var data struct {
 		Tools []json.RawMessage `json:"tools"`
@@ -342,4 +399,74 @@ func upstreamContext(parent context.Context, timeout time.Duration) (context.Con
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	stop := context.AfterFunc(parent, cancel)
 	return ctx, func() { stop(); cancel() }
+}
+
+// mcpToolSchema returns one upstream tool's exact current schema. The helper
+// answers with the raw tools list for one module; the caller selects the single
+// matching entry instead of trusting a cached directory.
+func (a *App) mcpToolSchema(ctx context.Context, sourceID, tool string) (*mcp.CallToolResult, GetMCPOut, error) {
+	if tool == "" {
+		return nil, GetMCPOut{}, errors.New("tool is required")
+	}
+	cfg := a.config.Get()
+	sources, err := a.listSources(ctx)
+	if err != nil {
+		return nil, GetMCPOut{}, err
+	}
+	source, err := selectSource(sources, sourceID)
+	if err != nil {
+		return nil, GetMCPOut{}, err
+	}
+	step, cancel := context.WithTimeout(ctx, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
+	defer cancel()
+	out, err := a.sharedCall(step, "mcp_list_tools", map[string]any{"server": source.URL, "tool_name": tool, "timeout_seconds": cfg.MCPDiscoveryTimeoutSec})
+	if err != nil {
+		return nil, GetMCPOut{}, err
+	}
+	raw, err := unpackSharedOutput(out)
+	if err != nil {
+		return nil, GetMCPOut{}, err
+	}
+	found, err := exactModuleTool(raw, tool)
+	if err != nil {
+		return nil, GetMCPOut{}, err
+	}
+	return nil, GetMCPOut{Source: source, Tool: found}, nil
+}
+
+// mcpCallTool invokes one upstream tool directly with the official Go SDK, so
+// native MCP content blocks (images, resources) and structured results survive
+// the hop instead of being flattened to text.
+func (a *App) mcpCallTool(ctx context.Context, sourceID, tool string, args map[string]any) (*mcp.CallToolResult, any, error) {
+	cfg := a.config.Get()
+	sources, err := a.listSources(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	src, err := selectSource(sources, sourceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tool == "" {
+		return nil, nil, errors.New("tool is required")
+	}
+	// Inbound values would reuse the outer protocol header during a fallback.
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	callCtx, cancel := upstreamContext(ctx, time.Duration(cfg.CommandTimeoutSec)*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "agent-mcp-go-route-client", Version: version}, nil)
+	logRequestPhase(ctx, "upstream_connect")
+	conn, err := client.Connect(callCtx, &mcp.StreamableClientTransport{Endpoint: src.URL, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		logRequestPhase(ctx, "upstream_close")
+		_ = conn.Close()
+	}()
+	logRequestPhase(ctx, "upstream_call")
+	v, err := conn.CallTool(callCtx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	return v, nil, err
 }

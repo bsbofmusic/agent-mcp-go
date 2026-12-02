@@ -466,10 +466,10 @@ func TestTreeBoundsAndErrors(t *testing.T) {
 	if !strings.Contains(got, "(stopped at 5 nodes; lower depth or select a subdirectory)") || strings.Count(got, "──") != 5 {
 		t.Fatalf("max_search_entries must stop the tree:\n%s", got)
 	}
-	if _, err := app.parityTree(context.Background(), TreeInput{Depth: 5}); err == nil || !strings.Contains(err.Error(), "depth exceeds max_search_depth") {
+	if _, err := app.renderTree(context.Background(), TreeInput{Depth: 5}); err == nil || !strings.Contains(err.Error(), "depth exceeds max_search_depth") {
 		t.Fatalf("depth above max_search_depth: %v", err)
 	}
-	if _, err := app.parityTree(context.Background(), TreeInput{Path: "f0.txt"}); err == nil {
+	if _, err := app.renderTree(context.Background(), TreeInput{Path: "f0.txt"}); err == nil {
 		t.Fatal("tree of a file accepted")
 	}
 	// depth=0 (omitted) keeps the documented default; a negative depth is an
@@ -478,7 +478,7 @@ func TestTreeBoundsAndErrors(t *testing.T) {
 		t.Fatalf("depth 0 must use the default:\n%s\n--\n%s", got, want)
 	}
 	for _, depth := range []int{-1, -3} {
-		if _, err := app.parityTree(context.Background(), TreeInput{Depth: depth}); err == nil || !strings.Contains(err.Error(), "depth must be >= 0") {
+		if _, err := app.renderTree(context.Background(), TreeInput{Depth: depth}); err == nil || !strings.Contains(err.Error(), "depth must be >= 0") {
 			t.Fatalf("depth %d: %v", depth, err)
 		}
 	}
@@ -500,7 +500,7 @@ func TestListDoesNotFilterIgnoredEntries(t *testing.T) {
 	writeTreeFixture(t, root, "node_modules/p.js", "x")
 	writeTreeFixture(t, root, "dist/o.js", "x")
 	writeTreeFixture(t, root, "src/a.go", "x")
-	_, out, err := app.listWorkspaceDirectory(context.Background(), PathInput{})
+	_, out, err := app.listWorkspaceDirectory(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +510,7 @@ func TestListDoesNotFilterIgnoredEntries(t *testing.T) {
 		}
 	}
 	// Listing an "ignored" directory works too.
-	if _, out, err := app.listWorkspaceDirectory(context.Background(), PathInput{Path: "node_modules"}); err != nil || !strings.Contains(out.Output, "file\t1B\tp.js") {
+	if _, out, err := app.listWorkspaceDirectory(context.Background(), "node_modules"); err != nil || !strings.Contains(out.Output, "file\t1B\tp.js") {
 		t.Fatalf("list inside node_modules: %v %q", err, out.Output)
 	}
 }
@@ -555,12 +555,12 @@ func TestSearchSandbox(t *testing.T) {
 				t.Errorf("glob accepted %q: %q", p, f.Output)
 			}
 			assertNoLeak("glob "+p, f.Output, err)
-			tr, err := app.parityTree(ctx, TreeInput{Path: p})
+			tr, err := app.renderTree(ctx, TreeInput{Path: p})
 			if err == nil {
 				t.Errorf("tree accepted %q: %q", p, tr.Output)
 			}
 			assertNoLeak("tree "+p, tr.Output, err)
-			_, l, err := app.listWorkspaceDirectory(ctx, PathInput{Path: p})
+			_, l, err := app.listWorkspaceDirectory(ctx, p)
 			if err == nil {
 				t.Errorf("list accepted %q: %q", p, l.Output)
 			}
@@ -598,7 +598,7 @@ func TestSearchSandbox(t *testing.T) {
 			if f, err := app.globFiles(ctx, GlobInput{Path: p, Pattern: "**"}); err == nil {
 				t.Errorf("glob accepted %q: %q", p, f.Output)
 			}
-			if tr, err := app.parityTree(ctx, TreeInput{Path: p}); err == nil {
+			if tr, err := app.renderTree(ctx, TreeInput{Path: p}); err == nil {
 				t.Errorf("tree accepted %q: %q", p, tr.Output)
 			}
 		}
@@ -671,6 +671,9 @@ func TestRipgrepCommandLine(t *testing.T) {
 	check("search", read("args"), "--", ".")
 	glob(t, app, GlobInput{Path: "sub", Pattern: "*.txt"})
 	check("glob", read("args"), "--", ".")
+	if fd := read("fd3"); len(fd) != 1 {
+		t.Errorf("the glob include filter must arrive as descriptor 3: %v", fd)
+	}
 	tree(t, app, TreeInput{Path: "sub"})
 	check("tree", read("args"), "--", ".")
 	grep(t, app, GrepInput{Path: "sub/file.txt", Pattern: "x"})
