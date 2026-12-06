@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -92,6 +93,13 @@ func toolContractsMiddlewareForMode(modeOf func() string, next mcp.MethodHandler
 				obj["chunk_id"] = fmt.Sprintf("chunk-%d", toolChunkCounter.Add(1))
 				copyResult.StructuredContent = obj
 			}
+			if name == "shell" {
+				// A shell session keeps its state in structured fields only, so
+				// a text-first host would read a still-running command or a
+				// non-zero exit as ordinary output. The text block carries a
+				// minimal status tail instead; structured output stays pure.
+				text = shellDisplayText(text, obj)
+			}
 			if len(res.Content) == 1 {
 				if original, ok := res.Content[0].(*mcp.TextContent); ok {
 					block := *original
@@ -117,6 +125,158 @@ func contractObject(value any) (map[string]any, bool) {
 		return nil, false
 	}
 	return obj, true
+}
+
+// shellDisplayText renders the text-first view of one shell result.
+//
+// StructuredContent stays the pure command output and is never rewritten here:
+// a session's state lives in its structured fields. A text-only host, though,
+// cannot see that a command is still running, that its output was truncated, or
+// that it exited non-zero without printing anything. The tail below is
+// minimal and deterministic, and it never repeats what the text already says:
+// action=argv appends its own "[truncated]" and "exit code: N" lines, and a
+// clean exit adds nothing at all.
+func shellDisplayText(text string, obj map[string]any) string {
+	var tags []string
+	if truncated, _ := obj["truncated"].(bool); truncated && !hasTruncationMarker(text) {
+		tags = append(tags, "[truncated]")
+	}
+	if finished, _ := obj["finished"].(bool); finished {
+		if code, ok := shellJSONInt(obj["exit_code"]); ok && code != 0 {
+			// A normal exit status is the command's own report and adds nothing
+			// to the code, so the argv tail may already carry it. A signal or a
+			// timeout is real information: unless the argv tail itself already
+			// wrote a "\ncontext=" receipt for it, never suppress the reason.
+			reason := shellExitErrorReason(obj["error"])
+			reported, hasContext := textReportsExit(text, code)
+			suppressible := reason == "" || hasContext
+			if !(suppressible && reported) {
+				tags = append(tags, shellExitTag(code, obj["error"]))
+			}
+		}
+	} else if id, ok := shellJSONInt(obj["session_id"]); ok && id > 0 {
+		// session_id is only set while the command still runs. Rendering it as
+		// an integer keeps the handle out of float64/scientific notation.
+		tags = append(tags, fmt.Sprintf("[running session_id=%d; poll/feed with shell(action=stdin, session_id=%d)]", id, id))
+	}
+	if len(tags) == 0 {
+		return text
+	}
+	tail := strings.Join(tags, "\n")
+	if text == "" {
+		return tail
+	}
+	if !strings.HasSuffix(text, "\n") {
+		tail = "\n" + tail
+	}
+	return text + tail
+}
+
+// hasTruncationMarker reports whether the text already ends with the marker
+// action=argv appends. The marker must own a whole line and sit at the end of
+// the text; a payload that merely mentions the word must not count, otherwise a
+// command printing it would suppress a real truncation notice.
+func hasTruncationMarker(text string) bool {
+	if text == "[truncated]" || strings.HasSuffix(text, "\n[truncated]") {
+		return true
+	}
+	// The argv tail is "\n[truncated]\n\nexit code: N", optionally followed by
+	// the single "\ncontext=<err>" line a timed-out command adds. Anything else
+	// after the marker means the marker came from the payload, not from argv.
+	const marker = "\n[truncated]\n\nexit code: "
+	index := strings.LastIndex(text, marker)
+	if index < 0 {
+		return false
+	}
+	rest := text[index+len(marker):]
+	if strings.HasPrefix(rest, "-") {
+		rest = rest[1:]
+	}
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 {
+		return false
+	}
+	rest = rest[digits:]
+	ok, _ := matchArgvContextTail(rest)
+	return ok
+}
+
+// matchArgvContextTail parses the argv tail's optional "\ncontext=<err>"
+// receipt that follows a "\n\nexit code: N" line. Any other trailing text --
+// including a mid-payload "\ncontext=" a command printed inside its own output
+// -- is rejected, so a spoofed context line can never hide a real exit signal.
+func matchArgvContextTail(rest string) (ok bool, hasContext bool) {
+	if rest == "" {
+		return true, false
+	}
+	if strings.HasPrefix(rest, "\ncontext=") {
+		tail := rest[len("\ncontext="):]
+		if tail != "" && !strings.Contains(tail, "\n") {
+			return true, true
+		}
+		return false, false
+	}
+	return false, false
+}
+
+// textReportsExit reports whether the text already carries this exact exit code
+// as the argv tail. Only the trailing receipt counts: a command that prints the
+// same phrase mid-payload, or with another number, must still get its real
+// non-zero tag. The format tools_exec.go writes is "\n\nexit code: <N>",
+// optionally followed by a single "\ncontext=<err>" line, which is also
+// reported so a spoofed mid-payload context line cannot suppress a signal.
+func textReportsExit(text string, code int64) (reported bool, hasContext bool) {
+	receipt := "\n\nexit code: " + strconv.FormatInt(code, 10)
+	index := strings.LastIndex(text, receipt)
+	if index < 0 {
+		return false, false
+	}
+	rest := text[index+len(receipt):]
+	return matchArgvContextTail(rest)
+}
+
+// shellExitErrorReason normalizes a shell result's raw error into the reason
+// worth showing beside a non-zero code. An ordinary exit status is the
+// command's own report and contributes nothing; a signal or timeout survives.
+func shellExitErrorReason(rawError any) string {
+	reason, _ := rawError.(string)
+	reason = strings.TrimSpace(reason)
+	if reason == "" || strings.HasPrefix(reason, "exit status") {
+		return ""
+	}
+	return reason
+}
+
+// shellExitTag keeps a non-zero exit compact. The OS exit status is the
+// command's own report of a normal failure, so it adds nothing to the code; a
+// signal or a timeout is real information and is kept.
+func shellExitTag(code int64, rawError any) string {
+	if reason := shellExitErrorReason(rawError); reason != "" {
+		return fmt.Sprintf("[exit_code=%d; error=%s]", code, reason)
+	}
+	return fmt.Sprintf("[exit_code=%d]", code)
+}
+
+// shellJSONInt reads a numeric structured field. contractObject has already
+// round-tripped through encoding/json, so the number is a float64; the wider
+// switch costs nothing and keeps the helper correct for a decoded json.Number.
+func shellJSONInt(value any) (int64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return int64(v), true
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // restoreErrorOutput puts the typed output back on a result the SDK stripped.
@@ -168,7 +328,7 @@ func toolAnnotations(name string) *mcp.ToolAnnotations {
 	case "settings":
 		ann.DestructiveHint, ann.IdempotentHint = &yes, true
 	case "edit_file":
-		// write is idempotent, patch is not: the merged tool advertises the
+		// write is idempotent, replace is not: the merged tool advertises the
 		// worst of its modes.
 		ann.DestructiveHint, ann.IdempotentHint = &yes, false
 	case "shell", "mcp", "file_transfer":

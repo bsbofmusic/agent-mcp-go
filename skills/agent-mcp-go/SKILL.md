@@ -63,9 +63,9 @@ or mostly control characters near the start) is refused with an error; fetch suc
 
 **`edit_file`** — `{"mode":"write","path":"…","content":"…"}` replaces one file atomically and takes
 **complete** content, not a fragment; `"content":""` writes an empty file, while omitting `content`
-is an error. `{"mode":"patch","patch":"*** Begin Patch\n…\n*** End
-Patch\n","dry_run":true}` applies add/delete/update/move with preflight and best-effort rollback.
-`dry_run` exists **only** for `patch`.
+is an error. `{"mode":"replace","path":"…","old_text":"…","new_text":"…"}` swaps one unique literal
+match inside an existing file atomically (0 or >1 matches fail explicitly; `"new_text":""` deletes
+the match). Both modes stay strictly inside `os.Root` and refuse symlink escapes.
 
 **`find`** — locate files without a shell. `{"mode":"list","path":"/srv/app"}` ·
 `{"mode":"tree","path":"…","depth":3}` · `{"mode":"glob","pattern":"**/*.go","path":"…"}`. `list`
@@ -84,11 +84,12 @@ skips binary and ignored files, and an invalid regex is an error. Paths in the o
 `compact=true` returns names only. Load only the bodies you need; a catalogue can be tens of KB.
 
 **`mcp`** — shared MCP routes, discovery then invocation. `{"action":"sources"}` →
-`{"action":"tools","source":"<module>","limit":20}` → `{"action":"schema","source":"<module>",
-"tool":"<tool>"}` → `{"action":"call","source":"<module>","tool":"<tool>","arguments":{}}`.
-`source` comes from `sources`. `tools` also accepts a literal `query` with no `source` as a
-name/description fallback — not semantic search. This server keeps no second route registry: never
-invent a module, and never read "no tool found" as "no such capability exists".
+`{"action":"tools","source":"<module>","limit":20}` (includes compact `params` signatures so simple
+calls can skip `schema`) → optional `{"action":"schema","source":"<module>","tool":"<tool>"}` for
+complex shapes → `{"action":"call","source":"<module>","tool":"<tool>","arguments":{}}`. `source`
+comes from `sources`. `tools` also accepts a literal `query` with no `source` as a name/description
+fallback — not semantic search. This server keeps no second route registry: never invent a module,
+and never read "no tool found" as "no such capability exists".
 
 **`brief`** — the one read-only status entry. `{"sections":"identity,project"}` ·
 `{"sections":"config"}` · `{"sections":"time"}`.
@@ -114,8 +115,8 @@ tunable default **before** applying the rest. Out-of-range values are rejected, 
    one section you need and cap the response when you only need a few entries.
 2. **`skills` `limit` + `compact`.** Names-only is usually enough to decide *whether* to read a
    body; then read one with `offset`/`max_lines` instead of loading a long document whole.
-3. **`edit_file` `dry_run`.** On `mode=patch`, preflight before writing — the cheapest way to catch
-   a patch that will not apply.
+3. **`edit_file` `mode=replace`.** Provide enough surrounding context in `old_text` for a unique
+   literal match instead of rewriting an entire large file with `mode=write`.
 4. **`settings` hot-update + `reset`.** Raise `max_output_bytes` or `max_search_entries` for one
    heavy task instead of fighting truncation; `reset` returns to defaults afterwards.
 
@@ -156,7 +157,8 @@ an immutable checksummed artifact, `import` downloads one object in.
 - **Unknown parameters fail the call** and the error names the accepted set. Do not retry the typo.
 - **`shell action=exec` may return a session instead of output.** Poll with `action=stdin`; repeating
   the original command starts a second one.
-- **`edit_file mode=write` does not support `dry_run`.** Only `mode=patch` has a preflight.
+- **`edit_file mode=replace` requires a unique literal match.** Zero or multiple/overlapping matches fail
+  explicitly without changing the file; add surrounding lines to `old_text` or use `mode=write`.
 - **`read_file` picks text vs image by extension, then checks the bytes.** A binary file under a
   text extension is an error, not garbage text; use `file_transfer` for it.
 - **Merged tools carry one annotation set — the worst mode they contain.** A read-only-looking name
@@ -188,7 +190,7 @@ an immutable checksummed artifact, `import` downloads one object in.
 | Run a command | `shell {"action":"exec","cmd":"…"}` |
 | No shell parsing | `shell {"action":"argv","command":"…","args":[…]}` |
 | Read a file | `read_file {"path":"…"}` |
-| Change a file | `edit_file {"mode":"patch","patch":"…","dry_run":true}` |
+| Change a file | `edit_file {"mode":"replace","path":"…","old_text":"…","new_text":"…"}` |
 | Find files | `find {"mode":"glob","pattern":"**/*.go"}` |
 | Search contents | `search {"pattern":"…"}` |
 | Find a Skill | `skills {"action":"list","compact":true}` |

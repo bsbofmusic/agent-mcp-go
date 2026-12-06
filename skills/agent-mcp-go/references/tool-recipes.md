@@ -49,28 +49,23 @@ Notes that matter in practice:
   resume the same handle; prefer short `yield_time_ms` cycles over assuming continuation.
 - `timeout_seconds` bounds the whole command, not one poll. It is capped by configuration.
 - `max_output_tokens` bounds the returned text only; it does not stop the process writing.
-- `mode=argv` (or `action=argv`) takes `command` plus `args` and performs no shell expansion. Use it
+- `action=argv` takes `command` plus `args` and performs no shell expansion. Use it
   whenever an argument contains `$`, `*`, spaces or quotes.
 - `shell` (the binary override) applies to `exec` only.
+- When a command yields, truncates, or exits non-zero, the text block ends with a minimal status tail (`[running session_id=…; …]`, `[truncated]`, `[exit_code=N]`) so text-first hosts never miss the handle or exit status.
 
-## `edit_file` — patch discipline
-
-Preflight, then apply:
+## `edit_file` — write and unique replace
 
 ```json
-{"mode": "patch", "dry_run": true, "patch": "*** Begin Patch\n*** Update File: pkg/app.go\n@@ func Run() error {\n-\treturn nil\n+\treturn runAll()\n*** End Patch\n"}
+{"mode": "replace", "path": "pkg/app.go", "old_text": "func Run() error {\n\treturn nil\n}", "new_text": "func Run() error {\n\treturn runAll()\n}"}
 ```
 ```json
-{"mode": "patch", "patch": "*** Begin Patch\n*** Update File: pkg/app.go\n@@ …\n*** End Patch\n"}
+{"mode": "write", "path": "pkg/new.go", "content": "package pkg\n"}
 ```
 
-- `mode=write` is a full replacement: read the current file first, then send the whole new body. It
-  is not a merge and it will drop anything you did not include.
-- `dry_run` on `mode=write` is an error, not a no-op.
-- `"content": ""` on `mode=write` writes an empty file (or truncates one); an omitted `content` is an
-  error.
-- A patch that fails preflight changes nothing; rollback is best-effort for the applied case.
-- Two agents patching the same file need separate worktrees, not separate `dry_run`s.
+- `mode=replace` takes `path`, non-empty `old_text`, and `new_text` (`""` deletes the match) and rewrites an existing regular file atomically only when `old_text` matches uniquely (zero, multiple, or overlapping matches fail explicitly without modifying the file).
+- `mode=write` is a full atomic replacement: read the current file first, then send the whole new body. `"content": ""` writes an empty file; omitting `content` is an error.
+- Both modes stay confined to `os.Root` and refuse symlink escapes; two agents editing the same repo need separate `git worktree` checkouts.
 
 ## `find` + `search` — bounded inspection
 
@@ -124,9 +119,7 @@ keep the listing small; `resource` addresses a support document relative to the 
 ```
 
 - `sources` is the only authority for module names.
-- Skipping `schema` is fine when the exact upstream schema is already known; it is required in
-  practice when the argument shape is uncertain, because upstream validation errors are less clear
-  than the schema.
+- `tools` returns compact `params` signatures (e.g. `query: string*, limit?: int`); call directly when those are sufficient, and use `schema` when nested/complex argument shapes need the full `inputSchema`.
 - An unscoped `{"action":"tools","query":"…"}` is a literal fallback, not ranking. `null`/omitted
   `limit` returns all matches; a negative `limit` is rejected.
 - Never conclude a module has zero tools from a failed discovery; report the failure instead.

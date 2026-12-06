@@ -8,7 +8,7 @@
 set -eu
 umask 077
 
-BASE_URL="https://agent.cosymart.top"
+BASE_URL="https://agent.keen.gold"
 if [ -n "${HOME:-}" ]; then
 	TOKEN_FILE="$HOME/.config/agent-mcp-go/mcp-token"
 else
@@ -32,7 +32,7 @@ with status 1. The script never prints the token.
 
 Options:
   --base-url URL         deployment origin, without /mcp
-                         (default https://agent.cosymart.top)
+                         (default https://agent.keen.gold)
   --token-file PATH      owner MCP token file
                          (default $HOME/.config/agent-mcp-go/mcp-token)
   --origin ORIGIN        browser origin that must be whitelisted

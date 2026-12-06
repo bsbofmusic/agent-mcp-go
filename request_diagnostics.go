@@ -17,7 +17,6 @@ import (
 var diagnosticSequence atomic.Uint64
 
 type requestTraceKey struct{}
-type requestPhaseVerboseKey struct{}
 
 type requestTrace struct {
 	logger   *slog.Logger

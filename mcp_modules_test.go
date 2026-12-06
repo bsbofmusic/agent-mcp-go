@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,199 +21,291 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// moduleFixtureState is the live route registry the fixture advertises. It is
+// shaped like the AgentGateway /config_dump binds it stands in for: each route
+// names a published path, the upstream URL behind it, and an optional
+// description that becomes an `# agw-desc:` comment in the fixture config.
 type moduleFixtureState struct {
-	Routes []map[string]any            `json:"routes"`
-	Tools  map[string][]map[string]any `json:"tools"`
-	Exact  map[string]map[string]any   `json:"exact"`
-	Failed map[string]bool             `json:"failed"`
+	Routes []map[string]any `json:"routes"`
 }
 
+// moduleFixture is an entirely in-process stand-in for AgentGateway. It serves
+// /config_dump over httptest and wires an `# agw-desc:` YAML through
+// agentgateway_config_path, so route discovery and listing exercise the real
+// production transport with zero helper subprocesses or temp event files.
 type moduleFixture struct {
-	app           *App
-	state, events string
+	app       *App
+	mu        sync.Mutex
+	state     moduleFixtureState
+	server    *httptest.Server
+	yamlPath  string
+	adminHits atomic.Int32
 }
 
 func newModuleFixture(t *testing.T, state moduleFixtureState) *moduleFixture {
 	t.Helper()
-	dir := t.TempDir()
-	f := &moduleFixture{state: filepath.Join(dir, "state.json"), events: filepath.Join(dir, "events.jsonl")}
+	f := &moduleFixture{yamlPath: filepath.Join(t.TempDir(), "agw.yaml")}
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.adminHits.Add(1)
+		f.mu.Lock()
+		body := f.dumpLocked()
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(f.server.Close)
 	f.save(t, state)
-	t.Setenv("AMG_MODULE_FIXTURE_STATE", f.state)
-	t.Setenv("AMG_MODULE_FIXTURE_EVENTS", f.events)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrapper := filepath.Join(dir, "helper")
-	// Remove only the race runtime's child exit grace; preserve inherited race options.
-	body := "#!/bin/sh\nGORACE=\"${GORACE:+$GORACE }atexit_sleep_ms=0\" exec '" + strings.ReplaceAll(exe, "'", "'\"'\"'") + "' -test.run='^TestMCPModuleHelperProcess$'\n"
-	if err := os.WriteFile(wrapper, []byte(body), 0700); err != nil {
-		t.Fatal(err)
-	}
-	f.app = &App{config: &ConfigStore{cfg: Config{SharedMCPBin: wrapper}}}
+	f.app = &App{config: &ConfigStore{cfg: Config{
+		AgentGatewayAdminURL:   f.server.URL + "/config_dump",
+		AgentGatewayConfigPath: f.yamlPath,
+	}}}
 	return f
 }
+
+// save replaces the advertised state and rewrites the `# agw-desc:` YAML so a
+// subsequent listSources observes both the new routes and their descriptions.
 func (f *moduleFixture) save(t *testing.T, state moduleFixtureState) {
 	t.Helper()
-	b, err := json.Marshal(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(f.state, b, 0600); err != nil {
+	f.mu.Lock()
+	f.state = state
+	yaml := fixtureYAML(state)
+	f.mu.Unlock()
+	if err := os.WriteFile(f.yamlPath, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}
 }
-func (f *moduleFixture) calls(t *testing.T) []map[string]any {
+
+// fixtureYAML renders each route's description as an inline `# agw-desc:`
+// comment under an AgentGateway-style routes section.
+func fixtureYAML(state moduleFixtureState) string {
+	var b strings.Builder
+	b.WriteString("routes:\n")
+	for _, route := range state.Routes {
+		name, _ := route["name"].(string)
+		b.WriteString("  - name: " + name)
+		if description, _ := route["description"].(string); description != "" {
+			b.WriteString("  # agw-desc: " + description)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// dumpLocked builds a /config_dump body from the current routes, grouping them
+// by upstream host into one bind per host and matching each route path exactly.
+func (f *moduleFixture) dumpLocked() string {
+	binds := map[string]*adminBind{}
+	for _, route := range f.state.Routes {
+		rawURL, _ := route["url"].(string)
+		u, err := url.Parse(rawURL)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		path, _ := route["path"].(string)
+		name, _ := route["name"].(string)
+		if name == "" {
+			name = strings.TrimPrefix(path, gatewayRoutePrefix)
+		}
+		bind := binds[u.Host]
+		if bind == nil {
+			bind = &adminBind{Address: u.Host, Listeners: map[string]adminListener{}}
+			binds[u.Host] = bind
+		}
+		listener, ok := bind.Listeners["default"]
+		if !ok {
+			listener = adminListener{Routes: map[string]adminRoute{}}
+		}
+		match := adminMatch{}
+		match.Path.Exact = path
+		listener.Routes[name] = adminRoute{Name: name, Matches: []adminMatch{match}}
+		bind.Listeners["default"] = listener
+	}
+	dump := adminDump{Binds: []adminBind{}}
+	for _, host := range sortedKeys(binds) {
+		dump.Binds = append(dump.Binds, *binds[host])
+	}
+	body, _ := json.Marshal(dump)
+	return string(body)
+}
+
+// routeUpstream is a real in-process Streamable HTTP MCP server backing one
+// route URL, so listing and schema reads exercise the production transport.
+type routeUpstream struct {
+	*httptest.Server
+	server *mcp.Server
+	mu     sync.Mutex
+	names  []string
+	strip  map[string]bool
+	hits   atomic.Int32
+}
+
+func routeTool(name, description string) *mcp.Tool {
+	return &mcp.Tool{Name: name, Description: description, InputSchema: map[string]any{"type": "object"}}
+}
+
+func newRouteUpstream(t *testing.T, tools ...*mcp.Tool) *routeUpstream {
 	t.Helper()
-	b, err := os.ReadFile(f.events)
-	if os.IsNotExist(err) {
-		return nil
+	return newRouteUpstreamOptions(t, 0, nil, tools...)
+}
+
+// newRouteUpstreamOptions configures page size (0 = SDK default) and names whose
+// inputSchema is nulled on tools/list, modelling an upstream that advertises a
+// tool without an exact schema.
+func newRouteUpstreamOptions(t *testing.T, pageSize int, strip []string, tools ...*mcp.Tool) *routeUpstream {
+	t.Helper()
+	u := &routeUpstream{server: mcp.NewServer(&mcp.Implementation{Name: "route-upstream", Version: "1"}, &mcp.ServerOptions{PageSize: pageSize}), strip: map[string]bool{}}
+	for _, name := range strip {
+		u.strip[name] = true
 	}
+	u.server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if err == nil && method == "tools/list" {
+				if list, ok := res.(*mcp.ListToolsResult); ok {
+					for _, tool := range list.Tools {
+						if tool != nil && u.strip[tool.Name] {
+							tool.InputSchema = nil
+						}
+					}
+				}
+			}
+			return res, err
+		}
+	})
+	u.setTools(tools...)
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return u.server }, &mcp.StreamableHTTPOptions{JSONResponse: true})
+	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.hits.Add(1)
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(u.Close)
+	return u
+}
+
+func (u *routeUpstream) url() string { return u.URL }
+
+func (u *routeUpstream) setTools(tools ...*mcp.Tool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.server.RemoveTools(u.names...)
+	u.names = []string{}
+	for _, tool := range tools {
+		u.server.AddTool(tool, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: tool.Name}}}, nil
+		})
+		u.names = append(u.names, tool.Name)
+	}
+}
+
+// brokenRoute is an HTTP endpoint that never speaks MCP. Its hit counter proves
+// that an isolated listing never touches an unrelated route.
+type brokenRoute struct {
+	*httptest.Server
+	hits atomic.Int32
+}
+
+func newBrokenRoute(t *testing.T) *brokenRoute {
+	t.Helper()
+	b := &brokenRoute{}
+	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b.hits.Add(1)
+		http.Error(w, "private token=SECRET route failure", 503)
+	}))
+	t.Cleanup(b.Close)
+	return b
+}
+
+func mcpCall(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var calls []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		var v map[string]any
-		if err = json.Unmarshal([]byte(line), &v); err != nil {
-			t.Fatal(err)
-		}
-		calls = append(calls, v)
-	}
-	return calls
-}
-func TestMCPModuleHelperProcess(t *testing.T) {
-	path := os.Getenv("AMG_MODULE_FIXTURE_STATE")
-	if path == "" {
-		return
-	}
-	load := func() moduleFixtureState {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			panic(err)
-		}
-		var s moduleFixtureState
-		if err = json.Unmarshal(b, &s); err != nil {
-			panic(err)
-		}
-		return s
-	}
-	event := func(method string, in map[string]any) {
-		f, err := os.OpenFile(os.Getenv("AMG_MODULE_FIXTURE_EVENTS"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil {
-			panic(err)
-		}
-		defer f.Close()
-		b, _ := json.Marshal(map[string]any{"method": method, "server": in["server"], "tool_name": in["tool_name"]})
-		if _, err = f.Write(append(b, '\n')); err != nil {
-			panic(err)
-		}
-	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "module-helper", Version: "1"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "mcp_list_routes"}, func(_ context.Context, _ *mcp.CallToolRequest, in map[string]any) (*mcp.CallToolResult, map[string]any, error) {
-		event("routes", in)
-		return nil, map[string]any{"routes": load().Routes}, nil
-	})
-	mcp.AddTool(server, &mcp.Tool{Name: "mcp_list_tools"}, func(_ context.Context, _ *mcp.CallToolRequest, in map[string]any) (*mcp.CallToolResult, map[string]any, error) {
-		event("tools", in)
-		s := load()
-		url, _ := in["server"].(string)
-		if s.Failed[url] {
-			return nil, nil, errors.New("private token=SECRET route failure")
-		}
-		if name, _ := in["tool_name"].(string); name != "" {
-			return nil, map[string]any{"tool": s.Exact[url+"#"+name]}, nil
-		}
-		return nil, map[string]any{"tools": s.Tools[url], "compact": true}, nil
-	})
-	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
-		t.Fatal(err)
-	}
-	os.Exit(0)
+	return result
 }
 
 func TestMCPModuleSelectedSummaryIsolation(t *testing.T) {
-	var targets atomic.Int32
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		targets.Add(1)
-		http.Error(w, "unrelated target must not initialize", 503)
-	}))
-	defer target.Close()
-	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "healthy", "path": "/mcp/healthy", "url": target.URL}, {"name": "broken", "path": "/mcp/broken", "url": target.URL + "/broken"}}, Tools: map[string][]map[string]any{target.URL: {{"name": "z_read", "description": "Read notes"}, {"name": "a_read", "description": "Read files"}}}})
+	healthy := newRouteUpstream(t, routeTool("z_read", "Read notes"), routeTool("a_read", "Read files"))
+	broken := newBrokenRoute(t)
+	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{
+		{"name": "healthy", "path": "/mcp/healthy", "url": healthy.url()},
+		{"name": "broken", "path": "/mcp/broken", "url": broken.URL},
+	}})
 	sources, err := f.app.listSources(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if targets.Load() != 0 {
-		t.Fatal("module discovery initialized targets")
+	if healthy.hits.Load() != 0 {
+		t.Fatal("module discovery initialized a route target")
 	}
 	if strings.Contains(mustContractJSON(t, sources), "toolCount") {
 		t.Errorf("unknown count fabricated: %s", mustContractJSON(t, sources))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	got, err := f.app.searchRouteTools(ctx, SearchMCPInput{Source: "healthy", Limit: 50})
 	if err != nil || len(got.Matches) != 2 {
-		t.Errorf("selected empty query did not list helper summaries: out=%+v err=%v", got, err)
+		t.Errorf("selected empty query did not list route summaries: out=%+v err=%v", got, err)
 	}
 	if len(got.Matches) == 2 && got.Matches[0].Name != "a_read" {
 		t.Errorf("module tools not ordered by name: %+v", got.Matches)
 	}
 	filtered, err := f.app.searchRouteTools(ctx, SearchMCPInput{Source: "healthy", Query: "notes"})
 	if err != nil || len(filtered.Matches) != 1 || filtered.Matches[0].Name != "z_read" {
-		t.Errorf("selected literal query not served by helper: out=%+v err=%v", filtered, err)
+		t.Errorf("selected literal query not served by the route: out=%+v err=%v", filtered, err)
 	}
-	for _, call := range f.calls(t) {
-		if call["method"] == "tools" && call["server"] != target.URL {
-			t.Errorf("unrelated module listed: %+v", call)
-		}
+	if healthy.hits.Load() == 0 {
+		t.Error("selected listing never reached its own route")
 	}
-	if targets.Load() != 0 {
-		t.Errorf("AMG bypassed canonical helper and initialized HTTP target %d times", targets.Load())
+	// Listing an isolated module must not probe unrelated endpoints at all.
+	if hits := broken.hits.Load(); hits != 0 {
+		t.Errorf("unrelated module was contacted %d times", hits)
 	}
 }
 
 func TestMCPModuleFreshRouteAndSchemaChanges(t *testing.T) {
-	const oldURL = "http://synthetic.invalid/old"
-	const newURL = "http://synthetic.invalid/new"
-	state := moduleFixtureState{Routes: []map[string]any{{"name": "kept", "path": "/mcp/kept", "url": oldURL}, {"name": "removed", "path": "/mcp/removed", "url": "http://removed.invalid"}}, Tools: map[string][]map[string]any{oldURL: {{"name": "old_tool", "description": "old directory", "inputSchema": map[string]any{"type": "object", "description": "SCHEMA_NOT_SUMMARY"}}}}}
+	old := newRouteUpstream(t, &mcp.Tool{Name: "old_tool", Description: "old directory", InputSchema: map[string]any{"type": "object", "description": "SCHEMA_NOT_SUMMARY"}})
+	fresh := newRouteUpstream(t, &mcp.Tool{Name: "new_tool", Description: "new directory", InputSchema: map[string]any{"type": "object", "description": "NEW_SCHEMA"}})
+	state := moduleFixtureState{Routes: []map[string]any{
+		{"name": "kept", "path": "/mcp/kept", "url": old.url()},
+		{"name": "removed", "path": "/mcp/removed", "url": "http://removed.invalid:19091"},
+	}}
 	f := newModuleFixture(t, state)
 	server := mcp.NewServer(&mcp.Implementation{Name: "fresh-modules", Version: "1"}, nil)
 	f.app.registerMCP(server)
 	cs := contractClient(t, server)
 	call := func(name string, args map[string]any) *mcp.CallToolResult {
 		t.Helper()
-		result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result
+		return mcpCall(t, cs, name, args)
 	}
 	first := call("mcp", map[string]any{"action": "tools", "source": "kept"})
 	if first.IsError || !strings.Contains(toolText(first), "old_tool") || strings.Contains(toolText(first), "SCHEMA_NOT_SUMMARY") {
 		t.Fatalf("source without query must expose only summaries: %s", toolText(first))
 	}
-	state.Routes = []map[string]any{{"name": "kept", "path": "/mcp/kept", "url": newURL}, {"name": "added", "path": "/mcp/added", "url": "http://added.invalid", "description": "upstream purpose", "toolCount": 0}}
-	state.Tools = map[string][]map[string]any{newURL: {{"name": "new_tool", "description": "new directory"}}}
-	state.Exact = map[string]map[string]any{newURL + "#new_tool": {"name": "new_tool", "inputSchema": map[string]any{"type": "object", "description": "NEW_SCHEMA"}}}
+	oldHits := old.hits.Load()
+	state.Routes = []map[string]any{
+		{"name": "kept", "path": "/mcp/kept", "url": fresh.url()},
+		{"name": "added", "path": "/mcp/added", "url": "http://added.invalid:19091", "description": "upstream purpose"},
+	}
 	f.save(t, state)
 	sources := call("mcp", map[string]any{"action": "sources"})
 	text := toolText(sources)
-	if sources.IsError || !strings.Contains(text, "added") || strings.Contains(text, "removed") || !strings.Contains(text, "upstream purpose") || !strings.Contains(text, "\"toolCount\":0") {
+	if sources.IsError || !strings.Contains(text, "added") || strings.Contains(text, "removed") || !strings.Contains(text, "upstream purpose") {
 		t.Fatalf("same process did not observe canonical metadata: %s", text)
 	}
-	// The merged tool always re-reads the canonical helper, so there is no
-	// force_refresh switch any more: one call already proves the fresh URL.
+	// Every listing re-reads the route URL, so one call already proves freshness.
 	listed := call("mcp", map[string]any{"action": "tools", "source": "kept"})
 	if listed.IsError || !strings.Contains(toolText(listed), "new_tool") || strings.Contains(toolText(listed), "old_tool") {
 		t.Fatalf("old URL inventory survived: %s", toolText(listed))
+	}
+	if old.hits.Load() != oldHits {
+		t.Fatalf("retired URL was still contacted: %d -> %d", oldHits, old.hits.Load())
 	}
 	exact := call("mcp", map[string]any{"action": "schema", "source": "kept", "tool": "new_tool"})
 	if exact.IsError || !strings.Contains(toolText(exact), "NEW_SCHEMA") {
 		t.Fatalf("fresh exact schema missing: %s", toolText(exact))
 	}
-	state.Exact[newURL+"#new_tool"]["inputSchema"] = map[string]any{"type": "object", "description": "CHANGED_SCHEMA"}
-	f.save(t, state)
+	fresh.setTools(&mcp.Tool{Name: "new_tool", Description: "new directory", InputSchema: map[string]any{"type": "object", "description": "CHANGED_SCHEMA"}})
 	exact = call("mcp", map[string]any{"action": "schema", "source": "kept", "tool": "new_tool"})
 	if exact.IsError || !strings.Contains(toolText(exact), "CHANGED_SCHEMA") {
 		t.Fatalf("schema edit retained old exact: %s", toolText(exact))
@@ -218,22 +313,30 @@ func TestMCPModuleFreshRouteAndSchemaChanges(t *testing.T) {
 	if result := call("mcp", map[string]any{"action": "tools", "source": "removed"}); !result.IsError {
 		t.Fatal("removed module returned retained tools")
 	}
-	state.Tools[newURL] = nil
-	f.save(t, state)
+	fresh.setTools()
 	if result := call("mcp", map[string]any{"action": "tools", "source": "kept"}); result.IsError || strings.Contains(toolText(result), "new_tool") {
 		t.Fatal("successful empty directory retained deleted tools")
 	}
 }
 
 func TestMCPModuleFallbackLiteralPartialAndLimits(t *testing.T) {
-	state := moduleFixtureState{Routes: []map[string]any{{"name": "z", "path": "/mcp/z", "url": "http://z.invalid"}, {"name": "b", "path": "/mcp/b", "url": "http://b.invalid"}, {"name": "a", "path": "/mcp/a", "url": "http://a.invalid"}}, Tools: map[string][]map[string]any{
-		"http://a.invalid": {{"name": "z_tool", "description": "PATENT lookup"}, {"name": "a_tool", "description": "patent legal status", "inputSchema": map[string]any{"description": "PRIVATE_SCHEMA_ONLY"}}}, "http://z.invalid": {{"name": "lookup", "description": "Patent documents"}}}, Failed: map[string]bool{"http://b.invalid": true}}
+	a := newRouteUpstream(t,
+		routeTool("z_tool", "PATENT lookup"),
+		&mcp.Tool{Name: "a_tool", Description: "patent legal status", InputSchema: map[string]any{"type": "object", "description": "PRIVATE_SCHEMA_ONLY"}},
+	)
+	z := newRouteUpstream(t, routeTool("lookup", "Patent documents"))
+	broken := newBrokenRoute(t)
+	state := moduleFixtureState{Routes: []map[string]any{
+		{"name": "z", "path": "/mcp/z", "url": z.url()},
+		{"name": "b", "path": "/mcp/b", "url": broken.URL},
+		{"name": "a", "path": "/mcp/a", "url": a.url()},
+	}}
 	f := newModuleFixture(t, state)
 	got, err := f.app.searchRouteTools(context.Background(), SearchMCPInput{Query: "pAtEnT", Limit: 2})
 	if err != nil || got.Total != 3 || len(got.Matches) != 2 || got.Matches[0].Name != "a_tool" || got.Matches[1].Name != "z_tool" || !got.Incomplete || got.Stale || !reflect.DeepEqual(got.UnavailableSources, []string{"b"}) {
 		t.Fatalf("literal fallback contract failed: %+v %v", got, err)
 	}
-	if len(got.SourceFailures) != 1 || got.SourceFailures[0].Stage != "tools_list" || got.SourceFailures[0].Kind != "upstream_error" || strings.Contains(mustContractJSON(t, got), "SECRET") || strings.Contains(mustContractJSON(t, got), "http://b.invalid") {
+	if len(got.SourceFailures) != 1 || got.SourceFailures[0].Stage != "tools_list" || got.SourceFailures[0].Kind != "upstream_error" || strings.Contains(mustContractJSON(t, got), "SECRET") || strings.Contains(mustContractJSON(t, got), broken.URL) {
 		t.Fatalf("unsafe/missing partial diagnostic: %+v", got)
 	}
 	for _, match := range got.Matches {
@@ -252,7 +355,11 @@ func TestMCPModuleFallbackLiteralPartialAndLimits(t *testing.T) {
 			t.Errorf("invalid empty/unbounded input accepted: %+v", input)
 		}
 	}
-	state.Failed = map[string]bool{"http://a.invalid": true, "http://b.invalid": true, "http://z.invalid": true}
+	state.Routes = []map[string]any{
+		{"name": "z", "path": "/mcp/z", "url": broken.URL},
+		{"name": "b", "path": "/mcp/b", "url": broken.URL + "/b"},
+		{"name": "a", "path": "/mcp/a", "url": broken.URL + "/a"},
+	}
 	f.save(t, state)
 	failed, err := f.app.searchRouteTools(context.Background(), SearchMCPInput{Query: "patent"})
 	if err != nil || len(failed.Matches) != 0 || !failed.Incomplete || failed.Stale || len(failed.UnavailableSources) != 3 {
@@ -269,9 +376,9 @@ func TestMCPModuleFallbackBoundedCancellation(t *testing.T) {
 	defer cancel()
 	var active, peak atomic.Int32
 	started := make(chan struct{}, len(sources))
-	fetch := func(ctx context.Context, source UpstreamSource) ([]json.RawMessage, error) {
+	fetch := func(ctx context.Context, source UpstreamSource) ([]*mcp.Tool, error) {
 		if source.ID == "00" {
-			return []json.RawMessage{json.RawMessage(`{"name":"ready"}`)}, nil
+			return []*mcp.Tool{{Name: "ready"}}, nil
 		}
 		n := active.Add(1)
 		defer active.Add(-1)
@@ -349,11 +456,6 @@ func TestMCPModuleKnownCallNoListAndNativeResult(t *testing.T) {
 	if listCalls.Load() != 0 {
 		t.Fatal("SDK call performed tools/list preflight")
 	}
-	for _, call := range f.calls(t) {
-		if call["method"] == "tools" {
-			t.Fatalf("known call listed helper directory: %+v", call)
-		}
-	}
 }
 
 func TestMCPModuleUpstreamContextIsolation(t *testing.T) {
@@ -374,30 +476,151 @@ func TestMCPModuleUpstreamContextIsolation(t *testing.T) {
 }
 
 func TestMCPModuleCompactExactIdentity(t *testing.T) {
-	const url = "http://synthetic.invalid/mcp"
-	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "fixture", "path": "/mcp/fixture", "url": url}}, Tools: map[string][]map[string]any{url: {{"name": "exact_tool", "description": "summary"}}}, Exact: map[string]map[string]any{
-		url + "#exact_tool": {"name": "exact_tool", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}}, "annotations": map[string]any{"readOnlyHint": true}, "_meta": map[string]any{"fixture": "keep"}},
-		url + "#wrong":      {"name": "other", "inputSchema": map[string]any{"type": "object"}}, url + "#summary": {"name": "summary", "description": "no schema"}}})
+	upstream := newRouteUpstreamOptions(t, 0, []string{"summary"},
+		&mcp.Tool{
+			Name:        "exact_tool",
+			Description: "summary",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query":   map[string]any{"type": "string"},
+					"limit":   map[string]any{"type": "integer"},
+					"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				},
+				"required": []any{"query"},
+			},
+			OutputSchema: map[string]any{"type": "object", "description": "OUTPUT_SCHEMA_KEPT"},
+			Title:        "Exact Tool Title",
+			Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true},
+			Meta:         mcp.Meta{"fixture": "keep"},
+		},
+		routeTool("summary", "no schema"),
+	)
+	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "fixture", "path": "/mcp/fixture", "url": upstream.url()}}})
 	server := mcp.NewServer(&mcp.Implementation{Name: "module-contract", Version: "1"}, nil)
 	f.app.registerMCP(server)
 	cs := contractClient(t, server)
-	summary, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{"action": "tools", "source": "fixture"}})
-	if err != nil || summary.IsError || !strings.Contains(toolText(summary), "exact_tool") || strings.Contains(toolText(summary), "inputSchema") {
-		t.Fatalf("compact summary before exact: %+v %v", summary, err)
+	summary := mcpCall(t, cs, "mcp", map[string]any{"action": "tools", "source": "fixture"})
+	// Only the compact params signature may travel: no schema object, and no
+	// schema description (the hint's prose mention of action=schema is fine).
+	if summary.IsError || !strings.Contains(toolText(summary), "exact_tool") || strings.Contains(toolText(summary), "\"inputSchema\"") || strings.Contains(toolText(summary), "description\":\"object\"") {
+		t.Fatalf("compact summary before exact: %+v", summary)
+	}
+	if !strings.Contains(toolText(summary), "query: string*, domains?: string[], limit?: int") {
+		t.Fatalf("compact params signature missing: %s", toolText(summary))
 	}
 	for _, name := range []string{"exact_tool", "wrong", "summary"} {
-		result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{"action": "schema", "source": "fixture", "tool": name}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		result := mcpCall(t, cs, "mcp", map[string]any{"action": "schema", "source": "fixture", "tool": name})
 		if name != "exact_tool" {
 			if !result.IsError {
 				t.Errorf("wrong name/missing schema accepted: %s", name)
 			}
 			continue
 		}
-		if result.IsError || !strings.Contains(toolText(result), "readOnlyHint") || !strings.Contains(toolText(result), "keep") {
-			t.Errorf("exact metadata lost: %+v", result)
+		text := toolText(result)
+		for _, marker := range []string{"readOnlyHint", "keep", "OUTPUT_SCHEMA_KEPT", "Exact Tool Title", "query"} {
+			if !strings.Contains(text, marker) {
+				t.Errorf("exact metadata %q lost: %s", marker, text)
+			}
 		}
 	}
+}
+
+func TestMCPModuleParameterSignatureFormatting(t *testing.T) {
+	properties := func(values map[string]any) map[string]any {
+		return map[string]any{"type": "object", "properties": values}
+	}
+	cases := []struct {
+		name   string
+		schema any
+		want   string
+	}{
+		{"no schema", nil, ""},
+		{"no properties", map[string]any{"type": "object"}, ""},
+		{"empty properties", properties(map[string]any{}), ""},
+		{"types", properties(map[string]any{"n": map[string]any{"type": "number"}, "b": map[string]any{"type": "boolean"}, "o": map[string]any{"type": "object"}, "i": map[string]any{"type": "integer"}}), "b?: bool, i?: int, n?: num, o?: object"},
+		{"array element", properties(map[string]any{"tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "rows": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}, "raw": map[string]any{"type": "array"}}), "raw?: array, rows?: object[], tags?: string[]"},
+		{"nullable union", properties(map[string]any{"name": map[string]any{"type": []any{"null", "string"}}}), "name?: string"},
+		{"unknown union", properties(map[string]any{"either": map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "integer"}}}}), "either?: any"},
+		{"small enum", properties(map[string]any{"mode": map[string]any{"type": "string", "enum": []any{"fast", "safe"}}}), "mode?: string(fast|safe)"},
+		{"large enum", properties(map[string]any{"mode": map[string]any{"type": "string", "enum": []any{"a", "b", "c", "d", "e"}}}), "mode?: string"},
+		{
+			"multi type union",
+			properties(map[string]any{"mixed": map[string]any{"type": []any{"string", "integer"}}}),
+			"mixed?: string|int",
+		},
+		{
+			"nullable multi type union keeps every concrete member",
+			properties(map[string]any{"mixed": map[string]any{"type": []any{"null", "string", "integer"}}}),
+			"mixed?: string|int",
+		},
+		{
+			"three member union",
+			properties(map[string]any{"mixed": map[string]any{"type": []any{"boolean", "number", "string"}}}),
+			"mixed?: bool|num|string",
+		},
+		{
+			"four member union falls back to any",
+			properties(map[string]any{"mixed": map[string]any{"type": []any{"string", "integer", "number", "boolean"}}}),
+			"mixed?: any",
+		},
+		{
+			"unrecognized union member falls back to any",
+			properties(map[string]any{"mixed": map[string]any{"type": []any{"string", "custom"}}}),
+			"mixed?: any",
+		},
+		{
+			"enum without type",
+			properties(map[string]any{"mode": map[string]any{"enum": []any{"fast", "safe"}}}),
+			"mode?: string(fast|safe)",
+		},
+		{
+			"enum without type stays any when the set is too large",
+			properties(map[string]any{"mode": map[string]any{"enum": []any{"a", "b", "c", "d", "e"}}}),
+			"mode?: any",
+		},
+		{
+			"enum with a non-string member stays any",
+			properties(map[string]any{"mode": map[string]any{"enum": []any{"fast", 7}}}),
+			"mode?: any",
+		},
+		{
+			"enum with an empty string member stays any",
+			properties(map[string]any{"mode": map[string]any{"enum": []any{"fast", ""}}}),
+			"mode?: any",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parameterSignature(tc.schema); got != tc.want {
+				t.Fatalf("signature = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	t.Run("required before optional", func(t *testing.T) {
+		schema := map[string]any{"type": "object", "properties": map[string]any{"zeta": map[string]any{"type": "string"}, "alpha": map[string]any{"type": "string"}}, "required": []any{"zeta"}}
+		if got := parameterSignature(schema); got != "zeta: string*, alpha?: string" {
+			t.Fatalf("required ordering lost: %q", got)
+		}
+	})
+	t.Run("parameter count cap", func(t *testing.T) {
+		values := map[string]any{}
+		for i := 0; i < 15; i++ {
+			values[fmt.Sprintf("p%02d", i)] = map[string]any{"type": "string"}
+		}
+		got := parameterSignature(properties(values))
+		if !strings.HasSuffix(got, ", ... (+3 more; use action=schema)") || strings.Count(got, "?:") != maxSignatureParams {
+			t.Fatalf("parameter cap missing: %q", got)
+		}
+	})
+	t.Run("length cap", func(t *testing.T) {
+		values := map[string]any{}
+		for i := 0; i < maxSignatureParams; i++ {
+			values[fmt.Sprintf("%s_%02d", strings.Repeat("x", 40), i)] = map[string]any{"type": "string"}
+		}
+		got := parameterSignature(properties(values))
+		if got == "" || len(got) > maxSignatureChars || !strings.Contains(got, "more; use action=schema") {
+			t.Fatalf("length cap ineffective: len=%d %q", len(got), got)
+		}
+	})
 }

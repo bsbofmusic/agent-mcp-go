@@ -89,7 +89,7 @@ func TestLiveMCPProtocol(t *testing.T) {
 			t.Fatalf("skills action=list error %v", err)
 		}
 	}
-	if config.SharedMCPBin != "" {
+	if config.AgentGatewayAdminURL != "" {
 		routes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp", Arguments: map[string]any{"action": "sources"}})
 		if err != nil || routes.IsError {
 			t.Fatalf("shared source discovery failure %v", err)

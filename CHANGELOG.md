@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.0.0
+
+Major small-cannon simplification & native-agent ergonomics release: retires the custom patch engine (`patch.go`) and external `shared-mcp-client` subprocess bridge, fixes text-first `shell` receipts, and makes every advertised tool schema strictly scalar and host-compatible.
+
+### Breaking changes
+- **Retired `patch.go` and `edit_file(mode=patch)` / `dry_run`:** Removed the hand-rolled `*** Begin Patch` engine (`patch.go`, ~1,060 lines) and its `patch`/`dry_run` parameters. `edit_file` now converges to two orthogonal native modes — `mode=write` (atomic whole-file write) and `mode=replace` (`path`, `old_text`, `new_text` atomic single unique-match literal replacement with pinned-parent `os.Root` confinement, leaf/parent symlink refusal, non-blocking FIFO safety, `max_file_bytes` enforcement, overlapping-match rejection, and pre-rename metadata revalidation) — cutting `edit_file`'s advertised description from 1,674 chars down to 297 chars.
+- **Removed `shared_mcp_bin` subprocess bridge (`config.go`, `mcp_routes.go`):** Deleted `shared_mcp_bin` / `sharedCall` completely. Route discovery (`mcp action=sources`) now queries AgentGateway's native Admin API `/config_dump` directly over Go stdlib `net/http` via `agentgateway_admin_url` (no ambient proxy, no redirects, 4 MiB cap) with optional fail-open `agentgateway_config_path` for `# agw-desc:` comments (disposable once upstream `agentgateway#4724` lands; no heuristic backend guessing). Legacy `shared_mcp_bin` keys in older configs are cleanly ignored on load and stripped on the next `settings` save.
+- **Removed redundant `shell` `mode` parameter (`tools.go`):** Removed `shell.mode` and the `action=exec, mode=argv` dual-track alias; only `action=exec|stdin|stop|argv` remain, and unknown `mode` is rejected by the strict schema.
+
+### Ergonomics, reliability & schema hygiene
+- **`shell` deterministic status tail for text-first hosts (`tool_contracts.go`):** `shell` `Content[0].Text` now appends a minimal, deterministic status tail whenever a command yields while still running (`[running session_id=<id>; poll/feed with shell(action=stdin, session_id=<id>)]`), truncates output (`[truncated]`), or exits non-zero (`[exit_code=N]` / `[exit_code=N; error=...]`). Clean exits stay noise-free, `StructuredContent["output"]` remains unmodified, and `action=argv` tails are never duplicated.
+- **`mcp` direct Streamable HTTP tools/schema + compact `params` signatures (`mcp_routes.go`):** `mcp(action=tools)`, `mcp(action=schema)`, and `mcp(action=call)` all connect directly to each route over the official Go SDK `StreamableClientTransport` using the no-proxy/no-redirect HTTP client (with bounded cursor pagination and cycle protection). `SearchMatch` includes a compact, bounded `params` signature (e.g. `query: string*, limit?: int`) so common calls drop from 4 hops to 2 while keeping `action=schema` as the exact full-schema fallback. `mcp(action=sources, query=...)` filters across ID, name, and description.
+- **Strictly scalar tool schemas & input validation hygiene (`tools.go`):** Unified `strictSchemaFor[T]()` strips `"null"` type unions and emits non-nullable schemas for `[]string` and `map[string]any` across `shell`, `mcp`, and `settings` (keeping pointer fields on `SettingsInput` to distinguish omitted keys from explicit `0`/`false`/`""`/`[]`), and adds `jsonschema` descriptions to all 19 hot-tunable `settings` fields. Every advertised property across all 10 tools (except the documented `file_transfer.file` string-or-object union) now carries a single scalar JSON Schema `type` (`"integer"`, `"boolean"`, `"string"`, `"array"`, or `"object"`), preventing strict hosts like Gemini Web from downgrading properties to `{}`. `find(mode=list)` now explicitly rejects `pattern` with a redirect to `mode=glob` instead of silently ignoring it.
+- **Verification script default (`scripts/verify-gemini-web.sh`):** Updated default `--base-url` from `https://agent.cosymart.top` to `https://agent.keen.gold`.
+
 ## 3.0.1
 
 Hardcore audit follow-up patch tightening boundary consistency across `file_transfer`, `settings`, `skills`, and `shell`:

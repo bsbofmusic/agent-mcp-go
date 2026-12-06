@@ -17,7 +17,7 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
 1. **Upstream-Standard, Zero Reinvented Wheels**
    - Built directly on the official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`), standard Streamable HTTP (`/mcp` stateful and `/mcp/stateless`), and standard OAuth 2.1 + PKCE (`S256`) + RFC 7591 Dynamic Client Registration + RFC 9728/8414 discovery.
    - Compiles into a single `CGO_ENABLED=0` static binary with only four direct Go dependencies (`go-sdk`, `jsonschema-go`, `yaml.v3`, `x/time/rate`), executing real POSIX shells (`os/exec`) and the native `git` and `rg` (ripgrep) binaries.
-   - Exposes open file and CLI contracts (`skills_root`, `shared_mcp_bin`, on-disk archive) instead of proprietary glue. Run it standalone or plug in your own tools with zero daemon sprawl.
+   - Exposes open file and HTTP contracts (`skills_root`, `agentgateway_admin_url`, on-disk archive) instead of proprietary glue. Run it standalone or plug in your own tools with zero daemon sprawl.
 
 2. **Unified Orchestration Across Agents and Ecosystems**
    - **One workspace, any client:** Connect ChatGPT, Gemini Web, Claude, Doubao Work, Qoder, or any MCP-compatible web, desktop, or CLI agent to the same Linux environment without vendor lock-in.
@@ -25,7 +25,7 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
    - **Multi-agent concurrency:** Multiple agents can hit one server simultaneously without colliding on `git worktree` checkouts; concurrent shell calls run independently without blocking each other's yield windows.
 
 3. **Full-Powered Execution, Hardened for Production**
-   - **10 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `skills`, `mcp`, `brief`, `file_transfer` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic patching with rollback and `dry_run`, and chunked transfers up to 300 MiB (16 MiB PATCH chunks with sliding idle deadlines and automatic ticket renewal, server-side SHA-256, no-clobber default) all live behind those 10 names.
+   - **10 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `skills`, `mcp`, `brief`, `file_transfer` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic file write and unique literal replace inside `os.Root`, and chunked transfers up to 300 MiB (16 MiB PATCH chunks with sliding idle deadlines and automatic ticket renewal, server-side SHA-256, no-clobber default) all live behind those 10 names.
    - **Zero-friction hosted client sign-in:** Built-in OAuth 2.1 server whose access and refresh tokens never expire server-side by default (both TTLs default to `0`; a positive TTL remains available as an optional limit), non-rotating refresh tokens, a one-year `expires_in` compatibility hint so no client invents a short lifetime of its own, CORS preflight support, and configurable `annotations_mode` (`default` semantic hints vs. `trusted` low-friction mode for private single-owner hosts) so browser clients like Gemini Web connect with empty Client ID/Secret and run smoothly.
    - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes across file reads, writes, patches, searches, and Skills; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; ripgrep runs with unlinked `/proc/self/fd` include filters (zero `/tmp` residue); concurrent shell calls never queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart. The surface is exactly these 10 directly registered tools — there is no second, legacy surface to switch between and no runtime tool-surface switch; rolling back means running the previous binary or Nix generation.
 
@@ -50,7 +50,7 @@ AMG is built on public wheels, not on reimplementations. Every row below is eith
 | File search and traversal | [`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`), a required host binary | `search`, `find(mode=glob)` and `find(mode=tree)`: ripgrep's own parallel traversal, regex engine, `.gitignore` handling, glob matching and binary-file detection. AMG adds the `os.OpenRoot` containment check before each run (never `--follow`), unlinked `/proc/self/fd` include filters, and the output bounds. There is no fallback engine: the service refuses to start without `rg`. |
 | Structured logging | Go standard library (`log/slog`) | One JSON object per line on stderr (collected by journald), including the MCP SDK's own logger at WARN and above. |
 
-**Dynamic public consumption.** Two integrations are discovered at runtime, not vendored: the **Skills Manager** library through the `skills_root` directory contract, and **AgentGateway**-owned MCP routes through the `shared_mcp_bin` stdio adapter contract. AMG holds no copy of either catalogue and no index of them.
+**Dynamic public consumption.** Two integrations are discovered at runtime, not vendored: the **Skills Manager** library through the `skills_root` directory contract, and **AgentGateway**-owned MCP routes directly through AgentGateway's native Admin API (`agentgateway_admin_url`). AMG holds no copy of either catalogue and no index of them.
 
 **Version truth is `go.mod`, and only `go.mod`.** This README lists modules and responsibilities on purpose and carries no version numbers, so the documentation cannot drift from the dependency graph. Before every release the maintainer runs `go list -m -u` and moves each direct module to its latest stable version, recording the frozen snapshot in the changelog and release notes; see the [latest release notes](https://github.com/bsbofmusic/agent-mcp-go/releases/latest) for the current one. When a public module covers a capability adequately, AMG takes the upgrade instead of growing a local fork.
 
@@ -62,11 +62,11 @@ AMG advertises 10 tools, each registered directly with its own handler. There is
 | --- | --- | --- |
 | `shell` | exec, stdin, stop, argv | POSIX shell execution, configurable yield windows, resumable background sessions, Ctrl-C / process-group termination, direct argv binary execution |
 | `read_file` | text, image | Line-bounded numbered reads and native MCP image blocks, chosen by extension; binary content under a text name is refused with an error |
-| `edit_file` | write, patch | Atomic whole-file write, surgical multi-file patch with rollback, `dry_run` preflight |
+| `edit_file` | write, replace | Atomic whole-file write and unique literal text replace inside `os.Root` |
 | `find` | list, tree, glob | `os.OpenRoot` confinement; tree and glob run on ripgrep (gitignore-aware, generated/vendor directories skipped), list shows the raw single-level directory |
 | `search` | grep | ripgrep-backed regex (Rust syntax) search with unlinked-fd include glob, case folding, context lines, binary-file skipping and bounded results |
 | `skills` | list, read | Stat-cached Skills discovery, `os.OpenRoot`-confined on-demand support file reads, `limit`/`compact` |
-| `mcp` | sources, tools, schema, call | Live upstream MCP module discovery and native result passthrough; no second registry |
+| `mcp` | sources, tools, schema, call | Live upstream MCP module discovery with compact `params` signatures, direct Streamable HTTP tools/schema/call and native result passthrough; no second registry |
 | `brief` | identity, skills, project, bootstrap, config, time | One read-only status entry, sectioned so the full catalogue is paid only on request |
 | `file_transfer` | prepare, export, import | Capability-URL HTTP upload/download up to `max_file_bytes` (300 MiB default), 16 MiB PATCH chunks with sliding idle timeouts and per-chunk ticket renewal, server-side SHA-256, no-clobber default (`409` unless `overwrite=true`); `import` fetches a file object's public HTTPS URL (private, loopback, link-local and reserved addresses refused) or a `staged:<name>` file |
 | `settings` | hot tuning | Every tunable limit with `reset`, read back through `brief(sections=config)` |
@@ -75,7 +75,7 @@ These 10 tools are registered directly, each with its own handler — there is n
 
 ## Bundled agent Skill
 
-The repository ships a deployment-neutral Agent Skill at [`skills/agent-mcp-go/SKILL.md`](skills/agent-mcp-go/SKILL.md). It teaches a model to discover the live catalogue first, then use the merged action/mode tools, the dynamic parameters (`brief` sections, `skills` paging, `edit_file dry_run`, `settings` hot tuning) and chunked transfer. It hardcodes no tool count and no host detail, so it works against any AMG deployment:
+The repository ships a deployment-neutral Agent Skill at [`skills/agent-mcp-go/SKILL.md`](skills/agent-mcp-go/SKILL.md). It teaches a model to discover the live catalogue first, then use the merged action/mode tools, the dynamic parameters (`brief` sections, `skills` paging, `edit_file` unique replace, `settings` hot tuning) and chunked transfer. It hardcodes no tool count and no host detail, so it works against any AMG deployment:
 
 ```sh
 cp -r skills/agent-mcp-go ~/.skills-manager/skills/   # or any directory your client scans
@@ -90,10 +90,10 @@ AMG runs completely standalone. When you want shared Skills, external MCP server
 | Capability | Open integration contract | Recommended example |
 | --- | --- | --- |
 | **Skills** | [`skills_root`](docs/integrations.md#local-skills): local directory of `SKILL.md` packages | Skills Manager |
-| **External MCP tools** | [`shared_mcp_bin`](docs/integrations.md#shared-mcp-cli-contract): stdio route adapter executable | [AgentGateway](https://github.com/agentgateway/agentgateway) + compatible adapter |
+| **External MCP tools** | [`agentgateway_admin_url`](docs/integrations.md#agentgateway-native-admin-api-contract): native AgentGateway Admin API `/config_dump` HTTP endpoint | [AgentGateway](https://github.com/agentgateway/agentgateway) |
 | **Persistent memory** | [On-disk archive](docs/integrations.md#task-continuity-and-memory): Markdown and transcript archive inside `work_root` | [Obsidian](https://obsidian.md/) + [AgentsView](https://github.com/kenn-io/agentsview) |
 
-AMG does not install, bundle, or manage these providers. Leaving `skills_root` empty or `shared_mcp_bin` unset keeps the core workspace server completely self-contained.
+AMG does not install, bundle, or manage these providers. Leaving `skills_root` or `agentgateway_admin_url` empty keeps the core workspace server completely self-contained.
 
 ## Quick start
 
@@ -142,7 +142,8 @@ config.update({
     "token_file": str(token_path),
     "public_url": "http://127.0.0.1:3100",
     "allowed_origins": [],
-    "shared_mcp_bin": "",
+    "agentgateway_admin_url": "",
+    "agentgateway_config_path": "",
     "executable_dirs": [],
 })
 for key in ("work_root", "state_dir", "skills_root"):

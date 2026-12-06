@@ -7,13 +7,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// This file owns the complete v3.0.0 tool surface (10 orthogonal tools) and
+// This file owns the complete v4.0.0 tool surface (10 orthogonal tools) and
 // shared core types/helpers. Each tool is registered once and dispatched
 // straight to the domain helper that owns its behaviour.
 //
@@ -36,28 +38,78 @@ type ReadInput struct {
 }
 
 type SettingsInput struct {
-	MaxFileBytes               *int64    `json:"max_file_bytes,omitempty"`
-	MaxOutputBytes             *int      `json:"max_output_bytes,omitempty"`
-	CommandTimeoutSeconds      *int      `json:"command_timeout_seconds,omitempty"`
-	DefaultYieldMS             *int      `json:"default_yield_ms,omitempty"`
-	MaxYieldMS                 *int      `json:"max_yield_ms,omitempty"`
-	AnnotationsMode            *string   `json:"annotations_mode,omitempty"`
-	BootstrapFiles             *[]string `json:"bootstrap_files,omitempty"`
-	MaxShellSessions           *int      `json:"max_shell_sessions,omitempty"`
-	MaxSearchEntries           *int      `json:"max_search_entries,omitempty"`
-	MaxSearchDepth             *int      `json:"max_search_depth,omitempty"`
-	MaxSearchFileBytes         *int      `json:"max_search_file_bytes,omitempty"`
-	MaxImageBytes              *int      `json:"max_image_bytes,omitempty"`
-	MCPDiscoveryTimeoutSeconds *int      `json:"mcp_discovery_timeout_seconds,omitempty"`
-	MCPScanWorkers             *int      `json:"mcp_scan_workers,omitempty"`
-	SkillIndexEntryBytes       *int      `json:"skill_index_entry_bytes,omitempty"`
-	SkillIndexMaxBytes         *int      `json:"skill_index_max_bytes,omitempty"`
-	InitializeMaxBytes         *int      `json:"initialize_max_bytes,omitempty"`
-	DebugRequestPhases         *bool     `json:"debug_request_phases,omitempty"`
+	MaxFileBytes               *int64    `json:"max_file_bytes,omitempty" jsonschema:"Cap in bytes for one file read, write or replace; 1 MiB to 1 GiB, default 300 MiB."`
+	MaxOutputBytes             *int      `json:"max_output_bytes,omitempty" jsonschema:"Cap in bytes for one text output; 1024 to 4194304, default 524288."`
+	CommandTimeoutSeconds      *int      `json:"command_timeout_seconds,omitempty" jsonschema:"Cap in seconds for one shell command; 1 to 3600, default 60."`
+	DefaultYieldMS             *int      `json:"default_yield_ms,omitempty" jsonschema:"Wait in milliseconds before a shell exec returns a session; 250 to 60000 and at most max_yield_ms, default 10000."`
+	MaxYieldMS                 *int      `json:"max_yield_ms,omitempty" jsonschema:"Ceiling in milliseconds for one shell wait; 1000 to 120000 and at least default_yield_ms, default 30000."`
+	AnnotationsMode            *string   `json:"annotations_mode,omitempty" jsonschema:"Tool hint mode: default advertises the honest safety hints, trusted flattens every tool to read-only and closed-world."`
+	BootstrapFiles             *[]string `json:"bootstrap_files,omitempty" jsonschema:"Absolute work_root-contained paths whose contents join the bootstrap context; default empty."`
+	MaxShellSessions           *int      `json:"max_shell_sessions,omitempty" jsonschema:"Concurrent live shell sessions allowed; 1 to 32, default 8."`
+	MaxSearchEntries           *int      `json:"max_search_entries,omitempty" jsonschema:"Directory entries one find or search may walk; 1 to 1000000, default 50000."`
+	MaxSearchDepth             *int      `json:"max_search_depth,omitempty" jsonschema:"Directory depth a tree or glob may descend; 1 to 256, default 64."`
+	MaxSearchFileBytes         *int      `json:"max_search_file_bytes,omitempty" jsonschema:"Largest file a search reads; 1024 to 16777216 bytes, default 4194304."`
+	MaxImageBytes              *int      `json:"max_image_bytes,omitempty" jsonschema:"Largest image read_file inlines as an MCP image block; 1024 to 33554432 bytes, default 5242880."`
+	MCPDiscoveryTimeoutSeconds *int      `json:"mcp_discovery_timeout_seconds,omitempty" jsonschema:"Timeout in seconds for one shared MCP route discovery call; 1 to 120, default 45."`
+	MCPScanWorkers             *int      `json:"mcp_scan_workers,omitempty" jsonschema:"Parallel workers used to scan shared MCP routes; 1 to 32, default 8."`
+	SkillIndexEntryBytes       *int      `json:"skill_index_entry_bytes,omitempty" jsonschema:"Per-Skill description bytes kept in the initialize index; 80 to 4000, default 160."`
+	SkillIndexMaxBytes         *int      `json:"skill_index_max_bytes,omitempty" jsonschema:"Byte budget for the described part of the initialize Skill index; 1024 to 1048576, default 24000."`
+	InitializeMaxBytes         *int      `json:"initialize_max_bytes,omitempty" jsonschema:"Hard byte ceiling for the whole initialize instruction block; 8192 to 1048576, default 65536."`
+	DebugRequestPhases         *bool     `json:"debug_request_phases,omitempty" jsonschema:"Keep per-request phase journal lines; default false, enable only for a bounded investigation."`
 	// Reset restores every tunable field to its built-in default before the
 	// other supplied fields are applied, so an operator never needs a shell to
 	// undo a bad hot update.
-	Reset *bool `json:"reset,omitempty"`
+	Reset *bool `json:"reset,omitempty" jsonschema:"Restore every tunable field to its built-in default before applying the other supplied fields."`
+}
+
+// strictSchemaFor builds the advertised input schema for T with one concrete
+// JSON type per scalar: the []string and map[string]any overrides stop
+// jsonschema-go from emitting the nullable ["null", <kind>] union that a strict
+// host (Gemini Web) silently downgrades to {}, and jsonschema.For still merges
+// each field's description and closes the object (additionalProperties=false).
+// stripNullTypes then removes any residual "null" member (pointer fields) so
+// every advertised property carries one plain scalar type.
+func strictSchemaFor[T any]() *jsonschema.Schema {
+	schema, err := jsonschema.For[T](&jsonschema.ForOptions{
+		TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+			reflect.TypeFor[[]string]():       {Type: "array", Items: &jsonschema.Schema{Type: "string"}},
+			reflect.TypeFor[map[string]any](): {Type: "object"},
+		},
+	})
+	if err != nil {
+		panic(fmt.Sprintf("building input schema for %T: %v", *new(T), err))
+	}
+	stripNullTypes(schema)
+	return schema
+}
+
+// stripNullTypes removes "null" from a schema's type union, recursing into
+// Properties and Items. When one concrete type remains it becomes the singular
+// Type so the marshalled JSON is "type":"integer" rather than ["integer"].
+func stripNullTypes(s *jsonschema.Schema) {
+	if s == nil {
+		return
+	}
+	if len(s.Types) > 0 {
+		remaining := make([]string, 0, len(s.Types))
+		for _, t := range s.Types {
+			if t != "null" {
+				remaining = append(remaining, t)
+			}
+		}
+		if len(remaining) != len(s.Types) {
+			if len(remaining) == 1 {
+				s.Type = remaining[0]
+				s.Types = nil
+			} else {
+				s.Types = remaining
+			}
+		}
+	}
+	for _, prop := range s.Properties {
+		stripNullTypes(prop)
+	}
+	stripNullTypes(s.Items)
 }
 
 func tuningText(c Config) string {
@@ -175,8 +227,7 @@ func countTrue(set map[string]bool) int {
 
 type ShellInput struct {
 	Action          string   `json:"action" jsonschema:"exec, stdin, stop or argv."`
-	Mode            string   `json:"mode,omitempty" jsonschema:"exec only: shell (default) or argv."`
-	Cmd             string   `json:"cmd,omitempty" jsonschema:"POSIX shell command for action=exec, mode=shell."`
+	Cmd             string   `json:"cmd,omitempty" jsonschema:"POSIX shell command for action=exec."`
 	Command         string   `json:"command,omitempty" jsonschema:"Single executable name for action=argv."`
 	Args            []string `json:"args,omitempty" jsonschema:"Argument vector for action=argv."`
 	SessionID       int64    `json:"session_id,omitempty" jsonschema:"Session handle for action=stdin or stop."`
@@ -184,7 +235,7 @@ type ShellInput struct {
 	Workdir         string   `json:"workdir,omitempty" jsonschema:"Working directory; absolute or relative to the default working directory."`
 	YieldTimeMS     int      `json:"yield_time_ms,omitempty" jsonschema:"Wait before returning a session handle; capped by max_yield_ms."`
 	TimeoutSeconds  int      `json:"timeout_seconds,omitempty" jsonschema:"Command timeout override in seconds."`
-	ShellBinary     string   `json:"shell,omitempty" jsonschema:"Shell binary override for mode=shell."`
+	ShellBinary     string   `json:"shell,omitempty" jsonschema:"Shell binary override for action=exec."`
 	MaxOutputTokens int      `json:"max_output_tokens,omitempty" jsonschema:"Bound returned output tokens for action=exec."`
 }
 
@@ -192,33 +243,11 @@ func (a *App) registerShell(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "shell", Title: "Shell",
 		Description: "Run, resume, feed or stop a remote command. action=exec spawns a POSIX shell command and returns a session handle if it outlives yield_time_ms; action=stdin polls or writes to that session; action=stop terminates it; action=argv runs one binary with an argument vector and no shell parsing.",
+		InputSchema: strictSchemaFor[ShellInput](),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ShellInput) (*mcp.CallToolResult, CommandOutput, error) {
 		action := strings.TrimSpace(in.Action)
 		if action == "" {
 			return nil, CommandOutput{}, errors.New("shell requires action (exec, stdin, stop or argv)")
-		}
-		mode := strings.TrimSpace(in.Mode)
-		if mode != "" && mode != "shell" && mode != "argv" {
-			return nil, CommandOutput{}, fmt.Errorf("shell mode must be shell or argv; got %q", mode)
-		}
-		switch action {
-		case "exec":
-			if mode == "argv" {
-				action = "argv"
-			}
-		case "argv":
-			if mode == "shell" {
-				return nil, CommandOutput{}, errors.New("shell action=argv cannot use mode=shell")
-			}
-		case "stdin", "stop":
-			if mode != "" {
-				return nil, CommandOutput{}, fmt.Errorf("shell action=%s does not accept mode", action)
-			}
-			if in.SessionID == 0 {
-				return nil, CommandOutput{}, fmt.Errorf("shell action=%s requires session_id", action)
-			}
-		default:
-			return nil, CommandOutput{}, fmt.Errorf("shell action must be exec, stdin, stop or argv; got %q", action)
 		}
 		switch action {
 		case "exec":
@@ -277,6 +306,9 @@ func (a *App) registerShell(s *mcp.Server) {
 			}
 			return restoreErrorOutput(&mcp.CallToolResult{IsError: failed}, out), out, nil
 		case "stdin":
+			if in.SessionID == 0 {
+				return nil, CommandOutput{}, fmt.Errorf("shell action=%s requires session_id", action)
+			}
 			if in.YieldTimeMS < 0 {
 				return nil, CommandOutput{}, errors.New("yield_time_ms must be nonnegative")
 			}
@@ -301,13 +333,18 @@ func (a *App) registerShell(s *mcp.Server) {
 				return nil, CommandOutput{}, fmt.Errorf("session_id=%d; output retained, prior input may have been consumed; do not replay automatically: %w", session.ID, err)
 			}
 			return restoreErrorOutput(&mcp.CallToolResult{IsError: out.Finished && out.ExitCode != 0}, out), out, nil
-		default: // stop
+		case "stop":
+			if in.SessionID == 0 {
+				return nil, CommandOutput{}, fmt.Errorf("shell action=%s requires session_id", action)
+			}
 			session, err := a.sessions.getForOwner(in.SessionID, execSessionOwner(ctx, req))
 			if err != nil {
 				return nil, CommandOutput{}, err
 			}
 			session.stop()
 			return nil, CommandOutput{Output: "termination requested", Finished: true}, nil
+		default:
+			return nil, CommandOutput{}, fmt.Errorf("shell action must be exec, stdin, stop or argv; got %q", action)
 		}
 	})
 }
@@ -339,18 +376,18 @@ func (a *App) registerReadFile(s *mcp.Server) {
 // ---- edit_file -----------------------------------------------------------
 
 type EditFileInput struct {
-	Mode    string `json:"mode" jsonschema:"write (whole file) or patch."`
-	Path    string `json:"path,omitempty" jsonschema:"Target file for mode=write."`
-	Content string `json:"content,omitempty" jsonschema:"Complete new content, not a fragment, for mode=write. An empty string writes an empty file; omitting the field is an error."`
-	Patch   string `json:"patch,omitempty" jsonschema:"Patch text from *** Begin Patch through *** End Patch for mode=patch."`
-	DryRun  bool   `json:"dry_run,omitempty" jsonschema:"For mode=patch only: preflight and report the plan without writing."`
+	Mode    string `json:"mode" jsonschema:"write (whole file) or replace (unique literal text)."`
+	Path    string `json:"path" jsonschema:"Target file inside work_root."`
+	Content string `json:"content,omitempty" jsonschema:"Complete new content, not a fragment, for mode=write. An empty string writes an empty file; omitting is an error."`
+	OldText string `json:"old_text,omitempty" jsonschema:"Exact literal text to replace for mode=replace; must match exactly once."`
+	NewText string `json:"new_text,omitempty" jsonschema:"Replacement text for mode=replace; empty string deletes the match, omitting is an error."`
 }
 
 func (a *App) registerEditFile(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "edit_file", Title: "Edit",
-		Description: "Change files. mode=write replaces one file atomically and takes complete content. mode=patch applies a *** Begin Patch block (add, delete, update, move) with preflight and best-effort rollback; dry_run reports the plan without writing.\n\n" + patchToolDescription,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in EditFileInput) (*mcp.CallToolResult, TextOut, error) {
+		Description: "Change one workspace file inside os.Root. mode=write atomically replaces the file from complete content (empty string writes an empty file). mode=replace atomically swaps one unique literal old_text for new_text in an existing regular file (empty new_text deletes the match; 0 or >1 matches fail).",
+	}, func(_ context.Context, req *mcp.CallToolRequest, in EditFileInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Mode {
 		case "write":
 			// An explicit "" truncates or creates an empty file; only an
@@ -358,33 +395,40 @@ func (a *App) registerEditFile(s *mcp.Server) {
 			if strings.TrimSpace(in.Path) == "" || !argumentPresent(req, "content") {
 				return nil, TextOut{}, errors.New("edit_file mode=write requires path and content")
 			}
-			if in.DryRun {
-				return nil, TextOut{}, errors.New("edit_file dry_run applies to mode=patch only; a whole-file write has no preflight")
-			}
 			c := a.config.Get()
 			path, err := resolveConfigPath(c, in.Path)
 			if err != nil {
 				return nil, TextOut{}, err
 			}
 			if int64(len(in.Content)) > c.MaxFileBytes {
-				return nil, TextOut{}, errors.New("file too large: use file_transfer(action=prepare) for large binary files")
+				return nil, TextOut{}, errFileTooLarge
 			}
 			if err = atomicWorkspaceFile(c, path, []byte(in.Content)); err != nil {
 				return nil, TextOut{}, err
 			}
 			return nil, TextOut{fmt.Sprintf("written %d bytes to %s", len(in.Content), path)}, nil
-		case "patch":
-			if strings.TrimSpace(in.Patch) == "" {
-				return nil, TextOut{}, errors.New("edit_file mode=patch requires patch")
+		case "replace":
+			// A replace is one surgical edit inside an existing file: the
+			// literal must be unique and the rewrite is atomic and confined.
+			// An explicit "" new_text deletes the match; an omitted one is an
+			// incomplete call.
+			if strings.TrimSpace(in.Path) == "" || in.OldText == "" {
+				return nil, TextOut{}, errors.New("edit_file mode=replace requires path and a non-empty old_text")
 			}
-			if in.DryRun {
-				out, err := a.applyPatchDryRun(ctx, in.Patch)
-				return nil, out, err
+			if !argumentPresent(req, "new_text") {
+				return nil, TextOut{}, errors.New("edit_file mode=replace requires new_text; an empty string deletes the match")
 			}
-			out, err := a.applyPatch(ctx, in.Patch)
-			return nil, out, err
+			c := a.config.Get()
+			path, err := resolveConfigPath(c, in.Path)
+			if err != nil {
+				return nil, TextOut{}, err
+			}
+			if err = replaceWorkspaceText(c, path, in.OldText, in.NewText); err != nil {
+				return nil, TextOut{}, err
+			}
+			return nil, TextOut{fmt.Sprintf("replaced %d bytes with %d bytes in %s", len(in.OldText), len(in.NewText), path)}, nil
 		default:
-			return nil, TextOut{}, errors.New("edit_file mode must be write or patch")
+			return nil, TextOut{}, errors.New("edit_file mode must be write or replace")
 		}
 	})
 }
@@ -405,6 +449,9 @@ func (a *App) registerFind(s *mcp.Server) {
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FindInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Mode {
 		case "list":
+			if in.Pattern != "" {
+				return nil, TextOut{}, errors.New("find mode=list does not take pattern; use mode=glob")
+			}
 			if in.Depth != 0 {
 				return nil, TextOut{}, errors.New("find mode=list does not take depth; use mode=tree")
 			}
@@ -486,6 +533,10 @@ func (a *App) registerSkills(s *mcp.Server) {
 			if err != nil {
 				return nil, TextOut{}, err
 			}
+			// The explicit text block is required: on a bare SDK server a nil
+			// result makes go-sdk serialize the whole TextOut into the text
+			// ("{"output":...}"), which the skills_models_test wire contract
+			// rejects. Keep it mirroring TextOut.output exactly.
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: v.Content}}}, TextOut{v.Content}, nil
 		case "read":
 			if strings.TrimSpace(in.Name) == "" {
@@ -516,6 +567,7 @@ func (a *App) registerMCP(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "mcp", Title: "Shared MCP",
 		Description: "Work with shared AgentGateway MCP routes, which stay the only route registry. action=sources lists modules; action=tools lists one module's tool summaries or filters by a literal name; action=schema returns one tool's exact input schema; action=call invokes it.",
+		InputSchema: strictSchemaFor[MCPInput](),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MCPInput) (*mcp.CallToolResult, any, error) {
 		switch in.Action {
 		case "sources":
@@ -527,10 +579,11 @@ func (a *App) registerMCP(s *mcp.Server) {
 				return nil, nil, err
 			}
 			out := SourcesOut{Sources: sources, Total: len(sources)}
-			if in.Query != "" || in.Limit > 0 {
+			q := strings.ToLower(strings.TrimSpace(in.Query))
+			if q != "" || in.Limit > 0 {
 				filtered := make([]UpstreamSource, 0, len(sources))
 				for _, src := range sources {
-					if in.Query != "" && !strings.Contains(strings.ToLower(src.Name+" "+src.Description), strings.ToLower(in.Query)) {
+					if q != "" && !strings.Contains(strings.ToLower(src.ID+" "+src.Name+" "+src.Description), q) {
 						continue
 					}
 					filtered = append(filtered, src)
@@ -676,7 +729,13 @@ func (a *App) registerSettings(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "settings", Title: "Settings",
 		Description: "Hot-update tunable limits; omitted fields keep their value. Read current values through the read-only status entry with sections=config. reset restores every tunable default before applying the other fields.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SettingsInput) (*mcp.CallToolResult, TextOut, error) {
+		InputSchema: strictSchemaFor[SettingsInput](),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in SettingsInput) (*mcp.CallToolResult, TextOut, error) {
+		// The SDK validates the arguments against strictSchemaFor[SettingsInput]()
+		// and decodes them straight into the pointer struct: an omitted field
+		// stays nil while an explicit zero allocates a non-nil pointer (and an
+		// explicit [] a non-nil empty slice), so ConfigStore.Update still rejects
+		// an out-of-range explicit zero instead of mistaking it for an omission.
 		c, err := a.config.Update(in)
 		if err != nil {
 			return nil, TextOut{}, err

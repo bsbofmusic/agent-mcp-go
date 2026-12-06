@@ -5,11 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -26,7 +32,6 @@ type UpstreamSource struct {
 	Name        string `json:"name"`
 	URL         string `json:"url"`
 	Description string `json:"description,omitempty"`
-	ToolCount   *int   `json:"toolCount,omitempty"`
 }
 
 type SourcesOut struct {
@@ -39,6 +44,7 @@ type SearchMatch struct {
 	ToolId      string  `json:"toolId"`
 	Name        string  `json:"name"`
 	Description string  `json:"description"`
+	Params      string  `json:"params,omitempty"`
 	Score       float64 `json:"score"`
 }
 
@@ -66,102 +72,318 @@ type GetMCPOut struct {
 	Tool   map[string]any `json:"tool"`
 }
 
-// sharedCall runs one tool on the canonical shared MCP helper binary. The host's
-// AgentGateway routes stay the only route registry: this process keeps no tool
-// index of its own and asks the helper on every discovery.
-func (a *App) sharedCall(ctx context.Context, tool string, args map[string]any) (TextOut, error) {
-	cfg := a.config.Get()
-	exe := cfg.SharedMCPBin
-	if exe == "" {
-		return TextOut{}, errors.New("shared_mcp_bin not configured")
-	}
-	if _, err := os.Stat(exe); err != nil {
-		return TextOut{}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.CommandTimeoutSec)*time.Second)
-	defer cancel()
-	client := mcp.NewClient(&mcp.Implementation{Name: "agent-mcp-go-shared-client", Version: version}, nil)
-	command := exec.Command(exe)
-	command.Env = executionEnvironment(cfg)
-	logRequestPhase(ctx, "helper_connect")
-	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: command}, nil)
-	if err != nil {
-		return TextOut{}, fmt.Errorf("shared MCP client startup: %w", err)
-	}
-	defer func() {
-		logRequestPhase(ctx, "helper_close")
-		_ = session.Close()
-	}()
-	logRequestPhase(ctx, "helper_call")
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
-	if err != nil {
-		return TextOut{}, err
-	}
-	if result.IsError {
-		for _, v := range result.Content {
-			if t, ok := v.(*mcp.TextContent); ok {
-				return TextOut{}, fmt.Errorf("upstream tool: %s", t.Text)
-			}
-		}
-		return TextOut{}, errors.New("shared upstream tool failed")
-	}
-	if result.StructuredContent != nil {
-		b, e := json.Marshal(result.StructuredContent)
-		if e == nil {
-			return TextOut{string(b)}, nil
-		}
-	}
-	for _, v := range result.Content {
-		if t, ok := v.(*mcp.TextContent); ok {
-			return TextOut{t.Text}, nil
-		}
-	}
-	return TextOut{"{}"}, nil
+// routeDiscoveryClient serves both AgentGateway Admin API discovery and the
+// direct Streamable HTTP route calls: no ambient proxy, no redirect following,
+// and no ambient credentials.
+var routeDiscoveryClient = &http.Client{
+	Transport: func() *http.Transport {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		return transport
+	}(),
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-func unpackSharedOutput(out TextOut) ([]byte, error) {
-	var outer struct {
-		Output string `json:"output"`
-	}
-	if json.Unmarshal([]byte(out.Output), &outer) == nil && outer.Output != "" {
-		return []byte(outer.Output), nil
-	}
-	if json.Valid([]byte(out.Output)) {
-		return []byte(out.Output), nil
-	}
-	return nil, errors.New("unexpected shared MCP result envelope")
+const (
+	// maxAdminDumpBytes bounds the config dump: a larger body is rejected
+	// instead of streamed into memory.
+	maxAdminDumpBytes        = 4 << 20
+	gatewayRoutePrefix       = "/mcp/"
+	maxRouteDescriptionRunes = 200
+	agwDescMarker            = "agw-desc:"
+)
+
+// adminDump mirrors the AgentGateway Admin API config dump.
+type adminDump struct {
+	Binds []adminBind `json:"binds"`
 }
 
+type adminMatch struct {
+	Path struct {
+		Exact string `json:"exact"`
+	} `json:"path"`
+}
+
+type adminRoute struct {
+	Name    string       `json:"name"`
+	Matches []adminMatch `json:"matches"`
+}
+
+type adminListener struct {
+	Routes map[string]adminRoute `json:"routes"`
+}
+
+type adminBind struct {
+	Address   string                   `json:"address"`
+	Listeners map[string]adminListener `json:"listeners"`
+}
+
+// unwrapURLError strips the *url.Error wrapper so a loopback endpoint URL never
+// leaks into a user-facing message; the wrapped cause still satisfies
+// errors.Is(context.DeadlineExceeded/Canceled).
+func unwrapURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return ue.Err
+	}
+	return err
+}
+
+// listSources reads the live AgentGateway config dump from its native Admin API
+// and returns the dedicated /mcp/<slug> routes it exposes. The dump is the only
+// route registry: AMG keeps no route index and no tool directory cache.
 func (a *App) listSources(ctx context.Context) ([]UpstreamSource, error) {
 	logRequestPhase(ctx, "route_discovery")
-	v, err := a.sharedCall(ctx, "mcp_list_routes", map[string]any{})
+	cfg := a.config.Get()
+	endpoint := strings.TrimSpace(cfg.AgentGatewayAdminURL)
+	if endpoint == "" {
+		return nil, errors.New("agentgateway_admin_url not configured")
+	}
+	reqCtx, cancel := upstreamContext(ctx, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := unpackSharedOutput(v)
+	req.Header.Set("Accept", "application/json")
+	resp, err := routeDiscoveryClient.Do(req)
 	if err != nil {
-		return nil, err
+		// Unwrap *url.Error first: its Error() text embeds the loopback Admin
+		// URL, which must not leak into a user-facing discovery failure. The
+		// wrapped cause keeps errors.Is(context.DeadlineExceeded/Canceled) true,
+		// and a request whose own context ended is reported as that canonical
+		// context error directly.
+		err = unwrapURLError(err)
+		if reqCtx.Err() != nil {
+			err = reqCtx.Err()
+		}
+		return nil, fmt.Errorf("read AgentGateway runtime config: %w", err)
 	}
-	var data struct {
-		Routes []struct {
-			Name        string `json:"name"`
-			Path        string `json:"path"`
-			URL         string `json:"url"`
-			Description string `json:"description"`
-			ToolCount   *int   `json:"toolCount"`
-		} `json:"routes"`
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		// Status only: an Admin API error body can echo credentials.
+		return nil, fmt.Errorf("AgentGateway runtime config returned HTTP %d", resp.StatusCode)
 	}
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return nil, err
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAdminDumpBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read AgentGateway runtime config: %w", err)
 	}
-	sources := []UpstreamSource{}
-	for _, route := range data.Routes {
-		if route.URL != "" && route.Name != "" {
-			sources = append(sources, UpstreamSource{ID: strings.TrimPrefix(route.Path, "/mcp/"), Name: route.Name, URL: route.URL, Description: route.Description, ToolCount: route.ToolCount})
+	if len(body) > maxAdminDumpBytes {
+		return nil, errors.New("AgentGateway runtime config exceeds the 4 MiB discovery limit")
+	}
+	var dump adminDump
+	if err := json.Unmarshal(body, &dump); err != nil {
+		return nil, fmt.Errorf("decode AgentGateway runtime config: %w", err)
+	}
+	sources := sourcesFromAdminDump(dump)
+	if len(sources) == 0 {
+		return []UpstreamSource{}, nil
+	}
+	applyRouteDescriptions(sources, strings.TrimSpace(cfg.AgentGatewayConfigPath))
+	return sources, nil
+}
+
+// applyRouteDescriptions fills each route's Description from a matching
+// `# agw-desc:` comment. A route without one keeps an empty description, which
+// `omitempty` drops; it is never guessed or fabricated.
+func applyRouteDescriptions(sources []UpstreamSource, configPath string) {
+	descriptions := loadAgwRouteDescriptions(configPath)
+	if len(descriptions) == 0 {
+		return
+	}
+	for i := range sources {
+		source := &sources[i]
+		for _, key := range routeLookupKeys(*source) {
+			if description, ok := descriptions[key]; ok && description != "" {
+				source.Description = description
+				break
+			}
 		}
 	}
+}
+
+// routeLookupKeys returns the candidate names a route may be known by: its
+// runtime name and its /mcp/<slug> slug, with a leading slash trimmed.
+func routeLookupKeys(source UpstreamSource) []string {
+	keys := make([]string, 0, 4)
+	for _, candidate := range []string{strings.TrimSpace(source.Name), source.ID} {
+		if candidate == "" {
+			continue
+		}
+		keys = append(keys, candidate, strings.TrimPrefix(candidate, "/"))
+	}
+	return keys
+}
+
+// sourcesFromAdminDump extracts the dedicated /mcp/<slug> routes a config dump
+// publishes. A wildcard bind is normalized to loopback because "[::]:19090" is
+// not a dialable target.
+func sourcesFromAdminDump(dump adminDump) []UpstreamSource {
+	found := make(map[string]UpstreamSource)
+	for _, bind := range dump.Binds {
+		host, port, err := net.SplitHostPort(bind.Address)
+		if err != nil || port == "" {
+			continue
+		}
+		host = normalizeRouteHost(host)
+		// Iterate listeners and routes in sorted key order so a duplicate
+		// path resolves to the same route on every run, independent of Go's
+		// randomized map iteration.
+		for _, listenerKey := range slices.Sorted(maps.Keys(bind.Listeners)) {
+			listener := bind.Listeners[listenerKey]
+			for _, routeKey := range slices.Sorted(maps.Keys(listener.Routes)) {
+				route := listener.Routes[routeKey]
+				for _, match := range route.Matches {
+					path := strings.TrimSpace(match.Path.Exact)
+					if !strings.HasPrefix(path, gatewayRoutePrefix) {
+						continue
+					}
+					slug := strings.TrimPrefix(path, gatewayRoutePrefix)
+					if slug == "" || strings.Contains(slug, "/") {
+						continue
+					}
+					if _, exists := found[path]; exists {
+						continue
+					}
+					name := strings.TrimSpace(route.Name)
+					if name == "" {
+						name = slug
+					}
+					found[path] = UpstreamSource{
+						ID:   slug,
+						Name: name,
+						URL:  "http://" + net.JoinHostPort(host, port) + path,
+					}
+				}
+			}
+		}
+	}
+	sources := make([]UpstreamSource, 0, len(found))
+	for _, source := range found {
+		sources = append(sources, source)
+	}
 	sort.Slice(sources, func(i, j int) bool { return sources[i].ID < sources[j].ID })
-	return sources, nil
+	return sources
+}
+
+// sortedKeys returns the map keys sorted via the standard library. The named
+// wrapper is kept only for the in-package test helper; production call sites use
+// slices.Sorted(maps.Keys(...)) directly.
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
+}
+
+// normalizeRouteHost maps a wildcard or empty bind address to loopback.
+func normalizeRouteHost(host string) string {
+	switch strings.TrimSpace(host) {
+	case "", "0.0.0.0", "::", "*":
+		return "127.0.0.1"
+	}
+	return strings.TrimSpace(host)
+}
+
+// loadAgwRouteDescriptions reads only the configured AgentGateway YAML and
+// extracts `# agw-desc:` route descriptions. It fails open (nil) on any error.
+// Disposable: delete once upstream agentgateway#4724 lands.
+func loadAgwRouteDescriptions(path string) map[string]string {
+	if path == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if err != nil || len(data) > 1<<20 {
+		return nil
+	}
+	return parseAgwRouteDescriptions(string(data))
+}
+
+// parseAgwRouteDescriptions scans the top-level routes: section. A route takes a
+// `# agw-desc:` comment from the line before its `- name:` entry or inline on
+// it; blank or non-name lines clear a pending comment, quotes around the route
+// are trimmed, and the description is capped at 200 runes.
+func parseAgwRouteDescriptions(text string) map[string]string {
+	descriptions := make(map[string]string)
+	inRoutes, pending := false, ""
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			pending = ""
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			if inRoutes {
+				if desc := agwDescFromComment(trimmed); desc != "" {
+					pending = desc
+				}
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "	") && !strings.HasPrefix(trimmed, "-") {
+			key, _, _ := strings.Cut(trimmed, ":")
+			inRoutes, pending = strings.TrimSpace(key) == "routes", ""
+			continue
+		}
+		if !inRoutes {
+			continue
+		}
+		name, inline := parseAgwRouteEntry(trimmed)
+		description := inline
+		if description == "" {
+			description = pending
+		}
+		pending = ""
+		if name != "" && description != "" {
+			descriptions[name] = description
+		}
+	}
+	return descriptions
+}
+
+// parseAgwRouteEntry parses a `- name: <route>` entry, returning the route name
+// (quotes trimmed) and an inline `# agw-desc:` description when present.
+func parseAgwRouteEntry(trimmed string) (name, inlineDescription string) {
+	rest, ok := strings.CutPrefix(trimmed, "-")
+	if !ok {
+		return "", ""
+	}
+	rest = strings.TrimSpace(rest)
+	if !strings.HasPrefix(rest, "name:") {
+		return "", ""
+	}
+	value := strings.TrimSpace(rest[len("name:"):])
+	// A comment can follow the value on spaces or a tab; take the earliest
+	// one so a tab-separated inline `# agw-desc:` parses the same way.
+	idx := strings.Index(value, " #")
+	if tab := strings.Index(value, "\t#"); tab >= 0 && (idx < 0 || tab < idx) {
+		idx = tab
+	}
+	if idx >= 0 {
+		inlineDescription = agwDescFromComment(value[idx+1:])
+		value = strings.TrimSpace(value[:idx])
+	}
+	return strings.Trim(value, "\"'"), inlineDescription
+}
+
+// agwDescFromComment extracts the text after `# agw-desc:`, capped at 200 runes.
+func agwDescFromComment(comment string) string {
+	idx := strings.Index(comment, agwDescMarker)
+	if idx < 0 {
+		return ""
+	}
+	text := strings.TrimSpace(comment[idx+len(agwDescMarker):])
+	if runes := []rune(text); len(runes) > maxRouteDescriptionRunes {
+		text = strings.TrimSpace(string(runes[:maxRouteDescriptionRunes]))
+	}
+	return text
 }
 
 func selectSource(sources []UpstreamSource, id string) (UpstreamSource, error) {
@@ -191,32 +413,70 @@ func (e *moduleDirectoryError) Error() string {
 }
 func (e *moduleDirectoryError) Unwrap() error { return e.err }
 
-func (a *App) listRouteTools(parent context.Context, source UpstreamSource) ([]json.RawMessage, error) {
+// maxRouteToolPages bounds tools/list pagination so a misbehaving upstream
+// cannot keep the discovery loop alive forever.
+const maxRouteToolPages = 50
+
+// connectUpstreamRoute opens one direct Streamable HTTP client session to a
+// route endpoint, shared by fetchRouteTools and mcpCallTool. It logs the
+// "upstream_connect" phase and returns a cleanup func that logs
+// "upstream_close" and closes the session, so the blocked-stage diagnostics
+// sequence stays identical.
+func (a *App) connectUpstreamRoute(parent, callCtx context.Context, endpoint string) (*mcp.ClientSession, func(), error) {
+	client := mcp.NewClient(&mcp.Implementation{Name: "agent-mcp-go-route-client", Version: version}, nil)
+	logRequestPhase(parent, "upstream_connect")
+	conn, err := client.Connect(callCtx, &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: routeDiscoveryClient, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		if callCtx.Err() != nil {
+			err = callCtx.Err()
+		}
+		return nil, nil, err
+	}
+	cleanup := func() {
+		logRequestPhase(parent, "upstream_close")
+		_ = conn.Close()
+	}
+	return conn, cleanup, nil
+}
+
+// fetchRouteTools reads one route's current tool directory directly over the
+// native Streamable HTTP transport. AgentGateway stays the only route registry
+// (listSources), but a route's own tools and schemas come from that route.
+func (a *App) fetchRouteTools(parent context.Context, source UpstreamSource) ([]*mcp.Tool, error) {
 	cfg := a.config.Get()
-	ctx, cancel := context.WithTimeout(parent, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
+	// An upstream negotiation must not inherit inbound MCP protocol values.
+	ctx, cancel := upstreamContext(parent, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
 	defer cancel()
-	out, err := a.sharedCall(ctx, "mcp_list_tools", map[string]any{"server": source.URL, "timeout_seconds": cfg.MCPDiscoveryTimeoutSec})
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
+	conn, cleanup, err := a.connectUpstreamRoute(parent, ctx, source.URL)
 	if err != nil {
 		return nil, &moduleDirectoryError{err}
 	}
-	raw, err := unpackSharedOutput(out)
-	if err != nil {
-		return nil, &moduleDirectoryError{err}
+	defer cleanup()
+	logRequestPhase(parent, "upstream_list")
+	tools := []*mcp.Tool{}
+	seen := map[string]bool{}
+	cursor := ""
+	for page := 0; page < maxRouteToolPages; page++ {
+		result, err := conn.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
+		if err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			return nil, &moduleDirectoryError{err}
+		}
+		tools = append(tools, result.Tools...)
+		next := result.NextCursor
+		if next == "" || next == cursor || seen[next] {
+			return tools, nil
+		}
+		seen[next] = true
+		cursor = next
 	}
-	var data struct {
-		Tools []json.RawMessage `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return nil, &moduleDirectoryError{err}
-	}
-	return data.Tools, nil
+	return tools, nil
 }
 
 // The fallback inventory belongs only to this request; selected modules skip it.
-func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSource, list func(context.Context, UpstreamSource) ([]json.RawMessage, error)) (SearchMCPOut, error) {
+func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSource, list func(context.Context, UpstreamSource) ([]*mcp.Tool, error)) (SearchMCPOut, error) {
 	if err := parent.Err(); err != nil {
 		return SearchMCPOut{}, err
 	}
@@ -224,7 +484,7 @@ func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSourc
 	defer cancel()
 	type result struct {
 		source  string
-		tools   []json.RawMessage
+		tools   []*mcp.Tool
 		err     error
 		elapsed time.Duration
 	}
@@ -237,13 +497,11 @@ func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSourc
 		go func() {
 			defer wg.Done()
 			for source := range jobs {
-				step, stop := context.WithTimeout(ctx, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
 				start := time.Now()
-				tools, err := list(step, source)
-				if step.Err() != nil {
-					err = step.Err()
+				tools, err := list(ctx, source)
+				if ctx.Err() != nil {
+					err = ctx.Err()
 				}
-				stop()
 				results <- result{source.ID, tools, err, time.Since(start)}
 			}
 		}()
@@ -287,18 +545,211 @@ func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSourc
 	return out, nil
 }
 
-func moduleSummaries(source string, tools []json.RawMessage) []SearchMatch {
+func moduleSummaries(source string, tools []*mcp.Tool) []SearchMatch {
 	matches := []SearchMatch{}
-	for _, raw := range tools {
-		var tool struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
+	for _, tool := range tools {
+		if tool == nil || tool.Name == "" {
+			continue
 		}
-		if json.Unmarshal(raw, &tool) == nil && tool.Name != "" {
-			matches = append(matches, SearchMatch{SourceId: source, ToolId: tool.Name, Name: tool.Name, Description: tool.Description, Score: 1})
-		}
+		matches = append(matches, SearchMatch{SourceId: source, ToolId: tool.Name, Name: tool.Name, Description: tool.Description, Params: parameterSignature(tool.InputSchema), Score: 1})
 	}
 	return matches
+}
+
+// Parameter signature rendering: compact, deterministic, and bounded so a huge
+// schema never bloats a directory summary.
+const (
+	maxSignatureParams = 12
+	maxSignatureChars  = 320
+)
+
+// parameterSignature renders a tool's inputSchema as e.g.
+// "query: string*, limit?: int, domains?: string[]". Required parameters come
+// first, then optional ones, each group sorted by name.
+func parameterSignature(schema any) string {
+	root, ok := schema.(map[string]any)
+	if !ok {
+		return ""
+	}
+	properties, ok := root["properties"].(map[string]any)
+	if !ok || len(properties) == 0 {
+		return ""
+	}
+	required := map[string]bool{}
+	if list, ok := root["required"].([]any); ok {
+		for _, name := range list {
+			if s, ok := name.(string); ok {
+				required[s] = true
+			}
+		}
+	}
+	names := make([]string, 0, len(properties))
+	for name := range properties {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if required[names[i]] != required[names[j]] {
+			return required[names[i]]
+		}
+		return names[i] < names[j]
+	})
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		kind := schemaType(properties[name])
+		if required[name] {
+			parts = append(parts, name+": "+kind+"*")
+			continue
+		}
+		parts = append(parts, name+"?: "+kind)
+	}
+	if len(parts) > maxSignatureParams {
+		parts = parts[:maxSignatureParams]
+	}
+	render := func() string {
+		text := strings.Join(parts, ", ")
+		if hidden := len(names) - len(parts); hidden > 0 {
+			text += fmt.Sprintf(", ... (+%d more; use action=schema)", hidden)
+		}
+		return text
+	}
+	// The cap counts the whole rendered string, truncation notice included.
+	for len(parts) > 1 && len(render()) > maxSignatureChars {
+		parts = parts[:len(parts)-1]
+	}
+	text := render()
+	if len(text) > maxSignatureChars {
+		return ""
+	}
+	return text
+}
+
+// schemaType reduces one JSON Schema property to a short, stable type label.
+func schemaType(property any) string {
+	schema, ok := property.(map[string]any)
+	if !ok {
+		return "any"
+	}
+	hasType := false
+	kinds := make([]string, 0, 4)
+	switch value := schema["type"].(type) {
+	case string:
+		hasType = true
+		kinds = append(kinds, value)
+	case []any:
+		// A nullable union such as ["null","string"] keeps its meaningful half;
+		// a real union such as ["string","integer"] keeps every concrete member.
+		hasType = true
+		for _, item := range value {
+			if s, ok := item.(string); ok {
+				kinds = append(kinds, s)
+			}
+		}
+	}
+	// Drop null and duplicates while keeping the declaration order.
+	seen := make(map[string]bool, len(kinds))
+	concrete := make([]string, 0, len(kinds))
+	for _, kind := range kinds {
+		if kind == "null" || seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		concrete = append(concrete, kind)
+	}
+	if len(concrete) == 1 {
+		return singleSchemaType(schema, concrete[0])
+	}
+	if len(concrete) >= 2 && len(concrete) <= 3 {
+		names := make([]string, 0, len(concrete))
+		for _, kind := range concrete {
+			name, ok := compactTypeName(kind)
+			if !ok {
+				return "any"
+			}
+			names = append(names, name)
+		}
+		return strings.Join(names, "|")
+	}
+	// No concrete type: a small closed string set is still a usable contract.
+	if !hasType {
+		if rendered, ok := smallStringEnumType(schema); ok {
+			return rendered
+		}
+	}
+	return "any"
+}
+
+// singleSchemaType renders one declared type. It delegates the scalar label to
+// compactTypeName, keeps the element suffix on an array, and keeps the closed
+// set on a string, so there is no duplicated per-type switch here.
+func singleSchemaType(schema map[string]any, kind string) string {
+	if kind == "string" {
+		if rendered, ok := smallStringEnumType(schema); ok {
+			return rendered
+		}
+		return "string"
+	}
+	if kind == "array" {
+		if items, ok := schema["items"].(map[string]any); ok {
+			if element := schemaType(items); element != "" && element != "any" {
+				return element + "[]"
+			}
+		}
+		return "array"
+	}
+	if name, ok := compactTypeName(kind); ok {
+		return name
+	}
+	return "any"
+}
+
+// compactTypeName is the union-member spelling: short, and never carries the
+// array element suffix, which would be ambiguous inside "a|b".
+func compactTypeName(kind string) (string, bool) {
+	switch kind {
+	case "string":
+		return "string", true
+	case "integer":
+		return "int", true
+	case "number":
+		return "num", true
+	case "boolean":
+		return "bool", true
+	case "object":
+		return "object", true
+	case "array":
+		return "array", true
+	}
+	return "", false
+}
+
+// smallStringEnumType renders a compact closed string set, e.g.
+// "string(fast|safe)", in one scan over the enum. The bool is false when the
+// enum is absent or not worth rendering.
+func smallStringEnumType(schema map[string]any) (string, bool) {
+	values, ok := schema["enum"].([]any)
+	if !ok || len(values) == 0 || len(values) > 4 {
+		return "", false
+	}
+	names := make([]string, 0, len(values))
+	for _, value := range values {
+		s, ok := value.(string)
+		if !ok || s == "" || len(s) > 16 {
+			return "", false
+		}
+		names = append(names, s)
+	}
+	return "string(" + strings.Join(names, "|") + ")", true
+}
+
+// resolveRouteSource lists the live routes and selects the one matching sourceID
+// under the request context. It is shared by searchRouteTools, mcpToolSchema and
+// mcpCallTool so the discovery-plus-select plumbing lives in one place.
+func (a *App) resolveRouteSource(ctx context.Context, sourceID string) (UpstreamSource, error) {
+	sources, err := a.listSources(ctx)
+	if err != nil {
+		return UpstreamSource{}, err
+	}
+	return selectSource(sources, sourceID)
 }
 
 func (a *App) searchRouteTools(ctx context.Context, in SearchMCPInput) (SearchMCPOut, error) {
@@ -310,24 +761,24 @@ func (a *App) searchRouteTools(ctx context.Context, in SearchMCPInput) (SearchMC
 	if in.Limit < 0 {
 		return SearchMCPOut{}, errors.New("limit must be nonnegative")
 	}
-	sources, err := a.listSources(ctx)
-	if err != nil {
-		return SearchMCPOut{}, err
-	}
 	out := SearchMCPOut{Matches: []SearchMatch{}}
 	if in.Source != "" {
-		source, err := selectSource(sources, in.Source)
+		source, err := a.resolveRouteSource(ctx, in.Source)
 		if err != nil {
 			return SearchMCPOut{}, err
 		}
-		tools, err := a.listRouteTools(ctx, source)
+		tools, err := a.fetchRouteTools(ctx, source)
 		if err != nil {
 			return SearchMCPOut{}, err
 		}
 		out.Matches = moduleSummaries(source.ID, tools)
 	} else {
+		sources, err := a.listSources(ctx)
+		if err != nil {
+			return SearchMCPOut{}, err
+		}
 		logRequestPhase(ctx, "module_scan")
-		out, err = scanModuleTools(withoutRequestTrace(ctx), cfg, sources, a.listRouteTools)
+		out, err = scanModuleTools(withoutRequestTrace(ctx), cfg, sources, a.fetchRouteTools)
 		if err != nil {
 			return SearchMCPOut{}, err
 		}
@@ -349,17 +800,12 @@ func (a *App) searchRouteTools(ctx context.Context, in SearchMCPInput) (SearchMC
 		matches = matches[:in.Limit]
 	}
 	out.Matches, out.Query, out.Source = matches, in.Query, in.Source
-	out.Hint = "Fresh canonical helper summaries, ordered by source/name; score=1 is compatibility only. Query is a literal name/description filter. Select a module before listing tools; use mcp(action=schema) for an exact upstream schema. Every listing is read fresh; no directory cache is retained."
+	out.Hint = "Call directly if params suffice, or use mcp(action=schema) for the full inputSchema."
 	return out, nil
 }
 
-func hasExactToolSchema(raw json.RawMessage) bool {
-	var tool struct {
-		InputSchema map[string]json.RawMessage `json:"inputSchema"`
-	}
-	return json.Unmarshal(raw, &tool) == nil && tool.InputSchema != nil
-}
-
+// decodedTool keeps every upstream field (inputSchema, annotations, _meta,
+// outputSchema, title, ...) instead of projecting a lossy subset.
 func decodedTool(raw json.RawMessage) (map[string]any, error) {
 	var tool map[string]any
 	if err := json.Unmarshal(raw, &tool); err != nil {
@@ -369,25 +815,6 @@ func decodedTool(raw json.RawMessage) (map[string]any, error) {
 		return nil, errors.New("upstream schema is not a JSON object")
 	}
 	return tool, nil
-}
-
-func exactModuleTool(raw json.RawMessage, name string) (map[string]any, error) {
-	var data struct {
-		Tools []json.RawMessage `json:"tools"`
-		Tool  json.RawMessage   `json:"tool"`
-	}
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return nil, err
-	}
-	for _, candidate := range append(append(data.Tools, data.Tool), raw) {
-		var identity struct {
-			Name string `json:"name"`
-		}
-		if json.Unmarshal(candidate, &identity) == nil && identity.Name == name && hasExactToolSchema(candidate) {
-			return decodedTool(candidate)
-		}
-	}
-	return nil, errors.New("tool schema not found in selected source")
 }
 
 // An upstream call negotiates its own version, without inbound MCP values.
@@ -401,72 +828,73 @@ func upstreamContext(parent context.Context, timeout time.Duration) (context.Con
 	return ctx, func() { stop(); cancel() }
 }
 
-// mcpToolSchema returns one upstream tool's exact current schema. The helper
-// answers with the raw tools list for one module; the caller selects the single
-// matching entry instead of trusting a cached directory.
+// mcpToolSchema returns one upstream tool's exact current schema, read directly
+// from that route instead of from a cached directory or a helper subprocess.
 func (a *App) mcpToolSchema(ctx context.Context, sourceID, tool string) (*mcp.CallToolResult, GetMCPOut, error) {
 	if tool == "" {
 		return nil, GetMCPOut{}, errors.New("tool is required")
 	}
-	cfg := a.config.Get()
-	sources, err := a.listSources(ctx)
+	source, err := a.resolveRouteSource(ctx, sourceID)
 	if err != nil {
 		return nil, GetMCPOut{}, err
 	}
-	source, err := selectSource(sources, sourceID)
+	tools, err := a.fetchRouteTools(ctx, source)
 	if err != nil {
 		return nil, GetMCPOut{}, err
 	}
-	step, cancel := context.WithTimeout(ctx, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
-	defer cancel()
-	out, err := a.sharedCall(step, "mcp_list_tools", map[string]any{"server": source.URL, "tool_name": tool, "timeout_seconds": cfg.MCPDiscoveryTimeoutSec})
-	if err != nil {
-		return nil, GetMCPOut{}, err
+	for _, candidate := range tools {
+		if candidate == nil || candidate.Name != tool || candidate.InputSchema == nil {
+			continue
+		}
+		raw, err := json.Marshal(candidate)
+		if err != nil {
+			return nil, GetMCPOut{}, err
+		}
+		found, err := decodedTool(raw)
+		if err != nil {
+			return nil, GetMCPOut{}, err
+		}
+		return nil, GetMCPOut{Source: source, Tool: found}, nil
 	}
-	raw, err := unpackSharedOutput(out)
-	if err != nil {
-		return nil, GetMCPOut{}, err
-	}
-	found, err := exactModuleTool(raw, tool)
-	if err != nil {
-		return nil, GetMCPOut{}, err
-	}
-	return nil, GetMCPOut{Source: source, Tool: found}, nil
+	return nil, GetMCPOut{}, errors.New("tool schema not found in selected source")
 }
 
 // mcpCallTool invokes one upstream tool directly with the official Go SDK, so
 // native MCP content blocks (images, resources) and structured results survive
 // the hop instead of being flattened to text.
 func (a *App) mcpCallTool(ctx context.Context, sourceID, tool string, args map[string]any) (*mcp.CallToolResult, any, error) {
-	cfg := a.config.Get()
-	sources, err := a.listSources(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	src, err := selectSource(sources, sourceID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if tool == "" {
+	if strings.TrimSpace(tool) == "" {
 		return nil, nil, errors.New("tool is required")
 	}
+	src, err := a.resolveRouteSource(ctx, sourceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg := a.config.Get()
 	// Inbound values would reuse the outer protocol header during a fallback.
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 	callCtx, cancel := upstreamContext(ctx, time.Duration(cfg.CommandTimeoutSec)*time.Second)
 	defer cancel()
-	client := mcp.NewClient(&mcp.Implementation{Name: "agent-mcp-go-route-client", Version: version}, nil)
-	logRequestPhase(ctx, "upstream_connect")
-	conn, err := client.Connect(callCtx, &mcp.StreamableClientTransport{Endpoint: src.URL, DisableStandaloneSSE: true}, nil)
+	conn, cleanup, err := a.connectUpstreamRoute(ctx, callCtx, src.URL)
 	if err != nil {
+		// A loopback endpoint URL inside the *url.Error must never leak.
+		err = unwrapURLError(err)
+		if callCtx.Err() != nil {
+			err = callCtx.Err()
+		}
 		return nil, nil, err
 	}
-	defer func() {
-		logRequestPhase(ctx, "upstream_close")
-		_ = conn.Close()
-	}()
+	defer cleanup()
 	logRequestPhase(ctx, "upstream_call")
 	v, err := conn.CallTool(callCtx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		if callCtx.Err() != nil {
+			err = callCtx.Err()
+		} else {
+			err = unwrapURLError(err)
+		}
+	}
 	return v, nil, err
 }

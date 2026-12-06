@@ -23,7 +23,8 @@ type Config struct {
 	TokenFile              string        `json:"token_file"`
 	PublicURL              string        `json:"public_url"`
 	AllowedOrigins         []string      `json:"allowed_origins,omitempty"`
-	SharedMCPBin           string        `json:"shared_mcp_bin"`
+	AgentGatewayAdminURL   string        `json:"agentgateway_admin_url,omitempty"`
+	AgentGatewayConfigPath string        `json:"agentgateway_config_path,omitempty"`
 	ExecutableDirs         []string      `json:"executable_dirs,omitempty"`
 	BootstrapFiles         []string      `json:"bootstrap_files,omitempty"`
 	AnnotationsMode        string        `json:"annotations_mode,omitempty"`
@@ -232,6 +233,44 @@ func (c *Config) normalizeAndValidateDynamicFields() error {
 	return nil
 }
 
+// normalizeAndValidateAgentGateway validates the two optional AgentGateway
+// coordinates. Route discovery reads the Admin API URL and the operator's
+// config path only when they are set, so an empty value keeps shared MCP
+// clearly unconfigured rather than guessing a host or a home directory.
+func (c *Config) normalizeAndValidateAgentGateway() error {
+	adminURL := strings.TrimSpace(c.AgentGatewayAdminURL)
+	if adminURL != "" {
+		if strings.ContainsRune(adminURL, 0) {
+			return errors.New("agentgateway_admin_url must not contain NUL")
+		}
+		u, err := url.Parse(adminURL)
+		if err != nil {
+			return fmt.Errorf("agentgateway_admin_url must be a valid URL: %w", err)
+		}
+		if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
+			return errors.New("agentgateway_admin_url must use http:// or https://")
+		}
+		if u.Host == "" {
+			return errors.New("agentgateway_admin_url must include a host")
+		}
+		if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+			return errors.New("agentgateway_admin_url must not contain credentials, query, or fragment")
+		}
+	}
+	configPath := strings.TrimSpace(c.AgentGatewayConfigPath)
+	if configPath != "" {
+		if strings.ContainsRune(configPath, 0) {
+			return errors.New("agentgateway_config_path must not contain NUL")
+		}
+		if !filepath.IsAbs(configPath) {
+			return errors.New("agentgateway_config_path must be an absolute path")
+		}
+	}
+	c.AgentGatewayAdminURL = adminURL
+	c.AgentGatewayConfigPath = configPath
+	return nil
+}
+
 func readConfig(path string) (Config, error) {
 	c := (Config{}).withTuningDefaults()
 	b, err := os.ReadFile(path)
@@ -274,6 +313,9 @@ func readConfig(path string) (Config, error) {
 		}
 	}
 	if err := c.normalizeAndValidateDynamicFields(); err != nil {
+		return c, err
+	}
+	if err := c.normalizeAndValidateAgentGateway(); err != nil {
 		return c, err
 	}
 	origins, err := normalizeAllowedOrigins(c.AllowedOrigins)
@@ -369,6 +411,12 @@ func cloneConfigSlices(c Config) Config {
 	out.BootstrapFiles = append([]string(nil), c.BootstrapFiles...)
 	if c.ExecutableDirs != nil {
 		out.ExecutableDirs = append([]string(nil), c.ExecutableDirs...)
+	}
+	if c.DebugRequestPhases != nil {
+		// A caller must not be able to alias the stored pointer and mutate the
+		// live config through it, so each read gets its own copy.
+		v := *c.DebugRequestPhases
+		out.DebugRequestPhases = &v
 	}
 	return out
 }
@@ -483,7 +531,8 @@ func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
 		fresh := (Config{}).withTuningDefaults()
 		fresh.Listen, fresh.WorkRoot, fresh.DefaultWorkdir = next.Listen, next.WorkRoot, next.DefaultWorkdir
 		fresh.SkillsRoot, fresh.StateDir, fresh.TokenFile = next.SkillsRoot, next.StateDir, next.TokenFile
-		fresh.PublicURL, fresh.SharedMCPBin = next.PublicURL, next.SharedMCPBin
+		fresh.PublicURL = next.PublicURL
+		fresh.AgentGatewayAdminURL, fresh.AgentGatewayConfigPath = next.AgentGatewayAdminURL, next.AgentGatewayConfigPath
 		fresh.AllowedOrigins, fresh.ExecutableDirs = next.AllowedOrigins, next.ExecutableDirs
 		fresh.OAuth, fresh.Ignore = next.OAuth, next.Ignore
 		next = fresh
@@ -540,7 +589,10 @@ func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
 		next.InitializeMaxBytes = *in.InitializeMaxBytes
 	}
 	if in.DebugRequestPhases != nil {
-		next.DebugRequestPhases = in.DebugRequestPhases
+		// Copy the value, never alias the caller's pointer, so a later mutation
+		// of the caller's bool cannot reach the stored config.
+		v := *in.DebugRequestPhases
+		next.DebugRequestPhases = &v
 	}
 	if err := next.normalizeAndValidateDynamicFields(); err != nil {
 		return Config{}, err

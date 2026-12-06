@@ -343,11 +343,6 @@ func (a *App) listCanonicalSkillsPageWithConfig(c Config, filter string, limit i
 	return listed, nil
 }
 
-func (a *App) listCanonicalSkillsFull(filter string) (SkillListOut, error) {
-	c := a.config.Get()
-	return a.listCanonicalSkillsFullWithConfig(c, filter)
-}
-
 func (a *App) listCanonicalSkillsFullWithConfig(c Config, filter string) (SkillListOut, error) {
 	root := c.SkillsRoot
 	if root == "" {

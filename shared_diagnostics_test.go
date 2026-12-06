@@ -125,7 +125,7 @@ func TestSharedDiagnosticsBlockedNativeStages(t *testing.T) {
 				}
 				phases = append(phases, phase)
 			}
-			want := []string{"received", "route_discovery", "helper_connect", "helper_call", "helper_close", "upstream_connect", "upstream_call", "upstream_close", "finished"}
+			want := []string{"received", "route_discovery", "upstream_connect", "upstream_call", "upstream_close", "finished"}
 			if !reflect.DeepEqual(phases, want) || slowCount != 1 || lists.Load() != 0 {
 				t.Fatalf("call lifecycle changed: phases=%v slow=%d lists=%d", phases, slowCount, lists.Load())
 			}
@@ -137,8 +137,8 @@ func TestSharedDiagnosticsBlockedNativeStages(t *testing.T) {
 }
 
 func TestSharedDiagnosticsFallbackWorkersDoNotOverwriteScan(t *testing.T) {
-	const endpoint = "http://PRIVATE_ENDPOINT.invalid"
-	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "PRIVATE_SOURCE", "path": "/mcp/PRIVATE_SOURCE", "url": endpoint}}, Tools: map[string][]map[string]any{endpoint: {{"name": "echo", "description": "fixture"}}}})
+	upstream := newRouteUpstream(t, routeTool("echo", "fixture"))
+	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "PRIVATE_SOURCE", "path": "/mcp/PRIVATE_SOURCE", "url": upstream.url()}}})
 	// The fixture store has no config path to persist to, so the phase switch is
 	// set directly instead of through Update.
 	f.app.config.cfg.DebugRequestPhases = testPointer(true)
@@ -161,10 +161,17 @@ func TestSharedDiagnosticsFallbackWorkersDoNotOverwriteScan(t *testing.T) {
 			t.Fatalf("parallel worker overwrote parent stage: %v", entry)
 		}
 	}
+	// Only the parent request carries phase lines; worker contexts are stripped.
+	for _, entry := range entries {
+		switch entry["phase"] {
+		case "upstream_connect", "upstream_list", "upstream_close":
+			t.Fatalf("worker phase leaked into the parent trace: %v", entry)
+		}
+	}
 	if !seenScan || entries[len(entries)-1]["stage"] != "module_scan" {
 		t.Fatal("scan stage missing")
 	}
-	if strings.Contains(buffer.text(), "PRIVATE_") {
+	if strings.Contains(buffer.text(), "PRIVATE_") || strings.Contains(buffer.text(), upstream.url()) {
 		t.Fatal("fallback metadata leaked")
 	}
 }

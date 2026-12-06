@@ -305,12 +305,14 @@ func TestDynamicSearchBeyondLegacyLimits(t *testing.T) {
 }
 
 func TestDynamicMCPModuleFullInventory(t *testing.T) {
-	const url = "http://fixture.invalid"
-	tools := make([]map[string]any, 75)
+	// A 40-tool page forces several tools/list pages, so the full inventory also
+	// proves cursor pagination against a real route.
+	tools := make([]*mcp.Tool, 75)
 	for i := range tools {
-		tools[i] = map[string]any{"name": fmt.Sprintf("tool_%03d", i), "description": "source capability"}
+		tools[i] = routeTool(fmt.Sprintf("tool_%03d", i), "source capability")
 	}
-	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "fixture", "path": "/mcp/fixture", "url": url, "description": "unique module capability"}}, Tools: map[string][]map[string]any{url: tools}})
+	upstream := newRouteUpstreamOptions(t, 40, nil, tools...)
+	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"name": "fixture", "path": "/mcp/fixture", "url": upstream.url(), "description": "unique module capability"}}})
 	for _, limit := range []int{0, 60, 100} {
 		got, err := f.app.searchRouteTools(context.Background(), SearchMCPInput{Source: "fixture", Limit: limit})
 		want := 75

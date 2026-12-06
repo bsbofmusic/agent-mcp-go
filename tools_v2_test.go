@@ -202,9 +202,9 @@ func TestV2InputSchemasAreStrict(t *testing.T) {
 		required   []string
 		properties []string
 	}{
-		{"shell", []string{"action"}, []string{"action", "mode", "cmd", "command", "args", "session_id", "chars", "workdir", "yield_time_ms", "timeout_seconds", "shell", "max_output_tokens"}},
+		{"shell", []string{"action"}, []string{"action", "cmd", "command", "args", "session_id", "chars", "workdir", "yield_time_ms", "timeout_seconds", "shell", "max_output_tokens"}},
 		{"read_file", []string{"path"}, []string{"path", "offset", "limit"}},
-		{"edit_file", []string{"mode"}, []string{"mode", "path", "content", "patch", "dry_run"}},
+		{"edit_file", []string{"mode", "path"}, []string{"mode", "path", "content", "old_text", "new_text"}},
 		{"find", []string{"mode"}, []string{"mode", "path", "pattern", "depth"}},
 		{"search", []string{"pattern"}, []string{"pattern", "path", "include", "context", "files_only", "ignore_case", "max_results"}},
 		{"skills", []string{"action"}, []string{"action", "search", "limit", "compact", "name", "resource", "offset", "max_lines"}},
@@ -382,16 +382,16 @@ func TestV2CrossActionFieldsAreAccepted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	// mode=write ignores a patch body it was also given.
+	// mode=write ignores the replace fields it was also given.
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{
 		"mode": "write", "path": "cross.txt", "content": "x",
-		"patch": "*** Begin Patch\n*** Add File: ignored.txt\n+y\n*** End Patch",
+		"old_text": "ignored", "new_text": "ignored",
 	}})
 	if err != nil || res.IsError {
 		t.Fatalf("cross-action field rejected: %v %s", err, toolText(res))
 	}
-	if _, err := os.Stat(filepath.Join(app.config.Get().WorkRoot, "ignored.txt")); err == nil {
-		t.Fatal("mode=write applied the patch body it was handed")
+	if body, err := os.ReadFile(filepath.Join(app.config.Get().WorkRoot, "cross.txt")); err != nil || string(body) != "x" {
+		t.Fatalf("mode=write did not write the content verbatim: %q err=%v", body, err)
 	}
 	// A field that genuinely belongs to another mode is rejected by the handler,
 	// not silently dropped: list takes no depth.
@@ -420,10 +420,13 @@ func TestV2IncompleteCallsFail(t *testing.T) {
 		{"shell", map[string]any{"action": "stop"}, "requires session_id"},
 		{"shell", map[string]any{"action": "sideways"}, "must be exec, stdin, stop or argv"},
 		{"read_file", map[string]any{}, "path"},
-		{"edit_file", map[string]any{"mode": "write"}, "requires path and content"},
-		{"edit_file", map[string]any{"mode": "patch"}, "requires patch"},
-		{"edit_file", map[string]any{"mode": "write", "path": "a.txt", "content": "x", "dry_run": true}, "dry_run applies to mode=patch only"},
-		{"edit_file", map[string]any{"mode": "append"}, "mode must be write or patch"},
+		{"edit_file", map[string]any{"mode": "write"}, "path"},
+		{"edit_file", map[string]any{"mode": "write", "path": "a.txt"}, "requires path and content"},
+		{"edit_file", map[string]any{"mode": "replace", "path": "a.txt", "new_text": "x"}, "requires path and a non-empty old_text"},
+		{"edit_file", map[string]any{"mode": "patch", "path": "a.txt"}, "mode must be write or replace"},
+		{"edit_file", map[string]any{"mode": "append", "path": "a.txt"}, "mode must be write or replace"},
+		{"edit_file", map[string]any{"mode": "write", "path": "a.txt", "content": "x", "dry_run": true}, "additional properties"},
+		{"edit_file", map[string]any{"mode": "write", "path": "a.txt", "content": "x", "patch": "x"}, "additional properties"},
 		{"find", map[string]any{"mode": "glob"}, "requires pattern"},
 		{"find", map[string]any{"mode": "watch"}, "mode must be list, tree or glob"},
 		{"search", map[string]any{}, "pattern"},
@@ -475,16 +478,16 @@ func TestV2CallEndToEnd(t *testing.T) {
 	if !strings.Contains(hit, "e2e.txt") {
 		t.Fatalf("search did not match: %q", hit)
 	}
-	// A patch dry run must report the plan without creating the file.
-	dry := handoverOK(t, ctx, session, "edit_file", map[string]any{
-		"mode": "patch", "dry_run": true,
-		"patch": "*** Begin Patch\n*** Add File: dry.txt\n+payload\n*** End Patch",
+	// mode=replace swaps one unique literal in place and reports the byte swap.
+	swapped := handoverOK(t, ctx, session, "edit_file", map[string]any{
+		"mode": "replace", "path": "e2e.txt", "old_text": "hello", "new_text": "HELLO",
 	}, "")
-	if !strings.Contains(dry, "dry run") || !strings.Contains(dry, "dry.txt") {
-		t.Fatalf("dry run did not report the plan: %q", dry)
+	if !strings.Contains(swapped, "replaced 5 bytes with 5 bytes") {
+		t.Fatalf("replace did not report the swap: %q", swapped)
 	}
-	if _, err := os.Stat(filepath.Join(app.config.Get().WorkRoot, "dry.txt")); err == nil {
-		t.Fatal("dry run wrote the file")
+	read = handoverOK(t, ctx, session, "read_file", map[string]any{"path": "e2e.txt"}, "")
+	if !strings.Contains(read, "HELLO") || strings.Contains(read, "hello") {
+		t.Fatalf("replace did not rewrite the match: %q", read)
 	}
 	// Configuration reads through brief and writes through settings.
 	config := handoverOK(t, ctx, session, "brief", map[string]any{"sections": "config"}, "")
@@ -503,40 +506,6 @@ func TestV2CallEndToEnd(t *testing.T) {
 	}
 	if !res.IsError {
 		t.Fatal("invalid action was accepted")
-	}
-}
-
-// TestV2DryRunPatchOfUpdateKeepsTarget proves the dry run validates context
-// matches, so a wrong patch fails in preflight instead of at commit time.
-func TestV2DryRunPatchOfUpdateKeepsTarget(t *testing.T) {
-	app, srv, token := testApp(t)
-	root := app.config.Get().WorkRoot
-	if err := os.WriteFile(filepath.Join(root, "target.txt"), []byte("alpha\nbeta\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	session := handoverHTTPClient(t, context.Background(), app, srv, token, "/mcp")
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	good := handoverOK(t, ctx, session, "edit_file", map[string]any{
-		"mode": "patch", "dry_run": true,
-		"patch": "*** Begin Patch\n*** Update File: target.txt\n@@\n alpha\n-beta\n+BETA\n*** End Patch",
-	}, "")
-	if !strings.Contains(good, "dry run") {
-		t.Fatalf("valid dry run failed: %q", good)
-	}
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{
-		"mode": "patch", "dry_run": true,
-		"patch": "*** Begin Patch\n*** Update File: target.txt\n@@\n gamma\n*** End Patch",
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.IsError {
-		t.Fatal("dry run accepted a patch whose context does not match")
-	}
-	if body, _ := os.ReadFile(filepath.Join(root, "target.txt")); string(body) != "alpha\nbeta\n" {
-		t.Fatalf("dry run modified the target: %q", body)
 	}
 }
 
@@ -581,14 +550,14 @@ func TestV2ErrorsSurfaceAsToolErrors(t *testing.T) {
 	session := handoverHTTPClient(t, context.Background(), app, srv, token, "/mcp/stateless")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{"mode": "patch"}})
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "edit_file", Arguments: map[string]any{"mode": "patch", "path": "a.txt"}})
 	if err != nil {
 		t.Fatalf("transport error: %v", err)
 	}
 	if !res.IsError {
-		t.Fatal("missing patch text was accepted")
+		t.Fatal("mode=patch was accepted")
 	}
-	if !strings.Contains(toolText(res), "requires patch") {
+	if !strings.Contains(toolText(res), "mode must be write or replace") {
 		t.Errorf("error text is not actionable: %q", toolText(res))
 	}
 }

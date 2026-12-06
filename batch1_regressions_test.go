@@ -132,62 +132,6 @@ func TestBatch1ChunkedUploadExtendsExpiryAndCleansExpired(t *testing.T) {
 	}
 }
 
-func TestBatch1PatchMoveRollbackRemovesDestinationWhenSourceChanged(t *testing.T) {
-	root := t.TempDir()
-	workRoot, err := os.OpenRoot(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer workRoot.Close()
-
-	srcPath := filepath.Join(root, "src.txt")
-	dstPath := filepath.Join(root, "dst.txt")
-	if err := os.WriteFile(srcPath, []byte("original\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	srcRef := &patchFileRef{root: workRoot, name: "src.txt"}
-	dstRef := &patchFileRef{root: workRoot, name: "dst.txt"}
-	origSnap, err := snapshotPatchFile(srcRef, maxPatchWorkingBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dstPath, []byte("moved\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	committedSnap, err := snapshotPatchFile(dstRef, maxPatchWorkingBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Simulate concurrent modification of source after destination was written
-	// but before source removal succeeded (sourceRemoved == false).
-	if err := os.WriteFile(srcPath, []byte("concurrently modified\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	ch := &stagedChange{
-		kind:          "update",
-		path:          srcPath,
-		moveTo:        dstPath,
-		source:        srcRef,
-		destination:   dstRef,
-		original:      origSnap,
-		committed:     committedSnap,
-		wrote:         true,
-		sourceRemoved: false,
-	}
-	if err := rollbackPatchChange(ch); err != nil {
-		t.Fatalf("rollbackPatchChange failed: %v", err)
-	}
-	if _, err := os.Stat(dstPath); !os.IsNotExist(err) {
-		t.Fatalf("expected destination to be removed on rollback, got err=%v", err)
-	}
-	gotSrc, err := os.ReadFile(srcPath)
-	if err != nil || string(gotSrc) != "concurrently modified\n" {
-		t.Fatalf("source should remain untouched: %q err=%v", gotSrc, err)
-	}
-}
-
 func TestBatch1SkillsTopLevelSymlinkRefusedAndPageBounded(t *testing.T) {
 	outside := t.TempDir()
 	secretFile := filepath.Join(outside, "SKILL.md")
@@ -446,6 +390,8 @@ func TestBatch1ShellArgvStructuredAndValidation(t *testing.T) {
 	assertContractOutput(t, cs, "shell", res)
 
 	// Invalid mode / negative timeout / overflowing timeout must fail cleanly.
+	// mode is no longer a shell field at all: the input schema closes the
+	// property set, so these three are rejected before the handler runs.
 	for _, args := range []map[string]any{
 		{"action": "exec", "cmd": "true", "mode": "bogus"},
 		{"action": "argv", "command": "true", "mode": "shell"},
@@ -550,12 +496,5 @@ func TestBatch1OAuthTokenResourceValidation(t *testing.T) {
 	_ = json.NewDecoder(resp3.Body).Decode(&errBody3)
 	if resp3.StatusCode != http.StatusBadRequest || errBody3["error"] != "invalid_target" {
 		t.Fatalf("disallowed refresh resource = %d %v, want 400 invalid_target", resp3.StatusCode, errBody3)
-	}
-}
-
-func TestBatch1ApplyPatchRejectsTrailingContent(t *testing.T) {
-	patch := "*** Begin Patch\n*** Add File: a.txt\n+hello\n*** End Patch\n*** Add File: b.txt\n+sneaky\n*** End Patch"
-	if _, err := readPatch(patch); err == nil {
-		t.Fatal("expected readPatch to reject trailing content after first *** End Patch")
 	}
 }

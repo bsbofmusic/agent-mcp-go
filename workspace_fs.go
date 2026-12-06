@@ -3,11 +3,19 @@ package main
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 )
+
+// errFileTooLarge is the shared rejection for a read or rewrite that exceeds
+// max_file_bytes. It is returned from both the edit_file write path and the
+// replaceWorkspaceText read-modify-write path so the wording stays identical.
+var errFileTooLarge = errors.New("file too large: use file_transfer(action=prepare) for large binary files")
 
 // workspaceRelativePath validates lexical containment before any filesystem IO.
 // os.Root then enforces containment while resolving symlinks, including races.
@@ -152,5 +160,113 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 		return err
 	}
 	defer parent.Remove(staged)
+	return parent.Rename(staged, name)
+}
+
+// sameRegularFileSnapshot reports whether a and b describe the same regular
+// file with identical mode, size and mtime. It is the shared identity check the
+// replace path uses both after the read and immediately before the rename, so a
+// swapped, resized, chmod-ed, re-touched or deleted leaf is refused.
+func sameRegularFileSnapshot(a, b os.FileInfo) bool {
+	return a.Mode().IsRegular() && b.Mode().IsRegular() && os.SameFile(a, b) &&
+		a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// replaceWorkspaceText performs one literal replacement inside an existing
+// file. The parent directory is pinned once and the leaf is opened through it
+// and validated as a regular file after the open, so a symlink is never
+// followed out of work_root, a FIFO cannot block the read, and a parent
+// symlink swapped after validation cannot redirect the rewrite. The staged
+// file is renamed over the leaf only after a last-moment identity re-check,
+// so a concurrent replacement is refused instead of clobbered, and
+// parent.Remove(staged) cleans up without resurrecting a deleted file.
+func replaceWorkspaceText(c Config, path, oldText, newText string) error {
+	root, rel, err := openWorkspaceRoot(c, path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	directory, name := filepath.Dir(rel), filepath.Base(rel)
+	parent, err := root.OpenRoot(directory)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("edit_file mode=replace: %s does not exist", path)
+		}
+		return err
+	}
+	defer parent.Close()
+	info, err := parent.Lstat(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("edit_file mode=replace: %s does not exist", path)
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("edit_file mode=replace: %s is not a regular file", path)
+	}
+	if info.Size() > c.MaxFileBytes {
+		return errFileTooLarge
+	}
+	file, opened, err := openRootRegularFile(parent, name, info)
+	if err != nil {
+		return err
+	}
+	if opened.Size() != info.Size() {
+		_ = file.Close()
+		return fmt.Errorf("edit_file mode=replace: %s changed during read", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, c.MaxFileBytes+1))
+	end, statErr := file.Stat()
+	_ = file.Close()
+	if err != nil {
+		return err
+	}
+	if statErr != nil {
+		return statErr
+	}
+	if int64(len(data)) > c.MaxFileBytes {
+		return errFileTooLarge
+	}
+	// A replace is a read-modify-write, not a transaction: check that the inode
+	// and its directory entry still name the version that was read before the
+	// staged rewrite can publish over a newer one.
+	if !sameRegularFileSnapshot(info, end) || end.Size() != int64(len(data)) {
+		return fmt.Errorf("edit_file mode=replace: %s changed during read", path)
+	}
+	content := string(data)
+	first := strings.Index(content, oldText)
+	if first < 0 {
+		return fmt.Errorf("old_text not found in %s", path)
+	}
+	// Any second match — overlapping or not — makes the target ambiguous.
+	// Report the non-overlapping count when there is more than one, so a plain
+	// repeat still reads "matched 2 times", and the overlapping case keeps its
+	// own distinct message.
+	if strings.Index(content[first+1:], oldText) >= 0 {
+		if count := strings.Count(content, oldText); count > 1 {
+			return fmt.Errorf("old_text matched %d times in %s; provide more surrounding context for a unique match", count, path)
+		}
+		return fmt.Errorf("old_text matched multiple overlapping times in %s; provide more surrounding context for a unique match", path)
+	}
+	updated := []byte(content[:first] + newText + content[first+len(oldText):])
+	if int64(len(updated)) > c.MaxFileBytes {
+		return errFileTooLarge
+	}
+	staged, _, err := stageRootFile(parent, ".agent-mcp-write-", info.Mode().Perm(), func(f *os.File) error {
+		_, err := f.Write(updated)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	defer parent.Remove(staged)
+	// Immediately before the rename, re-check the entry the rename would
+	// replace: a file swapped, resized, chmod-ed, re-touched, or deleted after
+	// the read must not be clobbered or resurrected.
+	entry, err := parent.Lstat(name)
+	if err != nil || !sameRegularFileSnapshot(info, entry) {
+		return fmt.Errorf("edit_file mode=replace: %s changed during edit", path)
+	}
 	return parent.Rename(staged, name)
 }

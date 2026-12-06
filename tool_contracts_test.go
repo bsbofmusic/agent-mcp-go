@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -296,11 +298,12 @@ func TestToolContractsShellChunks(t *testing.T) {
 		if !strings.HasPrefix(chunk, "chunk-") || chunk == previous || obj["output"] != "failed" || obj["exit_code"] != float64(7) {
 			t.Errorf("missing unique Rust chunk receipt: %v", obj)
 		}
-		// The text contract is the bare command output; structuredContent is
-		// the object that mirrors it under both aliases. Comparing the text to
-		// the serialized object would pin the old, duplicated contract.
-		if text := toolText(res); text != "failed" {
-			t.Errorf("shell text block = %q, want the bare output", text)
+		// The text contract is the command output plus a minimal status tail:
+		// structuredContent is the object that mirrors the output under both
+		// aliases, while content carries what a text-only host would otherwise
+		// miss — here, the non-zero exit.
+		if text := toolText(res); text != "failed\n[exit_code=7]" {
+			t.Errorf("shell text block = %q, want the output plus the exit tag", text)
 		}
 		if _, hasDup := obj["content"]; hasDup {
 			t.Errorf("shell structured output has unexpected duplicate content alias: %v", obj)
@@ -364,22 +367,6 @@ func TestFailedShellKeepsItsReceiptOverTheWire(t *testing.T) {
 	}
 }
 
-// Each route-discovery process owns only this disposable SDK server, never a real shared route.
-
-func TestToolContractsRouteHelperProcess(t *testing.T) {
-	if os.Getenv("AMG_CONTRACT_HELPER") != "1" {
-		return
-	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "route-fixture", Version: "1"}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "mcp_list_routes"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, map[string]any, error) {
-		return nil, map[string]any{"routes": []any{map[string]any{"name": "fixture", "path": "/mcp/fixture", "url": os.Getenv("AMG_CONTRACT_UPSTREAM")}}}, nil
-	})
-	if err := s.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
-		os.Exit(2)
-	}
-	os.Exit(0)
-}
-
 func TestToolContractsDispatcherRoundTrip(t *testing.T) {
 	upstream := mcp.NewServer(&mcp.Implementation{Name: "upstream-fixture", Version: "1"}, nil)
 	wants := map[string]*mcp.CallToolResult{
@@ -393,17 +380,16 @@ func TestToolContractsDispatcherRoundTrip(t *testing.T) {
 	}
 	web := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return upstream }, &mcp.StreamableHTTPOptions{JSONResponse: true}))
 	t.Cleanup(web.Close)
-	t.Setenv("AMG_CONTRACT_HELPER", "1")
-	t.Setenv("AMG_CONTRACT_UPSTREAM", web.URL)
-	exe, err := os.Executable()
+	parsed, err := url.Parse(web.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapper := filepath.Join(t.TempDir(), "route-helper")
-	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(exe, "'", "'\"'\"'")+"' -test.run='^TestToolContractsRouteHelperProcess$'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	app := &App{config: &ConfigStore{cfg: Config{SharedMCPBin: wrapper}}}
+	adminSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"binds":[{"address":%q,"listeners":{"default":{"routes":{"fixture":{"name":"fixture","matches":[{"path":{"exact":"/mcp/fixture"}}]}}}}}]}`, parsed.Host)
+	}))
+	t.Cleanup(adminSrv.Close)
+	app := &App{config: &ConfigStore{cfg: Config{AgentGatewayAdminURL: adminSrv.URL}}}
 	server := mcp.NewServer(&mcp.Implementation{Name: "dispatcher-contract", Version: "1"}, nil)
 	app.registerMCP(server)
 	server.AddReceivingMiddleware(toolContractsMiddleware)

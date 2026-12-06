@@ -19,7 +19,7 @@
 1. **公版底座，零重复造轮子**
    - 直接基于官方 Go MCP SDK（`github.com/modelcontextprotocol/go-sdk`）、标准 Streamable HTTP 传输协议（有状态 `/mcp` 与无状态 `/mcp/stateless`）以及标准 OAuth 2.1 + PKCE（`S256`）+ RFC 7591 动态客户端注册（DCR）+ RFC 9728/8414 自动发现构建，不魔改协议。
    - 编译为单个 `CGO_ENABLED=0` 静态二进制，全库仅 4 个直接 Go 依赖（`go-sdk`、`jsonschema-go`、`yaml.v3`、`x/time/rate`），底层直接调用系统 POSIX Shell（`os/exec`）与原生 `git`、`rg`（ripgrep）二进制。
-   - 对外只暴露干净的文件与 CLI 开放契约（`skills_root`、`shared_mcp_bin`、磁盘归档），不捆绑外部组件。单二进制即可独立运行，也能随时接入你现有的工具链。
+   - 对外只暴露干净的文件与 HTTP 开放契约（`skills_root`、`agentgateway_admin_url`、磁盘归档），不捆绑外部组件。单二进制即可独立运行，也能随时接入你现有的工具链。
 
 2. **统综调度，单一真源不分裂**
    - **一个工作空间，多端通用：** 同时兼容 ChatGPT、Gemini 网页版、Claude、豆包工作（Doubao Work）、Qoder 以及各类支持 Streamable HTTP 的桌面端或 CLI Agent，不绑定任何模型厂商。
@@ -27,7 +27,7 @@
    - **多 Agent 并发协作：** 支持多个 Agent 并发连接同一台 AMG 实例；配合 `git worktree` 可让多个并发 Agent 在同一仓库并行改代码而不互相覆盖，并发 Shell 调用彼此独立，不再互相排队等待。
 
 3. **满血执行，生产级稳态加固**
-   - **开箱即用 10 个工具（直接注册）：** `shell`、`read_file`、`edit_file`、`find`、`search`、`skills`、`mcp`、`brief`、`file_transfer`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、带 `dry_run` 预检与回滚的原子补丁、300 MiB 分块传输（16 MiB PATCH 分片、滑动空闲超时与逐块自动续期、服务端 SHA-256、默认防覆盖），全部收在这 10 个名字之下。
+   - **开箱即用 10 个工具（直接注册）：** `shell`、`read_file`、`edit_file`、`find`、`search`、`skills`、`mcp`、`brief`、`file_transfer`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、`os.Root` 沙箱内的原子整写与唯一字面精准替换、300 MiB 分块传输（16 MiB PATCH 分片、滑动空闲超时与逐块自动续期、服务端 SHA-256、默认防覆盖），全部收在这 10 个名字之下。
    - **网页端零门槛丝滑授权：** 内置 OAuth 2.1 授权服务器，Access Token 与 Refresh Token 服务端默认均不设有效期（两个 TTL 默认均为 `0`，仍保留正数作为可选限时旋钮），Refresh Token 不轮换，并在响应中附带一年期 `expires_in` 兼容提示值以避免客户端自行脑补短 TTL，完整支持浏览器 CORS 预检，并提供 `annotations_mode` 切换（标准风险语义 `default` 与私有单人部署免频繁弹窗的 `trusted` 模式）。Gemini 网页版等托管客户端无需预先填写 Client ID/Secret 即可零配置动态注册并流畅执行。
    - **高负载下依然快、稳、有界：** `os.OpenRoot` 目录沙箱阻断读、写、补丁、检索与 Skills 读取中的符号链接越界；Skills 缓存通过 `(inode, size, mtime, ctime)` stat 快路径实现命中零文件打开；ripgrep 过滤改用 Linux unlinked `/proc/self/fd` 描述符实现零 `/tmp` 残留；并发 Shell 不再互相排在对方的 yield 窗口后面；运行时参数通过 `settings` 热更新无需重启。工具表面就是这 10 个直接注册的工具，不存在第二套旧工具面，也没有任何运行时工具面开关；需要回滚时，回退到上一个二进制或上一个 Nix 代际即可。
 
@@ -52,7 +52,7 @@ AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 
 | 文件搜索与遍历 | [`ripgrep`](https://github.com/BurntSushi/ripgrep)（`rg`），必需的宿主机二进制 | `search`、`find(mode=glob)`、`find(mode=tree)`：直接用 ripgrep 自带的并行遍历、正则引擎、`.gitignore` 处理、glob 匹配与二进制文件判定。AMG 只在每次调用前做 `os.OpenRoot` 越界校验（绝不传 `--follow`）、通过 unlinked `/proc/self/fd` 传过滤规则并限定输出上限。没有回退引擎：缺 `rg` 时服务拒绝启动。 |
 | 结构化日志 | Go 标准库（`log/slog`） | stderr 上每行一个 JSON 对象（journald 采集），MCP SDK 自带的 logger 也以 WARN 及以上并入同一输出。 |
 
-**动态消费的公版。** 两项集成在运行时被发现，不随包内置：**Skills Manager** 通过 `skills_root` 目录契约接入，**AgentGateway** 托管的 MCP 路由通过 `shared_mcp_bin` stdio 适配器契约接入。AMG 既不复制这两份目录，也不维护它们的索引。
+**动态消费的公版。** 两项集成在运行时被发现，不随包内置：**Skills Manager** 通过 `skills_root` 目录契约接入，**AgentGateway** 托管的 MCP 路由通过原生 Admin API（`agentgateway_admin_url`）直连接入。AMG 既不复制这两份目录，也不维护它们的索引。
 
 **版本真源只有 `go.mod`。** 本表有意只列模块与职责、不抄版本号，避免文档与依赖图漂移。每次发版前维护者执行 `go list -m -u`，把每个直接模块追到最新稳定版，并把冻结时点的完整版本快照登记在变更日志与发行说明里；当前快照见[最新发行说明](https://github.com/bsbofmusic/agent-mcp-go/releases/latest)。当公版模块足以承担某项能力时，AMG 选择跟进升级，而不是长出一个本地 fork。
 
@@ -64,11 +64,11 @@ AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 
 | --- | --- | --- |
 | `shell` | 执行、stdin、停止、argv | POSIX Shell 执行、可调等待窗口、后台长任务续接、Ctrl-C 与进程组终止、无 Shell 解析的直连二进制执行 |
 | `read_file` | 文本、图片 | 带行号的窗口读取与原生 MCP 图片块，按扩展名判定；文本扩展名下的二进制内容直接报错 |
-| `edit_file` | 整写、补丁 | 原子整体写、带回滚的多文件手术级补丁、`dry_run` 预检 |
+| `edit_file` | 整写、替换 | `os.Root` 沙箱内的原子整体写与唯一文本字面精准替换 |
 | `find` | 列目录、树、glob | `os.OpenRoot` 越界防护；tree 与 glob 跑在 ripgrep 上（遵循 `.gitignore`、跳过生成/依赖目录），list 为原样单层目录 |
 | `search` | grep | 基于 ripgrep 的正则检索（Rust 语法），支持 unlinked fd 过滤、忽略大小写、上下文行、自动跳过二进制与有界结果 |
 | `skills` | 列表、读取 | stat 快路径缓存、`os.OpenRoot` 沙箱按需读取附属文档、`limit`/`compact` |
-| `mcp` | sources、tools、schema、call | 实时发现上游 MCP 模块并原样透传，无第二注册表 |
+| `mcp` | sources、tools、schema、call | 实时发现上游 MCP 模块并附紧凑 `params` 签名，原生 Streamable HTTP 直连 tools/schema/call 与原样透传，无第二注册表 |
 | `brief` | identity、skills、project、bootstrap、config、time | 唯一只读状态入口，分段渲染，全量目录只在要时才付 |
 | `file_transfer` | 准备、导出、导入 | 限时单用途 HTTP 上传/下载，`max_file_bytes`（默认 300 MiB）、16 MiB PATCH 分片（滑动空闲超时与逐块续期）、服务端 SHA-256、默认防覆盖（需显式 `overwrite=true`）；`import` 只拉取文件对象的公网 HTTPS 地址（拒绝私网、回环、链路本地与保留地址）或 `staged:<name>` 文件 |
 | `settings` | 热调参 | 全部可调限额加 `reset`，用 `brief(sections=config)` 回读 |
@@ -77,7 +77,7 @@ AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 
 
 ## 仓内通用 Agent Skill
 
-仓库自带一份与部署无关的 Agent Skill：[`skills/agent-mcp-go/SKILL.md`](skills/agent-mcp-go/SKILL.md)。它教模型先发现实时目录，再用合并后的 action/mode 工具，并讲清动态传参（`brief` 的 sections、`skills` 分页、`edit_file` 的 dry_run、`settings` 热调）与大文件分片传输。它不写死工具数量，也不含任何本机信息，可直接用于任意 AMG 部署：
+仓库自带一份与部署无关的 Agent Skill：[`skills/agent-mcp-go/SKILL.md`](skills/agent-mcp-go/SKILL.md)。它教模型先发现实时目录，再用合并后的 action/mode 工具，并讲清动态传参（`brief` 的 sections、`skills` 分页、`edit_file` 唯一替换、`settings` 热调）与大文件分片传输。它不写死工具数量，也不含任何本机信息，可直接用于任意 AMG 部署：
 
 ```sh
 cp -r skills/agent-mcp-go ~/.skills-manager/skills/   # 或客户端扫描的任意目录
@@ -92,10 +92,10 @@ AMG 核心完全独立运行。当你需要共享 Skill 库、外部 MCP 服务�
 | 能力 | 开放接入契约 | 推荐方案（仅作示例） |
 | --- | --- | --- |
 | **Skills** | [`skills_root`](docs/integrations.md#local-skills)：存放 `SKILL.md` 技能包的本地目录 | Skills Manager |
-| **外部 MCP 工具** | [`shared_mcp_bin`](docs/integrations.md#shared-mcp-cli-contract)：兼容的 stdio 路由适配器可执行文件 | [AgentGateway](https://github.com/agentgateway/agentgateway) + 兼容适配器 |
+| **外部 MCP 工具** | [`agentgateway_admin_url`](docs/integrations.md#agentgateway-native-admin-api-contract)：AgentGateway 原生 Admin API `/config_dump` HTTP 端点 | [AgentGateway](https://github.com/agentgateway/agentgateway) |
 | **持久化记忆** | [本地磁盘归档](docs/integrations.md#task-continuity-and-memory)：位于 `work_root` 内的 Markdown 与会话归档 | [Obsidian](https://obsidian.md/) + [AgentsView](https://github.com/kenn-io/agentsview) |
 
-AMG 不负责安装、捆绑或托管这些外部组件。将 `skills_root` 或 `shared_mcp_bin` 留空，即可保持单二进制纯净运行。
+AMG 不负责安装、捆绑或托管这些外部组件。将 `skills_root` 或 `agentgateway_admin_url` 留空，即可保持单二进制纯净运行。
 
 ## 快速开始
 
@@ -144,7 +144,8 @@ config.update({
     "token_file": str(token_path),
     "public_url": "http://127.0.0.1:3100",
     "allowed_origins": [],
-    "shared_mcp_bin": "",
+    "agentgateway_admin_url": "",
+    "agentgateway_config_path": "",
     "executable_dirs": [],
 })
 for key in ("work_root", "state_dir", "skills_root"):

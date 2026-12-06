@@ -92,7 +92,7 @@ func TestUnconfiguredSkillsAndMCPStayClearlyUsable(t *testing.T) {
 	root := t.TempDir()
 	cfg := baseTestConfig(t, root, "")
 	cfg.SkillsRoot = ""
-	cfg.SharedMCPBin = ""
+	cfg.AgentGatewayAdminURL = ""
 	app := newTestAppWithConfig(t, cfg)
 
 	compact := app.buildInitializeInstructions()
