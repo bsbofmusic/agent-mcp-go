@@ -240,10 +240,12 @@ func TestV400SettingsSchemaDescribesEveryField(t *testing.T) {
 	}
 }
 
-// Explicit zero values must survive the wire. The scalar wire struct cannot
-// tell an omitted field from a supplied zero on its own, so the handler reads
-// the raw arguments: false turns a boolean off, [] clears a list, a real zero
-// is still validated, and {} supplies nothing.
+// Explicit zero values must survive the wire. The SDK validates arguments
+// against strictSchemaFor[SettingsInput]() and decodes them straight into the
+// pointer-field struct, so an omitted field stays nil while an explicit zero
+// allocates a non-nil pointer (and an explicit [] a non-nil empty slice). That
+// pointer presence is what lets ConfigStore.Update tell a supplied false, an
+// empty list, or an out-of-range zero from an omission; {} supplies nothing.
 func TestV400SettingsExplicitZeroValues(t *testing.T) {
 	app, _, _ := testApp(t)
 	session := contractClient(t, newTestToolsServer(t, app))
@@ -355,6 +357,9 @@ func TestV400EditFileReplace(t *testing.T) {
 	root := app.config.Get().WorkRoot
 	path := filepath.Join(root, "replace.txt")
 	if err := os.WriteFile(path, []byte("alpha\nbeta\ngamma\n"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0640); err != nil {
 		t.Fatal(err)
 	}
 	server := newTestToolsServer(t, app)
