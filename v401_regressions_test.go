@@ -464,3 +464,108 @@ func TestV401PUTStagingIsTrackedAndCleared(t *testing.T) {
 		t.Fatalf("PUT left staging file: %s", stage)
 	}
 }
+
+func TestV401PUTFailureFlushesChunkLedger(t *testing.T) {
+	t.Run("body-too-large", func(t *testing.T) {
+		root := t.TempDir()
+		state := t.TempDir()
+		cfg := Config{WorkRoot: root, StateDir: state, MaxFileBytes: 4}
+		tm := NewTransferManager(state)
+		defer tm.close()
+		id, err := tm.prepareWorkspace(cfg, TransferInput{Direction: "upload", Path: filepath.Join(root, "large.bin")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "/transfer/"+id, strings.NewReader("12345"))
+		req.ContentLength = -1 // force the body limit path after staging is created
+		w := httptest.NewRecorder()
+		tm.handler(nil).ServeHTTP(w, req)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized PUT: %d %s", w.Code, w.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(state, chunkLedgerFileName)); !os.IsNotExist(err) {
+			t.Fatalf("failed PUT left ledger entry: %v", err)
+		}
+		tm.mu.Lock()
+		resource := tm.tickets[id].resource
+		tm.mu.Unlock()
+		if resource == nil {
+			t.Fatal("failed PUT lost its resource")
+		}
+		if resource.file != nil || resource.staged != "" || resource.stagedPath != "" {
+			t.Fatalf("failed PUT retained resource state: file=%v staged=%q path=%q", resource.file, resource.staged, resource.stagedPath)
+		}
+		if stage := v401StagePath(t, root); stage != "" {
+			t.Fatalf("failed PUT left staging file: %s", stage)
+		}
+		tm.forget(id)
+	})
+
+	t.Run("destination-exists", func(t *testing.T) {
+		root := t.TempDir()
+		state := t.TempDir()
+		cfg := Config{WorkRoot: root, StateDir: state, MaxFileBytes: 1 << 20}
+		tm := NewTransferManager(state)
+		defer tm.close()
+		target := filepath.Join(root, "conflict.bin")
+		id, err := tm.prepareWorkspace(cfg, TransferInput{Direction: "upload", Path: target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("existing"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "/transfer/"+id, strings.NewReader("new"))
+		w := httptest.NewRecorder()
+		tm.handler(nil).ServeHTTP(w, req)
+		if w.Code != http.StatusConflict {
+			t.Fatalf("conflicting PUT: %d %s", w.Code, w.Body.String())
+		}
+		if data, err := os.ReadFile(target); err != nil || string(data) != "existing" {
+			t.Fatalf("conflicting PUT changed target: %q %v", data, err)
+		}
+		if _, err := os.Stat(filepath.Join(state, chunkLedgerFileName)); !os.IsNotExist(err) {
+			t.Fatalf("conflicting PUT left ledger entry: %v", err)
+		}
+		tm.mu.Lock()
+		resource := tm.tickets[id].resource
+		tm.mu.Unlock()
+		if resource == nil {
+			t.Fatal("conflicting PUT lost its resource")
+		}
+		if resource.file != nil || resource.staged != "" || resource.stagedPath != "" {
+			t.Fatalf("conflicting PUT retained resource state: file=%v staged=%q path=%q", resource.file, resource.staged, resource.stagedPath)
+		}
+		if stage := v401StagePath(t, root); stage != "" {
+			t.Fatalf("conflicting PUT left staging file: %s", stage)
+		}
+		tm.forget(id)
+	})
+}
+
+func TestV401CreateChunkStageFailureFlushesLedger(t *testing.T) {
+	root := t.TempDir()
+	state := t.TempDir()
+	parent, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tm := NewTransferManager(state)
+	defer tm.close()
+	item := ticket{path: filepath.Join(root, "target.bin"), resource: &transferResource{parent: parent}}
+	if _, _, _, err := tm.createChunkStage(item); err == nil {
+		t.Fatal("createChunkStage succeeded with a closed parent, want error")
+	}
+	if _, err := os.Stat(filepath.Join(state, chunkLedgerFileName)); !os.IsNotExist(err) {
+		t.Fatalf("OpenFile failure left ledger entry: %v", err)
+	}
+	tm.chunkLedger.mu.Lock()
+	pending := len(tm.chunkLedger.entries)
+	tm.chunkLedger.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("OpenFile failure left %d ledger entries", pending)
+	}
+}

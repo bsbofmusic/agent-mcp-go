@@ -562,9 +562,13 @@ func (t *TransferManager) handler(a *App) http.Handler {
 		defer func() {
 			_ = parent.Remove(staged)
 			t.removeChunkEntry(stagedPath)
+			t.flushChunkLedger()
 			if resource.staged == staged {
 				resource.staged = ""
 				resource.stagedPath = ""
+				if resource.file == f {
+					resource.file = nil
+				}
 			}
 		}()
 		defer f.Close()

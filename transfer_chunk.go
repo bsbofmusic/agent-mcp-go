@@ -265,6 +265,7 @@ func (t *TransferManager) createChunkStage(item ticket) (*os.File, string, strin
 	f, err := item.resource.parent.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		t.removeChunkEntry(path)
+		t.flushChunkLedger()
 		return nil, "", "", err
 	}
 	return f, name, path, nil

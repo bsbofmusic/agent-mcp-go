@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.2
+
+Patch release tightening failed-upload cleanup bookkeeping; no tool-surface or dependency changes.
+
+- **Failed staging cleanup (`transfer.go`, `transfer_chunk.go`):** The single-step `PUT` cleanup path now immediately removes the chunk-ledger entry after deleting its staging file, so a failed `PUT` (413, 409, or another error) cannot leave a nonexistent staging path in `transfer-chunk-ledger.json` until a later transfer. `createChunkStage` likewise removes and flushes a just-created ledger entry when its `OpenFile` fails. Failed `PUT` also clears `resource.file` after closing the staged descriptor so no closed file handle remains referenced by the ticket.
+- **Tests:** `v401_regressions_test.go` adds oversized-body and destination-conflict `PUT` cases that assert both immediate ledger cleanup and cleared staged/file state.
+
 ## 4.0.1
 
 Patch release closing three verified paper cuts without changing the 10-tool surface or adding dependencies.
