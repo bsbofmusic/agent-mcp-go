@@ -11,7 +11,7 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 | `listen` | Required. Loopback address beginning with `127.0.0.1:` or `[::1]:`, for example `127.0.0.1:3100`. Public listeners are refused. |
 | `work_root` | Required absolute path. Root for workspace file tools; create it before use. It can contain several projects. |
 | `default_workdir` | Optional absolute path inside `work_root` that must already exist. It is the starting directory for relative paths and for tools that take no explicit directory. When omitted, `work_root` is used. |
-| `state_dir` | Required absolute path. OAuth state and temporary export snapshots. Created on startup when absent. Keep outside the workspace. |
+| `state_dir` | Required absolute path. OAuth state, temporary export snapshots, and the chunk-upload ledger/lock. Created on startup when absent. Keep outside the workspace. Only one `agent-mcp-go` process may use a state dir at a time; a second instance fails startup instead of deleting live staging files. |
 | `token_file` | Required path to the static Bearer token. Use an absolute path outside the workspace, mode `0600`, containing at least 32 characters after trimming whitespace. Startup rejects group/other permissions and short tokens. |
 | `public_url` | External origin used for generated transfer URLs and HTTP Host/Origin checks, without `/mcp`; for local use, `http://127.0.0.1:3100`. For remote use, set your own HTTPS origin. |
 | `allowed_origins` | Optional list of extra browser or desktop client origins that may carry authenticated MCP requests. A non-empty list also enables the MCP CORS preflight and response headers. See [client origins](#client-origins) and [CORS behavior](#cors-behavior-and-browser-preflight). |

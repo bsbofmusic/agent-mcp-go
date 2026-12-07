@@ -146,9 +146,11 @@ func TestV401NewAppCleansChunkLedgerOnStartup(t *testing.T) {
 	if err := os.WriteFile(cfgPath, cfgRaw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newApp(cfgPath); err != nil {
+	app, err := newApp(cfgPath)
+	if err != nil {
 		t.Fatalf("newApp: %v", err)
 	}
+	defer app.transfers.close()
 	if _, err := os.Stat(stage); !os.IsNotExist(err) {
 		t.Fatalf("startup left stale chunk staging file: %v", err)
 	}
@@ -177,6 +179,7 @@ func TestV401UploadRejectsTrailingSeparatorAndDirectories(t *testing.T) {
 	for _, path := range []string{
 		filepath.Join(root, "newdir") + "/",
 		filepath.Join(root, "nested", "newdir") + string(os.PathSeparator),
+		filepath.Join(root, "newdir") + "/.",
 		"relative-dir/",
 	} {
 		isErr, text := prepare(path, true)
@@ -295,11 +298,13 @@ func TestV401ChunkLedgerRecoversOrphansOnRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate process exit closing only the descriptor while the file remains.
+	// Simulate process exit closing only the descriptor while the file remains;
+	// release the state lock as process exit would.
 	tm.mu.Lock()
 	item := tm.tickets[id]
 	tm.mu.Unlock()
 	_ = item.resource.file.Close()
+	tm.close()
 
 	restarted := NewTransferManager(state)
 	if restarted.startupErr != nil {
@@ -323,8 +328,50 @@ func TestV401ChunkLedgerRecoversOrphansOnRestart(t *testing.T) {
 	if _, err := os.Stat(ledgerPath); !os.IsNotExist(err) {
 		t.Fatalf("ledger not cleared: %v", err)
 	}
+	restarted.close()
 	if again := NewTransferManager(state); again.startupErr != nil {
 		t.Fatalf("second recovery is not idempotent: %v", again.startupErr)
+	} else {
+		again.close()
+	}
+	tm.forget(id)
+}
+
+func TestV401ChunkLedgerRejectsSecondInstance(t *testing.T) {
+	state := t.TempDir()
+	tm := NewTransferManager(state)
+	if tm.startupErr != nil {
+		t.Fatal(tm.startupErr)
+	}
+	second := NewTransferManager(state)
+	if second.startupErr == nil || !strings.Contains(second.startupErr.Error(), "in use") {
+		t.Fatalf("second instance startupErr = %v, want in-use lock error", second.startupErr)
+	}
+	tm.close()
+	third := NewTransferManager(state)
+	if third.startupErr != nil {
+		t.Fatalf("lock was not released: %v", third.startupErr)
+	}
+	third.close()
+}
+
+func TestV401ChunkLedgerQuarantinesCorruptManifest(t *testing.T) {
+	state := t.TempDir()
+	ledgerPath := filepath.Join(state, chunkLedgerFileName)
+	if err := os.WriteFile(ledgerPath, []byte("{not-json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tm := NewTransferManager(state)
+	if tm.startupErr != nil {
+		t.Fatalf("corrupt ledger should not block startup: %v", tm.startupErr)
+	}
+	defer tm.close()
+	if _, err := os.Stat(ledgerPath); !os.IsNotExist(err) {
+		t.Fatalf("corrupt ledger was not moved aside: %v", err)
+	}
+	matches, err := filepath.Glob(ledgerPath + ".corrupt-*")
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("corrupt ledger quarantine files = %v, err=%v", matches, err)
 	}
 }
 
@@ -337,6 +384,7 @@ func TestV401ChunkLedgerClearsOnCommitAndExpiry(t *testing.T) {
 		state := t.TempDir()
 		cfg := Config{WorkRoot: root, StateDir: state, MaxFileBytes: 1 << 20}
 		tm := NewTransferManager(state)
+		defer tm.close()
 		id, err := tm.prepareWorkspace(cfg, TransferInput{Direction: "upload", Path: filepath.Join(root, "target.bin")})
 		if err != nil {
 			t.Fatal(err)
@@ -363,6 +411,7 @@ func TestV401ChunkLedgerClearsOnCommitAndExpiry(t *testing.T) {
 		state := t.TempDir()
 		cfg := Config{WorkRoot: root, StateDir: state, MaxFileBytes: 1 << 20}
 		tm := NewTransferManager(state)
+		defer tm.close()
 		id, err := tm.prepareWorkspace(cfg, TransferInput{Direction: "upload", Path: filepath.Join(root, "target.bin")})
 		if err != nil {
 			t.Fatal(err)
@@ -387,4 +436,31 @@ func TestV401ChunkLedgerClearsOnCommitAndExpiry(t *testing.T) {
 			t.Fatalf("ledger survived expiry: %v", err)
 		}
 	})
+}
+
+func TestV401PUTStagingIsTrackedAndCleared(t *testing.T) {
+	root := t.TempDir()
+	state := t.TempDir()
+	cfg := Config{WorkRoot: root, StateDir: state, MaxFileBytes: 1 << 20}
+	tm := NewTransferManager(state)
+	defer tm.close()
+	id, err := tm.prepareWorkspace(cfg, TransferInput{Direction: "upload", Path: filepath.Join(root, "put.bin")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/transfer/"+id, strings.NewReader("put-body"))
+	w := httptest.NewRecorder()
+	tm.handler(nil).ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT: %d %s", w.Code, w.Body.String())
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "put.bin")); err != nil || string(data) != "put-body" {
+		t.Fatalf("PUT bytes: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, chunkLedgerFileName)); !os.IsNotExist(err) {
+		t.Fatalf("PUT left ledger entry: %v", err)
+	}
+	if stage := v401StagePath(t, root); stage != "" {
+		t.Fatalf("PUT left staging file: %s", stage)
+	}
 }

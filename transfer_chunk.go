@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,14 +15,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 const chunkLimit = int64(16 * 1024 * 1024)
 
 const (
-	chunkStagePrefix    = ".agent-mcp-chunk-"
-	chunkLedgerFileName = "transfer-chunk-ledger.json"
+	chunkStagePrefix        = ".agent-mcp-chunk-"
+	chunkLedgerFileName     = "transfer-chunk-ledger.json"
+	chunkLedgerLockFileName = "transfer-chunk-ledger.lock"
 )
 
 // chunkLedger is the crash-recovery index for in-flight chunk staging files.
@@ -30,13 +33,19 @@ const (
 // stay in the destination directory so the final rename remains same-filesystem
 // and atomic.
 type chunkLedger struct {
-	mu      sync.Mutex
-	path    string
-	entries map[string]struct{}
+	mu       sync.Mutex
+	path     string
+	lockPath string
+	lockFile *os.File
+	entries  map[string]struct{}
+	dirty    bool
 }
 
 func newChunkLedger(stateDir string) *chunkLedger {
-	return &chunkLedger{path: filepath.Join(stateDir, chunkLedgerFileName)}
+	return &chunkLedger{
+		path:     filepath.Join(stateDir, chunkLedgerFileName),
+		lockPath: filepath.Join(stateDir, chunkLedgerLockFileName),
+	}
 }
 
 // recover removes staging files recorded by a previous process, then clears
@@ -51,6 +60,9 @@ func (l *chunkLedger) recover() error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if err := l.lockLocked(); err != nil {
+		return err
+	}
 	b, err := os.ReadFile(l.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -60,7 +72,16 @@ func (l *chunkLedger) recover() error {
 	}
 	var paths []string
 	if err := json.Unmarshal(b, &paths); err != nil {
-		return fmt.Errorf("decode in-flight chunk ledger: %w", err)
+		// A corrupt manifest must not take the service down. Preserve the
+		// evidence, start with an empty ledger, and let the next successful
+		// chunk registration replace it. The staging files themselves are
+		// already safe to leave: they are never referenced as completed files.
+		quarantine := l.path + ".corrupt-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		if renameErr := os.Rename(l.path, quarantine); renameErr != nil {
+			return fmt.Errorf("decode in-flight chunk ledger: %w (quarantine failed: %v)", err, renameErr)
+		}
+		slog.Warn("quarantined corrupt in-flight chunk ledger", "path", l.path, "quarantined_to", quarantine, "error", err)
+		return nil
 	}
 	l.entries = make(map[string]struct{}, len(paths))
 	var firstErr error
@@ -78,7 +99,42 @@ func (l *chunkLedger) recover() error {
 	if err := l.flushLocked(); err != nil && firstErr == nil {
 		firstErr = err
 	}
-	return firstErr
+	if firstErr != nil {
+		// Keep the entries for the next startup; one unremovable staging file
+		// must not make the whole service unavailable.
+		slog.Warn("chunk staging cleanup incomplete; retained entries for retry", "error", firstErr)
+	}
+	return nil
+}
+
+func (l *chunkLedger) lockLocked() error {
+	file, err := os.OpenFile(l.lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return fmt.Errorf("transfer chunk ledger is in use by another agent-mcp-go instance: %s", l.lockPath)
+		}
+		return fmt.Errorf("lock transfer chunk ledger: %w", err)
+	}
+	l.lockFile = file
+	return nil
+}
+
+func (l *chunkLedger) close() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lockFile == nil {
+		return
+	}
+	_ = syscall.Flock(int(l.lockFile.Fd()), syscall.LOCK_UN)
+	_ = l.lockFile.Close()
+	l.lockFile = nil
 }
 
 func (l *chunkLedger) add(path string) error {
@@ -97,8 +153,10 @@ func (l *chunkLedger) add(path string) error {
 		return nil
 	}
 	l.entries[path] = struct{}{}
+	l.dirty = true
 	if err := l.flushLocked(); err != nil {
 		delete(l.entries, path)
+		l.dirty = true
 		return err
 	}
 	return nil
@@ -114,9 +172,26 @@ func (l *chunkLedger) remove(path string) {
 		return
 	}
 	delete(l.entries, path)
-	// A stale entry is harmless at the next startup (the file is gone); a
-	// failure here must not fail an otherwise successful upload.
-	_ = l.flushLocked()
+	// Defer the disk write to flush(), which callers invoke after releasing
+	// the registry lock. A stale on-disk entry is harmless at the next startup
+	// because its staging file is already gone.
+	l.dirty = true
+}
+
+func (l *chunkLedger) flush() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.dirty {
+		return nil
+	}
+	if err := l.flushLocked(); err != nil {
+		l.dirty = true
+		return err
+	}
+	return nil
 }
 
 func (l *chunkLedger) flushLocked() error {
@@ -124,6 +199,7 @@ func (l *chunkLedger) flushLocked() error {
 		if err := os.Remove(l.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		l.dirty = false
 		return nil
 	}
 	paths := make([]string, 0, len(l.entries))
@@ -135,7 +211,11 @@ func (l *chunkLedger) flushLocked() error {
 	if err != nil {
 		return err
 	}
-	return atomicFile(l.path, append(b, '\n'), 0600)
+	if err := atomicFile(l.path, append(b, '\n'), 0600); err != nil {
+		return err
+	}
+	l.dirty = false
+	return nil
 }
 
 func validChunkLedgerPath(path string) bool {
@@ -300,8 +380,9 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 }
 func (t *TransferManager) sweepExpired() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	for id, item := range t.tickets {
 		t.expireLocked(id, item)
 	}
+	t.mu.Unlock()
+	t.flushChunkLedger()
 }

@@ -68,9 +68,9 @@ func newApp(configPath string) (*App, error) {
 		c := config.Get()
 		return c.DefaultYieldMS, c.MaxYieldMS
 	}
-	transfers := NewTransferManager(c.StateDir)
-	if transfers.startupErr != nil {
-		return nil, fmt.Errorf("recover in-flight chunk staging: %w", transfers.startupErr)
+	transfers, err := NewTransferManagerWithState(c.StateDir)
+	if err != nil {
+		return nil, fmt.Errorf("start transfer manager: %w", err)
 	}
 	app := &App{
 		config:    config,

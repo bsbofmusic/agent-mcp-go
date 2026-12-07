@@ -522,8 +522,9 @@ func (s *ConfigStore) Get() Config {
 	return s.cfg.withTuningDefaults()
 }
 
-// Update applies a hot settings change. It retains the original two-value
-// signature for callers that only need the resulting configuration.
+// Update is a test convenience wrapper around UpdateWithChange; production
+// handlers use UpdateWithChange so they can distinguish a real write from a
+// no-op.
 func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
 	cfg, _, err := s.UpdateWithChange(in)
 	return cfg, err

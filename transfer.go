@@ -165,17 +165,60 @@ func (r *uploadDeadlineReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// NewTransferManager builds the process-local transfer registry. An optional
-// state directory enables the lightweight in-flight chunk ledger: startup reads
-// only that ledger (never the workspace) and removes staging files left by a
-// previous crash.
+func newTransferManager() *TransferManager {
+	return &TransferManager{tickets: map[string]ticket{}, uploadLocks: map[string]*sync.Mutex{}}
+}
+
+// NewTransferManagerWithState builds the process-local transfer registry and
+// holds the StateDir chunk-ledger lock for its lifetime. Only one process may
+// own a StateDir; a second instance fails startup instead of deleting the
+// first instance's live staging files.
+func NewTransferManagerWithState(stateDir string) (*TransferManager, error) {
+	t := newTransferManager()
+	if stateDir == "" {
+		return t, nil
+	}
+	t.chunkLedger = newChunkLedger(stateDir)
+	if err := t.chunkLedger.recover(); err != nil {
+		t.chunkLedger.close()
+		t.chunkLedger = nil
+		return nil, err
+	}
+	return t, nil
+}
+
+// NewTransferManager keeps the historical zero-or-one state-directory
+// signature used by package tests. Production startup uses
+// NewTransferManagerWithState so lock/ledger errors are returned directly.
 func NewTransferManager(stateDirs ...string) *TransferManager {
-	t := &TransferManager{tickets: map[string]ticket{}, uploadLocks: map[string]*sync.Mutex{}}
-	if len(stateDirs) > 0 && stateDirs[0] != "" {
-		t.chunkLedger = newChunkLedger(stateDirs[0])
-		t.startupErr = t.chunkLedger.recover()
+	if len(stateDirs) > 1 {
+		t := newTransferManager()
+		t.startupErr = errors.New("NewTransferManager accepts at most one state directory")
+		return t
+	}
+	stateDir := ""
+	if len(stateDirs) == 1 {
+		stateDir = stateDirs[0]
+	}
+	t, err := NewTransferManagerWithState(stateDir)
+	if err != nil {
+		t = newTransferManager()
+		t.startupErr = err
 	}
 	return t
+}
+
+// close releases the optional StateDir lock. Process exit also releases it.
+func (t *TransferManager) close() {
+	if t != nil && t.chunkLedger != nil {
+		t.chunkLedger.close()
+	}
+}
+
+func (t *TransferManager) flushChunkLedger() {
+	if t != nil && t.chunkLedger != nil {
+		_ = t.chunkLedger.flush()
+	}
 }
 
 // Called with the map lock held; never wait for an active upload here.
@@ -206,7 +249,10 @@ func (t *TransferManager) lockUpload(id string) (func(), bool) {
 }
 func (t *TransferManager) addTicket(item ticket) (string, error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	defer func() {
+		t.mu.Unlock()
+		t.flushChunkLedger()
+	}()
 	for id, item := range t.tickets {
 		t.expireLocked(id, item)
 	}
@@ -272,13 +318,30 @@ func createTransferStage(parent *os.Root, prefix string) (*os.File, string, erro
 	file, err := parent.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	return file, name, err
 }
+
+// uploadPathNamesDirectory catches path spellings whose final component is a
+// directory even when the raw string does not end in a separator. It runs
+// before filepath.Clean so newdir/. and newdir/.. cannot become a file named
+// newdir.
+func uploadPathNamesDirectory(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	if os.IsPathSeparator(raw[len(raw)-1]) {
+		return true
+	}
+	sep := string(os.PathSeparator)
+	return raw == "." || raw == ".." ||
+		strings.HasSuffix(raw, sep+".") || strings.HasSuffix(raw, sep+"..") ||
+		strings.HasSuffix(raw, "/.") || strings.HasSuffix(raw, "/..")
+}
 func (t *TransferManager) prepareWorkspace(c Config, in TransferInput) (string, error) {
 	if in.Direction != "upload" && in.Direction != "download" {
 		return "", errors.New("direction must be upload or download")
 	}
 	if in.Direction == "upload" {
-		raw := strings.TrimSpace(in.Path)
-		if len(raw) > 0 && os.IsPathSeparator(raw[len(raw)-1]) {
+		if uploadPathNamesDirectory(in.Path) {
 			return "", errors.New("upload destination must be a file, not a directory (remove the trailing path separator)")
 		}
 	}
@@ -331,11 +394,13 @@ func (t *TransferManager) prepareWorkspace(c Config, in TransferInput) (string, 
 }
 func (t *TransferManager) get(id string) (ticket, bool) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	item, ok := t.tickets[id]
 	if !ok || t.expireLocked(id, item) {
+		t.mu.Unlock()
+		t.flushChunkLedger()
 		return ticket{}, false
 	}
+	t.mu.Unlock()
 	return item, true
 }
 
@@ -353,6 +418,7 @@ func (t *TransferManager) getLocked(id string) (ticket, bool) {
 		delete(t.uploadLocks, id)
 		t.mu.Unlock()
 		item.resource.close()
+		t.flushChunkLedger()
 		return ticket{}, false
 	}
 	t.mu.Unlock()
@@ -370,6 +436,7 @@ func (t *TransferManager) forgetLocked(id string) {
 	if ok {
 		item.resource.close()
 	}
+	t.flushChunkLedger()
 }
 func (t *TransferManager) forget(id string) {
 	unlock, ok := t.lockUpload(id)
@@ -483,12 +550,23 @@ func (t *TransferManager) handler(a *App) http.Handler {
 			http.Error(w, "file above limit", 413)
 			return
 		}
-		f, staged, err := createTransferStage(resource.parent, ".agent-mcp-upload-")
+		f, staged, stagedPath, err := t.createChunkStage(item)
 		if err != nil {
 			http.Error(w, "upload staging unavailable", 500)
 			return
 		}
-		defer resource.parent.Remove(staged)
+		resource.file = f
+		resource.staged = staged
+		resource.stagedPath = stagedPath
+		parent := resource.parent
+		defer func() {
+			_ = parent.Remove(staged)
+			t.removeChunkEntry(stagedPath)
+			if resource.staged == staged {
+				resource.staged = ""
+				resource.stagedPath = ""
+			}
+		}()
 		defer f.Close()
 		h := sha256.New()
 		body := t.newUploadBodyReader(w, r.Body, item.maxBytes)

@@ -15,7 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// This file owns the complete v4.0.0 tool surface (10 orthogonal tools) and
+// This file owns the complete v4.0.1 tool surface (10 orthogonal tools) and
 // shared core types/helpers. Each tool is registered once and dispatched
 // straight to the domain helper that owns its behaviour.
 //
