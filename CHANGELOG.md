@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.0.1
+
+P3 patch release closing three verified paper cuts without changing the 10-tool surface or adding dependencies.
+
+- **`settings` no-op writes (`config.go`, `tools.go`):** `ConfigStore.UpdateWithChange` now compares the normalized next configuration with the live effective configuration by value (`reflect.DeepEqual`, with nil/empty list and nil/false debug-flag canonicalization). A no-op such as `{"reset": false}` or repeating a current value skips `config.json` entirely and returns `no changes:`; only a substantive change rewrites the file and returns `saved and active:`. The existing two-value `Update` signature remains as a wrapper for current callers.
+- **`file_transfer` upload directory tickets (`transfer.go`):** Upload targets ending in a path separator are rejected before `filepath.Clean` can turn `newdir/` into a silent file named `newdir`. `prepare` now always `Lstat`s an existing upload destination, so an existing directory is rejected at ticket time even with `overwrite=true` instead of failing at `PUT`/`PATCH`.
+- **Crash-safe chunk staging cleanup (`transfer.go`, `transfer_chunk.go`, `main.go`):** Chunk temp files remain beside the destination for same-filesystem atomic rename, while a tiny `StateDir/transfer-chunk-ledger.json` records each in-flight staging path. The ledger entry is written before staging-file creation and removed on commit, normal expiry, or abandon. Startup reads only that manifest, removes prior-process `.agent-mcp-chunk-*` regular files after absolute/clean/prefix validation, and clears the manifest; no recursive workspace scan is performed. Failed deletions stay recorded for the next startup, and recovery is idempotent.
+- **Tests:** `v401_regressions_test.go` covers mtime-stable `{"reset": false}` and same-value updates, `UpdateWithChange` change reporting, trailing-separator rejection, existing-directory rejection with `overwrite` false/true, startup manifest cleanup through `newApp`, path-safety decoys, idempotent restart, and commit/expiry ledger removal.
+
 ## 4.0.0
 
 Major small-cannon simplification & native-agent ergonomics release: retires the custom patch engine (`patch.go`) and external `shared-mcp-client` subprocess bridge, fixes text-first `shell` receipts, and makes every advertised tool schema strictly scalar and host-compatible.

@@ -18,7 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "4.0.0"
+const version = "4.0.1"
 
 // versionString is the one-line build identity printed by --version. It reads
 // the same version constant the MCP serverInfo and startup log use, so a
@@ -68,11 +68,15 @@ func newApp(configPath string) (*App, error) {
 		c := config.Get()
 		return c.DefaultYieldMS, c.MaxYieldMS
 	}
+	transfers := NewTransferManager(c.StateDir)
+	if transfers.startupErr != nil {
+		return nil, fmt.Errorf("recover in-flight chunk staging: %w", transfers.startupErr)
+	}
 	app := &App{
 		config:    config,
 		token:     token,
 		sessions:  sessions,
-		transfers: NewTransferManager(),
+		transfers: transfers,
 	}
 	if c.OAuth != nil && c.OAuth.Enabled {
 		oauth, err := newOAuthServer(app)

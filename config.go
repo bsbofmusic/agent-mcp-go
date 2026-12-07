@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 )
@@ -521,10 +522,23 @@ func (s *ConfigStore) Get() Config {
 	return s.cfg.withTuningDefaults()
 }
 
+// Update applies a hot settings change. It retains the original two-value
+// signature for callers that only need the resulting configuration.
 func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
+	cfg, _, err := s.UpdateWithChange(in)
+	return cfg, err
+}
+
+// UpdateWithChange applies a hot settings change and reports whether the
+// effective configuration actually changed. The persisted file is skipped when
+// the new values are value-equivalent to the old ones, so a no-op such as
+// {"reset": false} or repeating a current value cannot refresh config.json's
+// mtime or produce a false "saved and active" receipt.
+func (s *ConfigStore) UpdateWithChange(in SettingsInput) (Config, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := s.cfg.withTuningDefaults()
+	previous := s.cfg.withTuningDefaults()
+	next := previous.withTuningDefaults()
 	if in.Reset != nil && *in.Reset {
 		// Keep only the structural fields an operator must not lose by asking
 		// for defaults: everything that is not hot-tunable survives a reset.
@@ -595,24 +609,40 @@ func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
 		next.DebugRequestPhases = &v
 	}
 	if err := next.normalizeAndValidateDynamicFields(); err != nil {
-		return Config{}, err
+		return Config{}, false, err
 	}
 	if err := next.validateTuning(); err != nil {
-		return Config{}, err
+		return Config{}, false, err
 	}
 
-	if in == (SettingsInput{}) {
-		return next, nil
+	if configValuesEqual(previous, next) {
+		return previous, false, nil
 	}
 	b, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
-		return Config{}, err
+		return Config{}, false, err
 	}
 	if err = atomicFile(s.path, append(b, '\n'), 0600); err != nil {
-		return Config{}, err
+		return Config{}, false, err
 	}
 	s.cfg = next
-	return next.withTuningDefaults(), nil
+	return next.withTuningDefaults(), true, nil
+}
+
+// configValuesEqual compares effective configurations. A nil debug flag and an
+// explicit false have the same behavior, so they must not force a rewrite just
+// because their Go representation differs.
+func configValuesEqual(a, b Config) bool {
+	aDebug, bDebug := a.requestPhaseDebugOn(), b.requestPhaseDebugOn()
+	a.DebugRequestPhases, b.DebugRequestPhases = nil, nil
+	// withTuningDefaults clones a non-nil empty slice into nil. Empty and nil
+	// lists have identical behavior here, so canonicalize before comparing.
+	for _, list := range []*[]string{&a.AllowedOrigins, &b.AllowedOrigins, &a.BootstrapFiles, &b.BootstrapFiles, &a.ExecutableDirs, &b.ExecutableDirs} {
+		if len(*list) == 0 {
+			*list = nil
+		}
+	}
+	return aDebug == bDebug && reflect.DeepEqual(a, b)
 }
 
 func atomicFile(path string, data []byte, perm os.FileMode) error {

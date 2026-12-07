@@ -51,8 +51,12 @@ type transferResource struct {
 	parent       *os.Root
 	target       string
 	staged       string
+	stagedPath   string // Absolute path of a chunk staging file, for the crash-recovery ledger.
 	file         *os.File
 	removeTarget bool
+	// onStageRemoved is called with stagedPath after a chunk staging entry is
+	// removed, committed, or abandoned, so the in-flight ledger can drop it.
+	onStageRemoved func(string)
 }
 
 func (r *transferResource) close() {
@@ -66,7 +70,11 @@ func (r *transferResource) close() {
 	if r.parent != nil {
 		if r.staged != "" {
 			_ = r.parent.Remove(r.staged)
+			if r.onStageRemoved != nil && r.stagedPath != "" {
+				r.onStageRemoved(r.stagedPath)
+			}
 			r.staged = ""
+			r.stagedPath = ""
 		}
 		if r.removeTarget {
 			_ = r.parent.Remove(r.target)
@@ -82,6 +90,8 @@ type TransferManager struct {
 	uploadLocks       map[string]*sync.Mutex
 	uploadIdleTimeout time.Duration // 0 uses transferUploadIdleTimeout
 	uploadMaxDuration time.Duration // 0 uses transferUploadMaxDuration
+	chunkLedger       *chunkLedger
+	startupErr        error
 }
 
 const (
@@ -155,8 +165,17 @@ func (r *uploadDeadlineReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func NewTransferManager() *TransferManager {
-	return &TransferManager{tickets: map[string]ticket{}, uploadLocks: map[string]*sync.Mutex{}}
+// NewTransferManager builds the process-local transfer registry. An optional
+// state directory enables the lightweight in-flight chunk ledger: startup reads
+// only that ledger (never the workspace) and removes staging files left by a
+// previous crash.
+func NewTransferManager(stateDirs ...string) *TransferManager {
+	t := &TransferManager{tickets: map[string]ticket{}, uploadLocks: map[string]*sync.Mutex{}}
+	if len(stateDirs) > 0 && stateDirs[0] != "" {
+		t.chunkLedger = newChunkLedger(stateDirs[0])
+		t.startupErr = t.chunkLedger.recover()
+	}
+	return t
 }
 
 // Called with the map lock held; never wait for an active upload here.
@@ -222,7 +241,7 @@ func (t *TransferManager) createWithOverwrite(direction, path string, maxBytes i
 	if err != nil {
 		return "", err
 	}
-	return t.addTicket(ticket{direction: direction, path: path, maxBytes: maxBytes, overwrite: overwrite, resource: &transferResource{parent: parent, target: filepath.Base(path)}})
+	return t.addTicket(ticket{direction: direction, path: path, maxBytes: maxBytes, overwrite: overwrite, resource: &transferResource{parent: parent, target: filepath.Base(path), onStageRemoved: t.removeChunkEntry}})
 }
 
 // openTransferParent resolves and creates only beneath the workspace root,
@@ -257,6 +276,12 @@ func (t *TransferManager) prepareWorkspace(c Config, in TransferInput) (string, 
 	if in.Direction != "upload" && in.Direction != "download" {
 		return "", errors.New("direction must be upload or download")
 	}
+	if in.Direction == "upload" {
+		raw := strings.TrimSpace(in.Path)
+		if len(raw) > 0 && os.IsPathSeparator(raw[len(raw)-1]) {
+			return "", errors.New("upload destination must be a file, not a directory (remove the trailing path separator)")
+		}
+	}
 	path, err := resolveConfigPath(c, in.Path)
 	if err != nil {
 		return "", err
@@ -284,15 +309,22 @@ func (t *TransferManager) prepareWorkspace(c Config, in TransferInput) (string, 
 		if err != nil {
 			return "", err
 		}
-		item.resource = &transferResource{parent: parent, target: name}
-		if !in.Overwrite {
-			if _, err = parent.Lstat(name); err == nil {
+		item.resource = &transferResource{parent: parent, target: name, onStageRemoved: t.removeChunkEntry}
+		// Inspect the destination regardless of overwrite: an existing
+		// directory can never be replaced by a file rename, so issue no ticket
+		// that would only fail later at PUT/PATCH time.
+		if info, statErr := parent.Lstat(name); statErr == nil {
+			if info.IsDir() {
+				item.resource.close()
+				return "", errors.New("upload destination is an existing directory; provide a file path")
+			}
+			if !in.Overwrite {
 				item.resource.close()
 				return "", errors.New("upload destination already exists; use overwrite=true only when intentional")
-			} else if !os.IsNotExist(err) {
-				item.resource.close()
-				return "", err
 			}
+		} else if !os.IsNotExist(statErr) {
+			item.resource.close()
+			return "", statErr
 		}
 	}
 	return t.addTicket(item)

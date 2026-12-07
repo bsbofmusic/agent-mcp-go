@@ -734,13 +734,13 @@ func (a *App) registerSettings(s *mcp.Server) {
 		// The SDK validates the arguments against strictSchemaFor[SettingsInput]()
 		// and decodes them straight into the pointer struct: an omitted field
 		// stays nil while an explicit zero allocates a non-nil pointer (and an
-		// explicit [] a non-nil empty slice), so ConfigStore.Update still rejects
+		// explicit [] a non-nil empty slice), so ConfigStore.UpdateWithChange still rejects
 		// an out-of-range explicit zero instead of mistaking it for an omission.
-		c, err := a.config.Update(in)
+		c, changed, err := a.config.UpdateWithChange(in)
 		if err != nil {
 			return nil, TextOut{}, err
 		}
-		if in == (SettingsInput{}) {
+		if !changed {
 			return nil, TextOut{"no changes:\n" + tuningText(c)}, nil
 		}
 		return nil, TextOut{"saved and active:\n" + tuningText(c)}, nil
