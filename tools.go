@@ -578,6 +578,12 @@ func (a *App) registerMCP(s *mcp.Server) {
 			if err != nil {
 				return nil, nil, err
 			}
+			if len(sources) != 0 {
+				descriptions := loadAgwRouteDescriptions(a.config.Get().AgentGatewayConfigPath)
+				for i := range sources {
+					sources[i].setDescription(descriptions)
+				}
+			}
 			out := SourcesOut{Sources: sources, Total: len(sources)}
 			q := strings.ToLower(strings.TrimSpace(in.Query))
 			if q != "" || in.Limit > 0 {

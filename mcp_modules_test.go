@@ -137,6 +137,7 @@ type routeUpstream struct {
 	names  []string
 	strip  map[string]bool
 	hits   atomic.Int32
+	lists  atomic.Int32
 }
 
 func routeTool(name, description string) *mcp.Tool {
@@ -161,6 +162,7 @@ func newRouteUpstreamOptions(t *testing.T, pageSize int, strip []string, tools .
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			res, err := next(ctx, method, req)
 			if err == nil && method == "tools/list" {
+				u.lists.Add(1)
 				if list, ok := res.(*mcp.ListToolsResult); ok {
 					for _, tool := range list.Tools {
 						if tool != nil && u.strip[tool.Name] {
@@ -523,6 +525,35 @@ func TestMCPModuleCompactExactIdentity(t *testing.T) {
 				t.Errorf("exact metadata %q lost: %s", marker, text)
 			}
 		}
+	}
+}
+
+func TestMCPModuleSchemaReadsOnlyNeededPages(t *testing.T) {
+	upstream := newRouteUpstreamOptions(t, 1, nil,
+		routeTool("alpha", "first"), routeTool("beta", "second"), routeTool("gamma", "third"),
+	)
+	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{
+		{"name": "fixture", "path": "/mcp/fixture", "url": upstream.url(), "description": "fixture purpose"},
+	}})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		pages int32
+	}{{"alpha", 1}, {"beta", 2}, {"gamma", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := upstream.lists.Load()
+			_, schema, err := f.app.mcpToolSchema(ctx, "fixture", tc.name)
+			if err != nil || schema.Tool["name"] != tc.name || schema.Source.Description != "fixture purpose" {
+				t.Fatalf("unexpected schema: %+v, %v", schema, err)
+			}
+			if pages := upstream.lists.Load() - before; pages != tc.pages {
+				t.Fatalf("tools/list pages = %d, want %d", pages, tc.pages)
+			}
+		})
+	}
+	listed, err := f.app.searchRouteTools(ctx, SearchMCPInput{Source: "fixture"})
+	if err != nil || listed.Total != 3 {
+		t.Fatalf("full listing lost tools: %+v, %v", listed, err)
 	}
 }
 

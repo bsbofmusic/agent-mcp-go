@@ -175,44 +175,17 @@ func (a *App) listSources(ctx context.Context) ([]UpstreamSource, error) {
 	if err := json.Unmarshal(body, &dump); err != nil {
 		return nil, fmt.Errorf("decode AgentGateway runtime config: %w", err)
 	}
-	sources := sourcesFromAdminDump(dump)
-	if len(sources) == 0 {
-		return []UpstreamSource{}, nil
-	}
-	applyRouteDescriptions(sources, strings.TrimSpace(cfg.AgentGatewayConfigPath))
-	return sources, nil
+	return sourcesFromAdminDump(dump), nil
 }
 
-// applyRouteDescriptions fills each route's Description from a matching
-// `# agw-desc:` comment. A route without one keeps an empty description, which
-// `omitempty` drops; it is never guessed or fabricated.
-func applyRouteDescriptions(sources []UpstreamSource, configPath string) {
-	descriptions := loadAgwRouteDescriptions(configPath)
-	if len(descriptions) == 0 {
-		return
-	}
-	for i := range sources {
-		source := &sources[i]
-		for _, key := range routeLookupKeys(*source) {
-			if description, ok := descriptions[key]; ok && description != "" {
-				source.Description = description
-				break
-			}
+// setDescription enriches discovery results that expose the route to callers.
+func (source *UpstreamSource) setDescription(descriptions map[string]string) {
+	for _, key := range []string{source.Name, strings.TrimPrefix(source.Name, "/"), source.ID} {
+		if description := descriptions[key]; description != "" {
+			source.Description = description
+			return
 		}
 	}
-}
-
-// routeLookupKeys returns the candidate names a route may be known by: its
-// runtime name and its /mcp/<slug> slug, with a leading slash trimmed.
-func routeLookupKeys(source UpstreamSource) []string {
-	keys := make([]string, 0, 4)
-	for _, candidate := range []string{strings.TrimSpace(source.Name), source.ID} {
-		if candidate == "" {
-			continue
-		}
-		keys = append(keys, candidate, strings.TrimPrefix(candidate, "/"))
-	}
-	return keys
 }
 
 // sourcesFromAdminDump extracts the dedicated /mcp/<slug> routes a config dump
@@ -418,7 +391,7 @@ func (e *moduleDirectoryError) Unwrap() error { return e.err }
 const maxRouteToolPages = 50
 
 // connectUpstreamRoute opens one direct Streamable HTTP client session to a
-// route endpoint, shared by fetchRouteTools and mcpCallTool. It logs the
+// route endpoint, shared by visitRouteToolPages and mcpCallTool. It logs the
 // "upstream_connect" phase and returns a cleanup func that logs
 // "upstream_close" and closes the session, so the blocked-stage diagnostics
 // sequence stays identical.
@@ -439,21 +412,19 @@ func (a *App) connectUpstreamRoute(parent, callCtx context.Context, endpoint str
 	return conn, cleanup, nil
 }
 
-// fetchRouteTools reads one route's current tool directory directly over the
-// native Streamable HTTP transport. AgentGateway stays the only route registry
-// (listSources), but a route's own tools and schemas come from that route.
-func (a *App) fetchRouteTools(parent context.Context, source UpstreamSource) ([]*mcp.Tool, error) {
+// visitRouteToolPages walks the live route directory until the visitor stops
+// or pagination ends.
+func (a *App) visitRouteToolPages(parent context.Context, source UpstreamSource, visit func([]*mcp.Tool) bool) error {
 	cfg := a.config.Get()
 	// An upstream negotiation must not inherit inbound MCP protocol values.
 	ctx, cancel := upstreamContext(parent, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
 	defer cancel()
 	conn, cleanup, err := a.connectUpstreamRoute(parent, ctx, source.URL)
 	if err != nil {
-		return nil, &moduleDirectoryError{err}
+		return &moduleDirectoryError{err}
 	}
 	defer cleanup()
 	logRequestPhase(parent, "upstream_list")
-	tools := []*mcp.Tool{}
 	seen := map[string]bool{}
 	cursor := ""
 	for page := 0; page < maxRouteToolPages; page++ {
@@ -462,15 +433,29 @@ func (a *App) fetchRouteTools(parent context.Context, source UpstreamSource) ([]
 			if ctx.Err() != nil {
 				err = ctx.Err()
 			}
-			return nil, &moduleDirectoryError{err}
+			return &moduleDirectoryError{err}
 		}
-		tools = append(tools, result.Tools...)
+		if !visit(result.Tools) {
+			break
+		}
 		next := result.NextCursor
 		if next == "" || next == cursor || seen[next] {
-			return tools, nil
+			break
 		}
 		seen[next] = true
 		cursor = next
+	}
+	return nil
+}
+
+func (a *App) fetchRouteTools(parent context.Context, source UpstreamSource) ([]*mcp.Tool, error) {
+	tools := []*mcp.Tool{}
+	err := a.visitRouteToolPages(parent, source, func(page []*mcp.Tool) bool {
+		tools = append(tools, page...)
+		return true
+	})
+	if err != nil {
+		return nil, err
 	}
 	return tools, nil
 }
@@ -838,25 +823,32 @@ func (a *App) mcpToolSchema(ctx context.Context, sourceID, tool string) (*mcp.Ca
 	if err != nil {
 		return nil, GetMCPOut{}, err
 	}
-	tools, err := a.fetchRouteTools(ctx, source)
+	var found *mcp.Tool
+	err = a.visitRouteToolPages(ctx, source, func(page []*mcp.Tool) bool {
+		for _, candidate := range page {
+			if candidate != nil && candidate.Name == tool && candidate.InputSchema != nil {
+				found = candidate
+				return false
+			}
+		}
+		return true
+	})
 	if err != nil {
 		return nil, GetMCPOut{}, err
 	}
-	for _, candidate := range tools {
-		if candidate == nil || candidate.Name != tool || candidate.InputSchema == nil {
-			continue
-		}
-		raw, err := json.Marshal(candidate)
-		if err != nil {
-			return nil, GetMCPOut{}, err
-		}
-		found, err := decodedTool(raw)
-		if err != nil {
-			return nil, GetMCPOut{}, err
-		}
-		return nil, GetMCPOut{Source: source, Tool: found}, nil
+	if found == nil {
+		return nil, GetMCPOut{}, errors.New("tool schema not found in selected source")
 	}
-	return nil, GetMCPOut{}, errors.New("tool schema not found in selected source")
+	raw, err := json.Marshal(found)
+	if err != nil {
+		return nil, GetMCPOut{}, err
+	}
+	exact, err := decodedTool(raw)
+	if err != nil {
+		return nil, GetMCPOut{}, err
+	}
+	source.setDescription(loadAgwRouteDescriptions(a.config.Get().AgentGatewayConfigPath))
+	return nil, GetMCPOut{Source: source, Tool: exact}, nil
 }
 
 // mcpCallTool invokes one upstream tool directly with the official Go SDK, so

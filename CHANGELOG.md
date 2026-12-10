@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.3
+
+- Shared MCP tool listings and calls resolve routes from the live AgentGateway dump without reading the optional YAML descriptions. Source listings and successful schema lookups still include those descriptions.
+- Exact schema lookup stops as soon as it finds the requested tool and a non-null input schema. On the three-page regression fixture, first-page lookups send one `tools/list` request, down from three. Full listings still read every page within the existing bound.
+- Updated the public MCP Go SDK to v1.9.1 and JSON Schema library to v0.4.4. The SDK restores exact integer inputs written as `1.0` or `1e0` in tool requests.
+
 ## 4.0.2
 
 Patch release tightening failed-upload cleanup bookkeeping; no tool-surface or dependency changes.

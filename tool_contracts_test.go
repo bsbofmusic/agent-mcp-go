@@ -73,48 +73,12 @@ func assertContractOutput(t *testing.T, cs *mcp.ClientSession, name string, resu
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := resolved.Validate(contractValidationInstance(t, result.StructuredContent)); err != nil {
+		if err := resolved.Validate(result.StructuredContent); err != nil {
 			t.Fatalf("advertised %s schema rejected actual result: %v", name, err)
 		}
 		return
 	}
 	t.Fatalf("tool %s not listed", name)
-}
-
-// contractValidationInstance re-numbers a decoded payload for validation.
-//
-// go-sdk v1.9.0 decodes wire numbers as json.Number to keep them exact. That is
-// the improvement this release wants, but jsonschema treats a json.Number as an
-// opaque string, so validating the raw value would report every number as a type
-// error. The SDK resolves the same conflict internally before it validates a
-// handler's Out; this mirrors it for the value decoded back off the wire.
-func contractValidationInstance(t *testing.T, value any) any {
-	t.Helper()
-	switch v := value.(type) {
-	case json.Number:
-		if i, err := v.Int64(); err == nil {
-			return i
-		}
-		f, err := v.Float64()
-		if err != nil {
-			t.Fatalf("number %s is not representable for validation", v)
-		}
-		return f
-	case map[string]any:
-		m := make(map[string]any, len(v))
-		for k, e := range v {
-			m[k] = contractValidationInstance(t, e)
-		}
-		return m
-	case []any:
-		s := make([]any, len(v))
-		for i, e := range v {
-			s[i] = contractValidationInstance(t, e)
-		}
-		return s
-	default:
-		return value
-	}
 }
 
 func TestToolContractsTextAndErrors(t *testing.T) {
@@ -148,6 +112,21 @@ func TestToolContractsTextAndErrors(t *testing.T) {
 	}
 	if _, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "missing", Arguments: map[string]any{}}); err == nil {
 		t.Fatal("unknown tool protocol error suppressed")
+	}
+}
+
+func TestToolContractExactIntegerWireInputs(t *testing.T) {
+	app, server := coreBoundaryServer(t)
+	path := filepath.Join(app.config.Get().WorkRoot, "numbers.txt")
+	if err := os.WriteFile(path, []byte("one\ntwo\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client := contractClient(t, server)
+	result := coreBoundaryCall(t, client, "read_file", map[string]any{
+		"path": path, "offset": json.Number("1.0"), "limit": json.Number("1e0"),
+	})
+	if result.IsError || contractJSON(t, result.StructuredContent)["output"] != "2\ttwo\n" {
+		t.Fatalf("exact integer arguments did not reach read_file: %s", toolText(result))
 	}
 }
 

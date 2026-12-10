@@ -6,11 +6,12 @@ AMG is a standalone workspace MCP server. Skills, shared MCP routes, and the can
 | --- | --- |
 | Files, commands, transfers, and runtime settings | AMG workspace runtime |
 | Skill inventory and Skill content | Existing Skills directory/manager, read on demand |
-| Module inventory and tool/schema listing | Canonical shared MCP helper and gateway |
+| Module inventory | AgentGateway's native Admin API |
+| Tool and schema listing | Selected MCP route, queried through the official Go SDK |
 | Long-term memory archive | Optional on-disk archive configured by the deployment (for example an Obsidian `brain/` vault read before its raw transcript store; the former MemOS route is retired) |
 | Shared native result delivery | AMG's small official SDK invocation adapter |
 
-The default workflow loads a selected module rather than all upstream schemas. The three compatibility wrappers remain callable, but do not add another source of truth. Two HTTP modes, independent transfer URLs and direct command control remain core AMG capabilities. Optional integrations need no additional AMG daemon.
+The default workflow loads a selected module on demand. Two HTTP modes, independent transfer URLs and direct command control remain core AMG capabilities.
 
 ## HTTP clients and ingress
 
@@ -178,7 +179,7 @@ AMG reads this existing directory on demand. It does not create a second registr
 
 `agentgateway_admin_url` is an optional HTTP(S) URL pointing to AgentGateway's native Admin API config dump (for example `http://127.0.0.1:19091/config_dump`). AMG queries it directly over Go's standard `net/http` client (no ambient proxy, no redirects, bounded to 4 MiB and `mcp_discovery_timeout_seconds`) with zero helper subprocesses.
 
-Route discovery reads the `binds` array in `/config_dump`, extracts every exact `/mcp/<slug>` route path, normalizes wildcard bind addresses (`""`, `0.0.0.0`, `::`, `*`) to `127.0.0.1`, and builds `http://<host>:<port>/mcp/<slug>`. Source IDs are `<slug>`, sorted deterministically; source lookup accepts that ID or route name. Optional `# agw-desc:` comments in `agentgateway_config_path` (fail-open, never implicitly reading `$HOME` or environment variables) populate `description`; routes without one leave `description` empty.
+Route discovery reads the `binds` array in `/config_dump`, extracts every exact `/mcp/<slug>` route path, normalizes wildcard bind addresses (`""`, `0.0.0.0`, `::`, `*`) to `127.0.0.1`, and builds `http://<host>:<port>/mcp/<slug>`. Source IDs are `<slug>` and are sorted deterministically. Source lookup accepts that ID or route name. `action=sources` and successful `action=schema` read optional `# agw-desc:` comments from `agentgateway_config_path` to populate route descriptions.
 
 Once routes are discovered, AMG connects **directly to the selected route URL** using the official Go SDK's Streamable HTTP client (`DisableStandaloneSSE: true`) for `action=tools`, `action=schema`, and `action=call`—zero helper subprocesses are spawned anywhere in the `mcp` lifecycle.
 
@@ -195,7 +196,7 @@ Unscoped `mcp action=tools` with a literal `query` and no `source` remains an op
 
 Partial fallback results set `incomplete: true`, `unavailableSources`, and safe per-source `sourceFailures` for this request. Empty catalogs are distinct from failed reads. Results are not retained for later requests, so failed or removed modules cannot reappear from an old index; `stale` remains false or omitted. Upstream errors do not establish the cause or health of other modules. Selected-module failures return an error for that module and do not launch a global search.
 
-Directory listing and exact schema retrieval paginate `tools/list` directly over Streamable HTTP (bounded to 50 pages per route, with cursor cycle protection) under `mcp_discovery_timeout_seconds`. `mcp action=call` connects directly to the selected route URL under `command_timeout_seconds` and returns native MCP content blocks, structured results, and metadata without adding custom upstream Authorization headers; discovered routes must be reachable and usable by this process with that transport.
+Directory listing and exact schema retrieval paginate `tools/list` directly over Streamable HTTP under `mcp_discovery_timeout_seconds`, up to 50 pages per route with cursor cycle protection. Exact schema retrieval stops at the first page with the requested tool and a non-null input schema. `mcp action=call` connects directly to the selected route URL under `command_timeout_seconds` and returns native MCP content blocks, structured results, and metadata without adding custom upstream Authorization headers; discovered routes must be reachable and usable by this process with that transport.
 
 An empty `agentgateway_admin_url` makes these optional integration calls report `agentgateway_admin_url not configured`; workspace tools remain available. Legacy `shared_mcp_bin` keys in older configs are cleanly ignored on load and stripped on the next `settings` save. AMG includes no shared MCP CLI, gateway, route inventory, credentials, or memory service.
 
