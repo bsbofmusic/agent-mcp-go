@@ -61,22 +61,24 @@ func (cmd *execution) sessionStdinPipe() (*os.File, error) {
 	}
 	security := windows.SecurityAttributes{SecurityDescriptor: descriptor}
 	security.Length = uint32(unsafe.Sizeof(security))
-	// Keep the child side synchronous for native stdin, and give only the
-	// parent's writer an overlapped handle. Go 1.26's os.NewFile polls it.
-	const writerFlags = windows.PIPE_ACCESS_OUTBOUND | windows.FILE_FLAG_FIRST_PIPE_INSTANCE | windows.FILE_FLAG_OVERLAPPED
-	writeHandle, err := windows.CreateNamedPipe(path, writerFlags, windows.PIPE_REJECT_REMOTE_CLIENTS, 1, 16<<10, 0, 0, &security)
+	// Keep the child side synchronous for native stdin, and open the parent's
+	// writer as a connected overlapped client handle with FILE_READ_ATTRIBUTES
+	// so Go's os.NewFile detects non-blocking mode and registers it with IOCP.
+	const readerFlags = windows.PIPE_ACCESS_INBOUND | windows.FILE_FLAG_FIRST_PIPE_INSTANCE
+	readHandle, err := windows.CreateNamedPipe(path, readerFlags, windows.PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 16<<10, 0, &security)
 	if err != nil {
 		return nil, fmt.Errorf("create shell stdin pipe: %w", err)
+	}
+	writeHandle, err := windows.CreateFile(path, windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED, 0)
+	if err != nil {
+		_ = windows.CloseHandle(readHandle)
+		return nil, fmt.Errorf("open shell stdin pipe: %w", err)
 	}
 	stdin := os.NewFile(uintptr(writeHandle), name)
 	if err := stdin.SetWriteDeadline(time.Time{}); err != nil {
 		_ = stdin.Close()
+		_ = windows.CloseHandle(readHandle)
 		return nil, fmt.Errorf("shell stdin does not support write deadlines: %w", err)
-	}
-	readHandle, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("open shell stdin pipe: %w", err)
 	}
 	// A successfully opened client has already connected. The single
 	// instance prevents any other process from joining this connection.
