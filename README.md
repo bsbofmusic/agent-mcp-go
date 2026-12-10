@@ -89,11 +89,12 @@ curl -fsS http://127.0.0.1:3100/healthz              # verifies X-AMG-Version
 ```
 
 <details>
-<summary><strong>Connect clients (Bearer header, Gemini Web, Claude Web, ChatGPT, DSH, Codex, Cursor)</strong></summary>
+<summary><strong>Connect clients (Bearer header, Gemini Web, Claude Web, DSH, Codex, Cursor)</strong></summary>
 
 - **Static Bearer header (CLI / desktop / local):** URL `http://127.0.0.1:3100/mcp` (or `/mcp/stateless`) with `Authorization: Bearer <contents of mcp-token>`.
 - **Hosted Web clients (OAuth 2.1 with PKCE + zero-credential DCR):** Expose behind HTTPS on a dedicated subdomain (never a subpath), set `public_url`, `allowed_origins`, and `"oauth": { "enabled": true }`, then connect to `<public_url>/mcp/stateless` leaving Client ID/Secret blank and approve consent with your `mcp-token`.
-- **Gemini Web battle-tested notes:** Prefer `/mcp/stateless` to prevent session drift; set `"annotations_mode": "trusted"` on private single-owner hosts; disable reverse-proxy response buffering and set read timeout to 600-900s; enable sandbox network access in Gemini settings for 300 MiB+ `file_transfer` capability URLs.
+- **Gemini Web battle-tested notes:** Prefer `/mcp/stateless` to prevent session drift; set `"annotations_mode": "trusted"` on private single-owner hosts; disable reverse-proxy response buffering and set read timeout to 600-900s. **For direct binary / 300 MiB `file_transfer` uploads & downloads**, open Gemini **Task Settings** and turn on **"Allow remote computer to access the network"** so the sandbox can call AMG's HTTP transfer URLs directly (otherwise it cannot reach your host).
+- **ChatGPT Web (discontinued):** Active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued. Standard MCP clients (Gemini Web, Claude, Codex, Cursor, DSH, and other OAuth 2.1 / Bearer / stdio hosts) remain actively supported.
 - Full per-client recipes live in [docs/integrations.md](docs/integrations.md#first-http-connection).
 
 </details>
@@ -101,7 +102,7 @@ curl -fsS http://127.0.0.1:3100/healthz              # verifies X-AMG-Version
 ## Highlights
 
 - **Upstream-Standard Core:** Built directly on the official [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) (Streamable HTTP, `StdioTransport`, OAuth 2.1 discovery) and Go stdlib `os.OpenRoot` confinement. Zero bespoke protocols, zero Docker requirement.
-- **One Workspace, Any Client:** Connect ChatGPT, Gemini Web, Claude, Codex, Cursor, DSH, or any MCP client to the same workspace with bounded on-demand context (`AGENTS.md` / `CLAUDE.md`, Skills index, live upstream MCP discovery).
+- **One Workspace, Any Client:** Connect Gemini Web, Claude, Codex, Cursor, DSH, or any standard MCP client to the same workspace with bounded on-demand context (`AGENTS.md` / `CLAUDE.md`, Skills index, live upstream MCP discovery).
 - **Production Hardened:** Concurrent multi-agent `git worktree` support, independent Shell yield windows, process-tree termination with zero orphans, 16 MiB chunked uploads with SHA-256 & `409` no-clobber, and hot-tunable limits via `settings`.
 
 ## Benchmarks
@@ -188,7 +189,7 @@ AMG prefers upstream standards over local code. Each adapter below will be retir
 | # | Current Adapter | Retirement Condition & Upstream Tracking |
 | --- | --- | --- |
 | 1 | AgentGateway dump & `# agw-desc` parsing | Stable runtime API returning active route IDs, paths, and descriptions without initializing backends. [AgentGateway #4724](https://github.com/agentgateway/agentgateway/issues/4724) · [Draft PR #4808](https://github.com/agentgateway/agentgateway/pull/4808) |
-| 2 | `initialize` Skills index & local `skills` tool | Stable Go SDK ships SEP-2640 + filesystem provider, with end-to-end support in ChatGPT and Gemini. [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview.md) · [Go SDK #1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238) · [Go SDK #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
+| 2 | `initialize` Skills index & local `skills` tool | Stable Go SDK ships SEP-2640 + filesystem provider, with end-to-end support in target clients such as Gemini and Claude. [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview.md) · [Go SDK #1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238) · [Go SDK #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
 | 3 | Progressive upstream MCP discovery | Stable open-source gateway or SDK offers on-demand list/schema/call, native passthrough, and per-route fault isolation (closed-source Enterprise modes excluded). [AgentGateway #1239](https://github.com/agentgateway/agentgateway/issues/1239) · [Tool modes](https://docs.solo.io/agentgateway/standalone/latest/mcp/tool-mode/) |
 | 4 | Built-in OAuth 2.1 issuer & DCR | Open-source gateway + lightweight IdP handles target clients with CIMD / registration compatibility; owner bearer checks stay in AMG. [MCP client registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration.md) · [AgentGateway #4807](https://github.com/agentgateway/agentgateway/issues/4807) |
 | 5 | Non-interactive Shell task polling | Stable MCP Tasks (SEP-1686) in Go SDK & target clients covers polling, cancellation, and recovery; interactive `stdin` and process trees stay in AMG. [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview.md) · [Go SDK #1335](https://github.com/modelcontextprotocol/go-sdk/issues/1335) · [Go SDK #626](https://github.com/modelcontextprotocol/go-sdk/issues/626) |

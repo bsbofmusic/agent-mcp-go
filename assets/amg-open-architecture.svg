@@ -7,7 +7,7 @@
     <rect x="40" y="46" width="145" height="65" rx="11" fill="#f8fafc" stroke="#dce4ee"/>
     <rect x="99" y="51" width="27" height="27" rx="7" fill="#e2f5ed"/>
     <text x="112.5" y="70" font-size="17" font-weight="700" fill="#166e56">C</text>
-    <text x="112.5" y="99" font-size="15" font-weight="600" fill="#172536">ChatGPT</text>
+    <text x="112.5" y="99" font-size="15" font-weight="600" fill="#172536">Codex</text>
     <rect x="195" y="46" width="145" height="65" rx="11" fill="#f8fafc" stroke="#dce4ee"/>
     <rect x="254" y="51" width="27" height="27" rx="7" fill="#e8efff"/>
     <text x="267.5" y="70" font-size="17" font-weight="700" fill="#365cce">G</text>

@@ -112,7 +112,7 @@ Use the [HTTPS and OAuth setup below](#gemini-web-and-oauth-clients) with `/mcp/
 
 ## Gemini Web and OAuth clients
 
-Hosted clients such as Google Gemini Web Connected Apps, Claude Web, and ChatGPT sign in through a browser and cannot attach a static `Authorization` header. AMG ships an OAuth 2.1 authorization server as an optional entry point for these hosts: it is disabled by default, and every field is documented in [configuration](configuration.md#oauth-authorization-server).
+Hosted clients such as Google Gemini Web Connected Apps and Claude Web sign in through a browser and cannot attach a static `Authorization` header. AMG ships an OAuth 2.1 authorization server as an optional entry point for these hosts: it is disabled by default, and every field is documented in [configuration](configuration.md#oauth-authorization-server). *(Note: active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued.)*
 
 Point `public_url` at a stable HTTPS origin first, then enable OAuth and restart:
 
@@ -154,6 +154,7 @@ Conclusion: the current implementation works as a custom MCP connection under th
 5. The browser opens AMG's consent page; enter the owner passkey as described in the next section.
 6. After approval the browser redirects back to Gemini. Access and refresh TTLs both default to `0`, so neither expires on the server by default. [Positive TTLs and revocation](#consent-and-token-lifetime) can limit a grant.
 7. Verify by selecting `@<App Name>` from the `@` mention menu in a new chat and asking Gemini to call a read-only tool such as `brief` (`{"sections":"time"}` or `{"sections":"identity"}`). Whether write/shell calls prompt for confirmation depends on `annotations_mode` (`default` vs. `trusted`) and host policy, documented under [Gemini repeated tool confirmations](#gemini-repeated-tool-confirmations).
+8. **Enable direct file transfers (optional but recommended):** In Gemini Web **Task Settings**, turn on **"Allow remote computer to access the network"** so Gemini's sandbox can call AMG's `file_transfer` HTTP upload and download URLs directly (supports binary files and resumable chunked transfers up to 300 MiB).
 
 Use `/mcp/stateless` whenever a host reconnects between turns or does not reliably retain `Mcp-Session-Id` (including Gemini Web multi-turn sessions, where stateful `/mcp` connections frequently drop tool bindings after the first turn). Because `/mcp/stateless` has no persistent transport session ID, pass explicit paths and `workdir`/`directory` arguments on each call.
 

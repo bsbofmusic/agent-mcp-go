@@ -89,11 +89,12 @@ curl -fsS http://127.0.0.1:3100/healthz              # 校验服务状态与 X-A
 ```
 
 <details>
-<summary><strong>接入客户端（静态 Bearer、Gemini 网页版、Claude、ChatGPT、DSH、Codex、Cursor）</strong></summary>
+<summary><strong>接入客户端（静态 Bearer、Gemini 网页版、Claude、DSH、Codex、Cursor）</strong></summary>
 
 - **静态 Bearer 请求头（CLI / 桌面端 / 本机）：** 端点填 `http://127.0.0.1:3100/mcp`（或 `/mcp/stateless`），请求头带 `Authorization: Bearer <mcp-token 内容>`。
 - **云端 Web 客户端（OAuth 2.1 + PKCE + 免预注册 DCR）：** 通过独立子域名 HTTPS 反代暴露（切勿挂子路径），配置 `public_url`、`allowed_origins` 与 `"oauth": { "enabled": true }`，客户端连 `<public_url>/mcp/stateless`，Client ID/Secret 留空，同意页输入 `mcp-token` 即可。
-- **Gemini 网页版实测要点：** 优先连 `/mcp/stateless` 避免会话漂移；个人主机建议开 `"annotations_mode": "trusted"`；反代关闭响应缓冲并将读超时设为 600-900s；如需 300 MiB+ 大文件直传，请在 Gemini 设置里开启沙箱网络访问。
+- **Gemini 网页版实测要点：** 优先连 `/mcp/stateless` 避免会话漂移；个人主机建议开 `"annotations_mode": "trusted"`；反代关闭响应缓冲并将读超时设为 600-900s。**如需双向直传二进制或 300 MiB 以内大文件**，请在 Gemini 网页版 **任务设置** 中打开 **「允许远程计算机访问网络」** 开关，开启后沙盒即可直连 AMG 的 `file_transfer` HTTP 通道完成上传与下载。
+- **ChatGPT 网页版（停止维护）：** 本项目已停止对 ChatGPT 网页版的后续适配与维护。标准 MCP 客户端（Gemini 网页版、Claude、Codex、Cursor、DSH 等 OAuth 2.1 / Bearer / stdio 宿主）继续保持积极支持。
 - 五大主流客户端首连配置见 [docs/integrations.md](docs/integrations.md#first-http-connection)。
 
 </details>
@@ -101,7 +102,7 @@ curl -fsS http://127.0.0.1:3100/healthz              # 校验服务状态与 X-A
 ## 核心特点
 
 - **公版底座，零重造轮子：** 直接基于官方 [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk)（Streamable HTTP、`StdioTransport`、OAuth 2.1 发现）与 Go 标准库 `os.OpenRoot` 沙箱构建，无自定义协议、无 Docker 依赖。
-- **一台工作主机，任意客户端接入：** ChatGPT、Gemini 网页版、Claude、Codex、Cursor、DSH 等任意 MCP 客户端共用同一套工作区，握手期按需下发有界上下文（`AGENTS.md` / `CLAUDE.md`、Skills 索引与上游 MCP 发现）。
+- **一台工作主机，任意客户端接入：** Gemini 网页版、Claude、Codex、Cursor、DSH 等任意标准 MCP 客户端共用同一套工作区，握手期按需下发有界上下文（`AGENTS.md` / `CLAUDE.md`、Skills 索引与上游 MCP 发现）。
 - **生产级稳定性与并发：** 原生适配多 Agent 并行 `git worktree`、独立 Shell yield 窗口、进程树强杀零孤儿、16 MiB 分片续传（SHA-256 + `409` 防覆盖）以及免重启 `settings` 热调参。
 
 ## 实测性能与稳定性
@@ -188,7 +189,7 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 | # | 当前自研适配 | 退役验收条件与上游跟踪 |
 | --- | --- | --- |
 | 1 | AgentGateway dump 与 `# agw-desc` 解析 | 稳定版运行时 API 直接返回活跃路由 ID、路径与描述且不初始化后端。[AgentGateway #4724](https://github.com/agentgateway/agentgateway/issues/4724) · [Draft PR #4808](https://github.com/agentgateway/agentgateway/pull/4808) |
-| 2 | `initialize` Skills 摘要与本地 `skills` 工具 | 官方 Go SDK 稳定版合入 SEP-2640 与文件系统 provider，且 ChatGPT、Gemini 端到端跑通。[Skills 扩展](https://modelcontextprotocol.io/extensions/skills/overview.md) · [Go SDK #1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238) · [Go SDK #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
+| 2 | `initialize` Skills 摘要与本地 `skills` 工具 | 官方 Go SDK 稳定版合入 SEP-2640 与文件系统 provider，且 Gemini、Claude 等目标客户端端到端跑通。[Skills 扩展](https://modelcontextprotocol.io/extensions/skills/overview.md) · [Go SDK #1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238) · [Go SDK #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
 | 3 | 上游 MCP 渐进式发现与转发 | 开源网关或 SDK 稳定支持按需 list/schema/call、原生结果透传与单源故障隔离（闭源企业版不计入）。[AgentGateway #1239](https://github.com/agentgateway/agentgateway/issues/1239) · [Tool modes](https://docs.solo.io/agentgateway/standalone/latest/mcp/tool-mode/) |
 | 4 | 内置 OAuth 2.1 签发器与 DCR | 开源网关配合轻量 IdP 跑通目标客户端并支持 CIMD 或必要注册兼容；本机 Bearer 守门保留在 AMG。[MCP 客户端注册](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration.md) · [AgentGateway #4807](https://github.com/agentgateway/agentgateway/issues/4807) |
 | 5 | 非交互 Shell 长任务轮询与回执 | Go SDK 与目标客户端稳定支持 MCP Tasks（SEP-1686）；交互 `stdin` 与进程树管理保留在 AMG。[MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview.md) · [Go SDK #1335](https://github.com/modelcontextprotocol/go-sdk/issues/1335) · [Go SDK #626](https://github.com/modelcontextprotocol/go-sdk/issues/626) |
