@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/amg-hero.svg" alt="AMG · Agent MCP Go" width="820">
+  <img src="assets/amg-hero.webp" alt="AMG · Agent MCP Go" width="820">
   <br><br>
   <p>
     <a href="https://github.com/bsbofmusic/agent-mcp-go/releases/latest"><img src="https://img.shields.io/github/v/release/bsbofmusic/agent-mcp-go?style=flat-square&color=00ADD8&label=release" alt="最新发布"></a>
