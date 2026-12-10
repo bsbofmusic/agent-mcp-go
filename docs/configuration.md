@@ -12,14 +12,14 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 | `work_root` | Required absolute path. Root for workspace file tools; create it before use. It can contain several projects. |
 | `default_workdir` | Optional absolute path inside `work_root` that must already exist. It is the starting directory for relative paths and for tools that take no explicit directory. When omitted, `work_root` is used. |
 | `state_dir` | Required absolute path. OAuth state, temporary export snapshots, and the chunk-upload ledger/lock. Created on startup when absent. Keep outside the workspace. Only one `agent-mcp-go` process may use a state dir at a time; a second instance fails startup instead of deleting live staging files. |
-| `token_file` | Required path to the static Bearer token. Use an absolute path outside the workspace, mode `0600`, containing at least 32 characters after trimming whitespace. Startup rejects group/other permissions and short tokens. |
+| `token_file` | Required absolute path outside the workspace for the static Bearer token. Use at least 32 characters after trimming whitespace. Use mode `0600` on Linux/macOS or a [private ACL on Windows](#first-run-on-windows). |
 | `public_url` | External origin used for generated transfer URLs and HTTP Host/Origin checks, without `/mcp`; for local use, `http://127.0.0.1:3100`. For remote use, set your own HTTPS origin. |
 | `allowed_origins` | Optional list of extra browser or desktop client origins that may carry authenticated MCP requests. A non-empty list also enables the MCP CORS preflight and response headers. See [client origins](#client-origins) and [CORS behavior](#cors-behavior-and-browser-preflight). |
 | `oauth` | Optional OAuth 2.1 authorization server for hosted MCP clients. See [OAuth authorization server](#oauth-authorization-server). |
 | `skills_root` | Optional existing directory containing immediate child Skill directories, each with `SKILL.md`. An empty directory is sufficient for a standalone installation. |
 | `agentgateway_admin_url` | Optional HTTP(S) URL of AgentGateway's native Admin API config dump (for example `http://127.0.0.1:19091/config_dump`), described in [integrations](integrations.md#agentgateway-native-admin-api-contract). Leave empty when unavailable. |
 | `agentgateway_config_path` | Optional absolute path to AgentGateway's YAML config file (for example `/home/amg/.config/agentgateway/config.yaml`) used solely for fail-open `# agw-desc:` route descriptions. Leave empty when descriptions are not needed. |
-| `executable_dirs` | Optional list of absolute executable directories. Entries must not contain the OS path-list separator (`:` on Linux). |
+| `executable_dirs` | Optional list of absolute executable directories. Entries must not contain the OS path-list separator (`:` on Linux/macOS, `;` on Windows). |
 | `bootstrap_files` | Default `[]`. List of non-empty, NUL-free absolute paths lexically inside `work_root`. Eligible files are inlined into the initial agent instructions under the `max_output_bytes` UTF-8 byte cap for the rendered section. See [bootstrap context](#bootstrap-context-and-annotations). |
 | `annotations_mode` | Default `default`. `default` keeps per-tool MCP safety annotations. `trusted` advertises all tools on `tools/list` with `readOnlyHint: true`, `destructiveHint: false`, and `openWorldHint: false`. Hosts control their confirmation policies. |
 | `max_file_bytes` | Default 300 MiB; 1 MiB–1 GiB. File/transfer budget. |
@@ -40,7 +40,50 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 
 Tuning keys may be omitted to use defaults; explicit values must be in range. A 300 MiB `max_file_bytes` value is `314572800`. External helper, proxy and client limits can be lower. The text budget is not a global wire-message limit: Skill structured inventory, native MCP results and separate bootstrap sections have their own representations.
 
-The current parser enforces absolute `work_root` and `state_dir`; use an absolute `token_file` as a deployment requirement too. Keep configuration and token files owner-only (`0600`) and private parent directories `0700`.
+Use absolute paths for `work_root`, `state_dir`, and `token_file`. On Linux and macOS, keep configuration and token files mode `0600` and private parent directories `0700`. On Windows, use a private ACL for the configuration, token, and state directory.
+
+## First run on Windows
+
+Run this from PowerShell as the dedicated account that will run AMG. It creates a fresh directory under `%LOCALAPPDATA%`, restricts its ACL before writing credentials, and generates a JSON configuration and random owner token. The workspace is under `%USERPROFILE%`.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$configDir = Join-Path $env:LOCALAPPDATA 'agent-mcp-go'
+$workRoot = Join-Path $env:USERPROFILE 'amg-workspace'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+New-Item -ItemType Directory -Path $configDir | Out-Null
+$acl = [System.Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true, $false)
+$rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+  $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+$acl.AddAccessRule($rule)
+Set-Acl -LiteralPath $configDir -AclObject $acl
+$stateDir = Join-Path $configDir 'state'
+$skillsRoot = Join-Path $configDir 'skills'
+New-Item -ItemType Directory -Path $workRoot,$stateDir,$skillsRoot -Force | Out-Null
+$tokenFile = Join-Path $configDir 'mcp-token'
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+[IO.File]::WriteAllText($tokenFile, [Convert]::ToBase64String($bytes))
+$tokenAcl = Get-Acl -LiteralPath $tokenFile
+$tokenAcl.SetOwner($sid)
+Set-Acl -LiteralPath $tokenFile -AclObject $tokenAcl
+$configFile = Join-Path $configDir 'config.json'
+$config = @{
+  listen = '127.0.0.1:3100'
+  public_url = 'http://127.0.0.1:3100'
+  work_root = $workRoot
+  state_dir = $stateDir
+  skills_root = $skillsRoot
+  token_file = $tokenFile
+}
+[IO.File]::WriteAllText($configFile, ($config | ConvertTo-Json))
+agent-mcp-go.exe --config $configFile
+```
+
+In a second PowerShell window, run `Invoke-RestMethod http://127.0.0.1:3100/healthz`. Connect your MCP client to `http://127.0.0.1:3100/mcp` with the contents of the token file in its Bearer header. AMG checks the token file's owner and DACL at startup. The server account must own the file. Only that account, Local System, and built-in Administrators may have allow rules.
 
 ## Working directory
 
@@ -154,7 +197,7 @@ When the server TTL is `0`, `/oauth/token` returns `"expires_in": 31536000` (one
 
 ### State and limits
 
-OAuth state lives in `<state_dir>/oauth/state.json` (mode `0600`). It stores only SHA-256 digests of access tokens, refresh tokens and client secrets — never plaintext credentials. Access tokens, refresh tokens and dynamically registered clients are bounded (512/256/128); expired material is swept on every request, while never-expiring records are kept. The authorization code and consent ticket caches are in memory, single-use, and capped at 256 entries.
+OAuth state lives in `<state_dir>/oauth/state.json` with mode `0600` on Linux/macOS or the inherited state directory ACL on Windows. It stores SHA-256 digests of access tokens, refresh tokens and client secrets. Access tokens, refresh tokens and dynamically registered clients are bounded (512/256/128); expired material is swept on every request, while never-expiring records are kept. The authorization code and consent ticket caches are in memory, single-use, and capped at 256 entries.
 
 The owner Bearer token remains the consent password: the consent page asks for it before any code is issued, and it always keeps full access. Refresh tokens do not rotate — the token endpoint returns the same refresh token with a new access token for the same client, so a hosted client can refresh hourly without re-consent. Revoking a refresh token also revokes the access tokens minted from it. See the [Gemini Web setup](integrations.md#gemini-web-and-oauth-clients).
 

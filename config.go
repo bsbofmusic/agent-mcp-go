@@ -672,14 +672,7 @@ func atomicFile(path string, data []byte, perm os.FileMode) error {
 }
 
 func readBearerToken(path string) ([]byte, error) {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if fi.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("bearer token file must be owner-only (0600)")
-	}
-	b, err := os.ReadFile(path)
+	b, err := readPrivateTokenFile(path)
 	if err != nil {
 		return nil, err
 	}

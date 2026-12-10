@@ -6,7 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -51,6 +51,9 @@ func TestNonblockingRootRegularFile(t *testing.T) {
 }
 
 func TestNonblockingRootRegularFileRejectsFIFOReplacement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows local filesystems do not have POSIX FIFOs")
+	}
 	for _, writer := range []string{"absent", "connected"} {
 		t.Run(writer, func(t *testing.T) {
 			// Bound a regression to the blocking open in a child. On timeout,
@@ -91,11 +94,11 @@ func TestNonblockingRootRegularFileFIFOProbe(t *testing.T) {
 	if err := root.Rename("target.txt", "held.txt"); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(path, "target.txt"), 0600); err != nil {
+	if err := makeTestFIFO(t, filepath.Join(path, "target.txt")); err != nil {
 		t.Fatal(err)
 	}
 	if os.Getenv("AMG_NONBLOCK_FIFO_WRITER") == "connected" {
-		writer, err := root.OpenFile("target.txt", os.O_RDWR|syscall.O_NONBLOCK, 0)
+		writer, err := root.OpenFile("target.txt", os.O_RDWR|nonblockReadFlag, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
@@ -128,14 +127,13 @@ func truncateUTF8(s string, limit int) (string, bool) {
 	return s[:cut], true
 }
 
-// openRegularFileInRoot opens relPath inside root using RESOLVE_BENEATH semantics
-// and verifies it is a regular file opened with O_NONBLOCK so FIFOs or device
-// nodes cannot block.
+// openRegularFileInRoot checks the opened file type and uses a nonblocking
+// open on POSIX so it cannot wait for a FIFO peer.
 func openRegularFileInRoot(root *os.Root, relPath string) (*os.File, error) {
 	if !filepath.IsLocal(relPath) {
 		return nil, errors.New("resource escapes skill directory")
 	}
-	f, err := root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := root.OpenFile(relPath, os.O_RDONLY|nonblockReadFlag, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -152,8 +150,7 @@ func openRegularFileInRoot(root *os.Root, relPath string) (*os.File, error) {
 }
 
 // openSkillRegularFile opens relPath inside skillBase using os.Root so symlink
-// swaps cannot escape skillBase (TOCTOU) and O_NONBLOCK + IsRegular prevent
-// blocking on FIFOs or device nodes.
+// swaps cannot escape skillBase.
 func openSkillRegularFile(skillBase, relPath string) (*os.File, error) {
 	if !filepath.IsLocal(relPath) {
 		return nil, errors.New("resource escapes skill directory")
@@ -255,33 +252,6 @@ func readSkillFrontmatterSnapshot(root string, entries []os.DirEntry) (string, [
 		})
 	}
 	return hex.EncodeToString(h.Sum(nil)), snapshot, opens
-}
-
-// readSkillStatFingerprint hashes the change-relevant metadata of every
-// SKILL.md: inode, size, nanosecond mtime and ctime. It only stats, so a cache
-// hit costs no file descriptors and no reads. ctime cannot be reset by callers
-// and therefore still catches same-size edits whose mtime was restored. A false
-// result means the stat view cannot be trusted and the caller must fall back to
-// the frontmatter fingerprint.
-func readSkillStatFingerprint(root string, entries []os.DirEntry) (string, bool) {
-	h := sha256.New()
-	for _, ent := range entries {
-		if !ent.IsDir() {
-			continue
-		}
-		name := ent.Name()
-		info, err := os.Stat(filepath.Join(root, name, "SKILL.md"))
-		if err != nil {
-			fmt.Fprintf(h, "%q\x00missing\n", name)
-			continue
-		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.Mode().IsRegular() {
-			return "", false
-		}
-		fmt.Fprintf(h, "%q\x00%d\x00%d\x00%d\x00%d\n", name, st.Ino, st.Size, st.Mtim.Nano(), st.Ctim.Nano())
-	}
-	return hex.EncodeToString(h.Sum(nil)), true
 }
 
 func (a *App) listCanonicalSkills(filter string) (SkillListOut, error) {

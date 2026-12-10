@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -75,7 +74,7 @@ func TestCanonicalSkillsStructuredAndPaged(t *testing.T) {
 	}
 	// Named pipes (FIFOs) must fail immediately via O_NONBLOCK + IsRegular without hanging.
 	fifoPath := filepath.Join(dir, "pipe.md")
-	if e := syscall.Mkfifo(fifoPath, 0600); e != nil {
+	if e := makeTestFIFO(t, fifoPath); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := app.readCanonicalSkill(SkillReadInput{Name: "demo", Resource: "pipe.md"}); e == nil {
@@ -85,7 +84,7 @@ func TestCanonicalSkillsStructuredAndPaged(t *testing.T) {
 	if e := os.MkdirAll(fifoSkillDir, 0700); e != nil {
 		t.Fatal(e)
 	}
-	if e := syscall.Mkfifo(filepath.Join(fifoSkillDir, "SKILL.md"), 0600); e != nil {
+	if e := makeTestFIFO(t, filepath.Join(fifoSkillDir, "SKILL.md")); e != nil {
 		t.Fatal(e)
 	}
 	if listAfterFifo, e := app.listCanonicalSkills(""); e != nil {

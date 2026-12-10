@@ -63,7 +63,7 @@ type Session struct {
 	owner        string
 	started      time.Time
 	mu           sync.Mutex
-	command      *exec.Cmd
+	command      *execution
 	stdin        *os.File
 	inputGate    chan struct{}
 	cancel       context.CancelFunc
@@ -224,26 +224,12 @@ func (m *SessionManager) startForOwner(c Config, in CommandInput, owner string) 
 		return nil, errors.New("could not allocate a unique shell session ID")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
-	shell := defaultExecShell()
-	if in.Shell != "" {
-		switch in.Shell {
-		case "sh", "/bin/sh":
-			shell = "/bin/sh"
-		case "bash", "/bin/bash":
-			if found, e := exec.LookPath("bash"); e == nil {
-				shell = found
-			} else {
-				cancel()
-				m.mu.Unlock()
-				return nil, errors.New("bash is not installed")
-			}
-		default:
-			cancel()
-			m.mu.Unlock()
-			return nil, errors.New("only sh or bash is allowed")
-		}
+	cmd, err := shellExecutionCommand(ctx, in.Shell, in.Cmd)
+	if err != nil {
+		cancel()
+		m.mu.Unlock()
+		return nil, err
 	}
-	cmd := executionCommand(ctx, shell, "-c", in.Cmd)
 	cmd.Dir = path
 	cmd.Env = executionEnvironment(c)
 	limit := c.MaxOutputBytes
@@ -253,32 +239,11 @@ func (m *SessionManager) startForOwner(c Config, in CommandInput, owner string) 
 	writer := &boundedBuffer{limit: limit}
 	cmd.Stdout = writer
 	cmd.Stderr = writer
-	pipe, err := cmd.StdinPipe()
+	stdin, err := cmd.sessionStdinPipe()
 	if err != nil {
 		cancel()
 		m.mu.Unlock()
 		return nil, err
-	}
-	// StdinPipe is an OS pipe. Refuse a non-pollable replacement rather than
-	// falling back to an uninterruptible write or a detached writer goroutine.
-	stdin, ok := pipe.(*os.File)
-	if !ok {
-		pipe.Close()
-		if reader, ok := cmd.Stdin.(io.Closer); ok {
-			reader.Close()
-		}
-		cancel()
-		m.mu.Unlock()
-		return nil, errors.New("shell stdin is not an OS pipe")
-	}
-	if err = stdin.SetWriteDeadline(time.Time{}); err != nil {
-		stdin.Close()
-		if reader, ok := cmd.Stdin.(io.Closer); ok {
-			reader.Close()
-		}
-		cancel()
-		m.mu.Unlock()
-		return nil, fmt.Errorf("shell stdin does not support write deadlines: %w", err)
 	}
 	if err = cmd.Start(); err != nil {
 		cancel()
@@ -293,7 +258,7 @@ func (m *SessionManager) startForOwner(c Config, in CommandInput, owner string) 
 	m.sessions[id] = s
 	m.mu.Unlock()
 	go func() {
-		e := waitExecution(cmd)
+		e := cmd.Wait()
 		s.mu.Lock()
 		if e != nil {
 			s.errorMessage = e.Error()

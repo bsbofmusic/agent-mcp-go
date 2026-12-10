@@ -18,7 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "4.0.3"
+const version = "4.1.0"
 
 // versionString is the one-line build identity printed by --version. It reads
 // the same version constant the MCP serverInfo and startup log use, so a
@@ -58,19 +58,20 @@ func newApp(configPath string) (*App, error) {
 	if err = os.MkdirAll(c.StateDir, 0700); err != nil {
 		return nil, err
 	}
+	transfers, err := NewTransferManagerWithState(c.StateDir)
+	if err != nil {
+		return nil, fmt.Errorf("start transfer manager: %w", err)
+	}
 	// Transfer tickets are process-local. After a restart, any old export
-	// snapshots are unreachable, so clean only our dedicated snapshot files.
+	// snapshots are unreachable. Only the lock holder may clean them.
 	if err = cleanupOrphanExports(c.StateDir); err != nil {
+		transfers.close()
 		return nil, err
 	}
 	sessions := NewSessionManager()
 	sessions.yieldBounds = func() (int, int) {
 		c := config.Get()
 		return c.DefaultYieldMS, c.MaxYieldMS
-	}
-	transfers, err := NewTransferManagerWithState(c.StateDir)
-	if err != nil {
-		return nil, fmt.Errorf("start transfer manager: %w", err)
 	}
 	app := &App{
 		config:    config,
@@ -81,6 +82,7 @@ func newApp(configPath string) (*App, error) {
 	if c.OAuth != nil && c.OAuth.Enabled {
 		oauth, err := newOAuthServer(app)
 		if err != nil {
+			transfers.close()
 			return nil, err
 		}
 		app.oauth = oauth

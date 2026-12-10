@@ -42,3 +42,69 @@ jobs:
       - name: Install ripgrep
         run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: go test -race -count=1 -timeout=4m ./...
+
+  platform:
+    name: Native platform checks (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+          - runner: macos-15-intel
+            arch: amd64
+          - runner: macos-15
+            arch: arm64
+          - runner: windows-2025
+            arch: amd64
+            rg: x86_64
+            rg_sha256: f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931
+          - runner: windows-11-arm
+            arch: arm64
+            rg: aarch64
+            rg_sha256: 3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.3'
+          architecture: ${{ matrix.arch }}
+          cache: true
+      - name: Install ripgrep on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: Install ripgrep on macOS
+        if: runner.os == 'macOS'
+        run: brew install ripgrep
+      - name: Install native ripgrep on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RG_ARCH: ${{ matrix.rg }}
+          RG_SHA256: ${{ matrix.rg_sha256 }}
+        run: |
+          $release = '16.0.0'
+          $name = "ripgrep-$release-${env:RG_ARCH}-pc-windows-msvc"
+          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+          Invoke-WebRequest "https://github.com/BurntSushi/ripgrep/releases/download/$release/$name.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:RG_SHA256) { throw 'ripgrep checksum mismatch' }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          (Join-Path $env:RUNNER_TEMP $name) >> $env:GITHUB_PATH
+      - name: Linux arm64 full test and vet
+        if: runner.os == 'Linux'
+        run: |
+          go vet ./...
+          go test -race -count=1 -timeout=4m ./...
+      - name: Exercise native macOS and Windows paths
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(go env GOARCH)" = "$TARGET_ARCH"
+          git --version
+          rg --version
+          go test -count=1 -timeout=4m -run '^(TestTier2|TestNonblockingRootRegularFile$|TestV401ChunkLedger(RejectsSecondInstance|ClearsOnCommitAndExpiry|QuarantinesCorruptManifest)$|TestV401PUT(StagingIsTrackedAndCleared|FailureFlushesChunkLedger)$)' ./...

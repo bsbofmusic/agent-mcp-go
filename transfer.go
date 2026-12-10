@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -451,7 +450,7 @@ func openTransferDownload(item ticket) (*os.File, error) {
 	if r == nil || r.parent == nil {
 		return nil, errors.New("download unavailable")
 	}
-	f, err := r.parent.OpenFile(r.target, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := r.parent.OpenFile(r.target, os.O_RDONLY|nonblockReadFlag, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +551,11 @@ func (t *TransferManager) handler(a *App) http.Handler {
 		}
 		f, staged, stagedPath, err := t.createChunkStage(item)
 		if err != nil {
-			http.Error(w, "upload staging unavailable", 500)
+			if errors.Is(err, errReplacementACL) {
+				http.Error(w, errReplacementACL.Error(), http.StatusConflict)
+			} else {
+				http.Error(w, "upload staging unavailable", 500)
+			}
 			return
 		}
 		resource.file = f
@@ -592,6 +595,8 @@ func (t *TransferManager) handler(a *App) http.Handler {
 		if err = commitTransferFile(resource.parent, staged, resource.target, item.overwrite); err != nil {
 			if errors.Is(err, os.ErrExist) {
 				http.Error(w, "destination already exists; upload did not overwrite it", 409)
+			} else if errors.Is(err, errReplacementACL) {
+				http.Error(w, errReplacementACL.Error(), http.StatusConflict)
 			} else {
 				http.Error(w, "save failed", 500)
 			}
@@ -606,7 +611,7 @@ func (t *TransferManager) handler(a *App) http.Handler {
 }
 func commitTransferFile(parent *os.Root, staged, destination string, overwrite bool) error {
 	if overwrite {
-		return parent.Rename(staged, destination)
+		return replaceRootFile(parent, staged, destination)
 	}
 	if err := parent.Link(staged, destination); err != nil {
 		return err

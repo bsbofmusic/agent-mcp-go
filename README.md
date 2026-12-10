@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**Give any AI agent a full-powered Linux workspace over standard MCP.** One static Go binary turns your host into an authenticated remote execution environment with files, Shell, Git, chunked transfers, and dynamic Skill/MCP orchestration.
+**Give any AI agent a full-powered workspace over standard MCP.** One Go binary turns a Linux, macOS, or Windows host into an authenticated remote execution environment with files, Shell, Git, chunked transfers, and dynamic Skill/MCP orchestration.
 
 **Upstream-Standard · Unified Orchestration · Full-Powered Execution**
 
@@ -16,18 +16,18 @@ Most remote agent setups either wrap fragile shell scripts in custom protocols o
 
 1. **Upstream-Standard, Zero Reinvented Wheels**
    - Built directly on the official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`), standard Streamable HTTP (`/mcp` stateful and `/mcp/stateless`), and standard OAuth 2.1 + PKCE (`S256`) + RFC 7591 Dynamic Client Registration + RFC 9728/8414 discovery.
-   - Compiles into a single `CGO_ENABLED=0` static binary with only four direct Go dependencies (`go-sdk`, `jsonschema-go`, `yaml.v3`, `x/time/rate`), executing real POSIX shells (`os/exec`) and the native `git` and `rg` (ripgrep) binaries.
+   - Compiles into a single Go binary with `CGO_ENABLED=0`. Command execution uses the host shell and the native `git` and `rg` (ripgrep) binaries.
    - Exposes open file and HTTP contracts (`skills_root`, `agentgateway_admin_url`, on-disk archive) instead of proprietary glue. Run it standalone or plug in your own tools with zero daemon sprawl.
 
 2. **Unified Orchestration Across Agents and Ecosystems**
-   - **One workspace, any client:** Connect ChatGPT, Gemini Web, Claude, Doubao Work, Qoder, or any MCP-compatible web, desktop, or CLI agent to the same Linux environment without vendor lock-in.
+   - **One workspace, any client:** Connect ChatGPT, Gemini Web, Claude, Doubao Work, Qoder, or any MCP-compatible web, desktop, or CLI agent to the same workspace.
    - **Single source of truth, zero duplicate registries:** AMG never mirrors external catalogs or runs stale background indexers. At `initialize`, it sends a bounded, compact Skills index (`skill_index_entry_bytes` / `skill_index_max_bytes`) alongside workspace `AGENTS.md` and optional `bootstrap_files`, then loads full Skill bodies through `skills` and live external MCP schemas through `mcp` strictly on demand. Changes to Skills or upstream MCP routes take effect on the very next call with zero restarts.
    - **Multi-agent concurrency:** Multiple agents can hit one server simultaneously without colliding on `git worktree` checkouts; concurrent shell calls run independently without blocking each other's yield windows.
 
 3. **Full-Powered Execution, Hardened for Production**
    - **10 workspace tools, registered directly:** `shell`, `read_file`, `edit_file`, `find`, `search`, `skills`, `mcp`, `brief`, `file_transfer` and `settings`. Each one takes a single `action`/`mode` discriminator plus flat parameters, so a model picks a verb instead of guessing between overlapping names. Resumable Shell sessions with 46-bit float-safe handles, atomic file write and unique literal replace inside `os.Root`, and chunked transfers up to 300 MiB (16 MiB PATCH chunks with sliding idle deadlines and automatic ticket renewal, server-side SHA-256, no-clobber default) all live behind those 10 names.
    - **Zero-friction hosted client sign-in:** Built-in OAuth 2.1 server whose access and refresh tokens never expire server-side by default (both TTLs default to `0`; a positive TTL remains available as an optional limit), non-rotating refresh tokens, a one-year `expires_in` compatibility hint so no client invents a short lifetime of its own, CORS preflight support, and configurable `annotations_mode` (`default` semantic hints vs. `trusted` low-friction mode for private single-owner hosts) so browser clients like Gemini Web connect with empty Client ID/Secret and run smoothly.
-   - **Fast and bounded under heavy load:** `os.OpenRoot` confinement blocks symlink escapes across file reads, writes, patches, searches, and Skills; `(inode, size, mtime, ctime)` stat fast-paths serve cached Skills metadata with zero file opens; ripgrep runs with unlinked `/proc/self/fd` include filters (zero `/tmp` residue); concurrent shell calls never queue behind each other's yield windows; runtime settings hot-update through `settings` without a restart. The surface is exactly these 10 directly registered tools — there is no second, legacy surface to switch between and no runtime tool-surface switch; rolling back means running the previous binary or Nix generation.
+   - **Fast and bounded under load:** Built-in file operations use `os.OpenRoot`. Linux uses a descriptor-bound search directory and unlinked ripgrep include filters. Concurrent Shell calls have independent yield windows, and runtime limits can be changed through `settings` without a restart.
 
 ## Public modules and native capabilities
 
@@ -39,15 +39,16 @@ AMG is built on public wheels, not on reimplementations. Every row below is eith
 | JSON Schema for tool contracts | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | Deriving each tool's input and output schema from its Go struct, and validating the advertised contract in tests. |
 | YAML parsing | [`yaml/go-yaml`](https://github.com/yaml/go-yaml) (`go.yaml.in/yaml/v3`), the YAML organization's maintained, drop-in continuation of the archived `go-yaml/yaml` | Reading `SKILL.md` frontmatter for the canonical Skills index. |
 | Token-bucket rate limiting | [`golang.org/x/time/rate`](https://pkg.go.dev/golang.org/x/time/rate) | Bounding OAuth registration, consent-ticket, and passkey attempts. |
+| Windows system calls | [`golang.org/x/sys/windows`](https://pkg.go.dev/golang.org/x/sys/windows) | Native Job Objects, file locks, stdin pipes, and token ACL checks. |
 
 **Native platform capabilities.** AMG deliberately consumes the platform instead of wrapping it:
 
 | Capability | Provided by | Used for |
 | --- | --- | --- |
 | `os.Root` confinement | Go standard library (`os`) | Filesystem sandboxing for `find`, `read_file`, `edit_file`, `skills`, and workspace writes; symlink escapes are refused by the runtime, not by a hand-rolled path checker. |
-| Process execution | Go standard library (`os/exec`) | Spawning POSIX shells and argv binaries, process groups, and Ctrl-C delivery. |
+| Process execution | Go standard library (`os/exec`) | Spawning the platform shell or a binary directly, with process-tree termination. |
 | Git | the host's native `git` | Invoked directly through `shell` for status, diffs, commits, and `git worktree` workflows — never reimplemented or wrapped. |
-| File search and traversal | [`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`), a required host binary | `search`, `find(mode=glob)` and `find(mode=tree)`: ripgrep's own parallel traversal, regex engine, `.gitignore` handling, glob matching and binary-file detection. AMG adds the `os.OpenRoot` containment check before each run (never `--follow`), unlinked `/proc/self/fd` include filters, and the output bounds. There is no fallback engine: the service refuses to start without `rg`. |
+| File search and traversal | [`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`), a required host binary | `search`, `find(mode=glob)`, and `find(mode=tree)` use ripgrep's traversal, `.gitignore` handling, glob matching, regex engine, and binary-file detection. AMG validates the target, bounds results, and runs ripgrep without `--follow`. |
 | Structured logging | Go standard library (`log/slog`) | One JSON object per line on stderr (collected by journald), including the MCP SDK's own logger at WARN and above. |
 
 **Dynamic public consumption.** Two integrations are discovered at runtime, not vendored: the **Skills Manager** library through the `skills_root` directory contract, and **AgentGateway**-owned MCP routes directly through AgentGateway's native Admin API (`agentgateway_admin_url`). AMG holds no copy of either catalogue and no index of them.
@@ -60,12 +61,12 @@ AMG advertises 10 tools, each registered directly with its own handler. There is
 
 | Tool | Covers | Highlights |
 | --- | --- | --- |
-| `shell` | exec, stdin, stop, argv | POSIX shell execution, configurable yield windows, resumable background sessions, Ctrl-C / process-group termination, direct argv binary execution |
+| `shell` | exec, stdin, stop, argv | Platform shell, configurable yield windows, resumable background sessions, process-tree termination, direct argv execution |
 | `read_file` | text, image | Line-bounded numbered reads and native MCP image blocks, chosen by extension; binary content under a text name is refused with an error |
 | `edit_file` | write, replace | Atomic whole-file write and unique literal text replace inside `os.Root` |
 | `find` | list, tree, glob | `os.OpenRoot` confinement; tree and glob run on ripgrep (gitignore-aware, generated/vendor directories skipped), list shows the raw single-level directory |
-| `search` | grep | ripgrep-backed regex (Rust syntax) search with unlinked-fd include glob, case folding, context lines, binary-file skipping and bounded results |
-| `skills` | list, read | Stat-cached Skills discovery, `os.OpenRoot`-confined on-demand support file reads, `limit`/`compact` |
+| `search` | grep | ripgrep regex (Rust syntax), ignore-aware include filters, case folding, context lines, binary-file skipping, bounded results |
+| `skills` | list, read | Cached Skills metadata, `os.OpenRoot`-confined support file reads, `limit`/`compact` |
 | `mcp` | sources, tools, schema, call | Live upstream MCP module discovery with compact `params` signatures, direct Streamable HTTP tools/schema/call and native result passthrough; no second registry |
 | `brief` | identity, skills, project, bootstrap, config, time | One read-only status entry, sectioned so the full catalogue is paid only on request |
 | `file_transfer` | prepare, export, import | Capability-URL HTTP upload/download up to `max_file_bytes` (300 MiB default), 16 MiB PATCH chunks with sliding idle timeouts and per-chunk ticket renewal, server-side SHA-256, no-clobber default (`409` unless `overwrite=true`); `import` fetches a file object's public HTTPS URL (private, loopback, link-local and reserved addresses refused) or a `staged:<name>` file |
@@ -95,29 +96,64 @@ AMG runs completely standalone. When you want shared Skills, external MCP server
 
 AMG does not install, bundle, or manage these providers. Leaving `skills_root` or `agentgateway_admin_url` empty keeps the core workspace server completely self-contained.
 
+## Platform support
+
+| Tier | Targets | Platform behavior |
+| --- | --- | --- |
+| **1 · Linux** | `amd64`, `arm64` | Full Linux regression suite. `os.OpenRoot`, descriptor-bound ripgrep cwd and unlinked filters via `/proc/self/fd`, stat-based Skills cache, POSIX process groups, `flock`, and `O_NONBLOCK` for FIFO-safe opens. The example systemd unit targets Linux. |
+| **2 · macOS** | `amd64`, `arm64` | Native smoke tests. POSIX `sh`/`bash`, process groups, `flock`, nonblocking opens, and a stat-based Skills cache using Darwin timestamps. |
+| **2 · Windows** | `amd64`, `arm64` | Native smoke tests on local NTFS. Use `cmd.exe` syntax for Shell `exec` or use `argv` for direct execution. Job Objects manage the process tree, deadline-aware pipes carry stdin, and `LockFileEx` guards the transfer ledger. Skills read bounded frontmatter to check the cache. Built-in file operations use `os.Root` and check regular-file types. |
+
+On macOS and Windows, directory search rechecks the opened directory's identity before passing its path to ripgrep. A concurrent local rename can still race ripgrep's directory change, so use a trusted local workspace. Explicit file searches use the verified file as stdin. Include filters are temporary named files in the server account's temp directory. AMG deletes them when the command returns. Forced termination may leave a file containing the include pattern. Use a private temp directory.
+
+On Windows, `edit_file` replacements and explicit transfer overwrites require the existing regular file and the staged file to have matching ownership and access rules. If a file has a different ACL from the new file inherited from its parent, AMG reports the conflict and preserves the original.
+
 ## Quick start
 
-**Requirements:** Linux amd64, `curl`, GNU `sha256sum`, `tar`, and Python 3 (plus POSIX shell and `git` on the host). Run AMG under a dedicated non-root OS account; a valid token grants command execution as that user (see [Security](docs/security.md)).
+Install `ripgrep` and `git` on the server. AMG requires `rg` at startup. Use a dedicated unprivileged account, since an authenticated client has that account's execution authority. See the [security model](docs/security.md).
 
-### 1. Download and verify
+### 1. Install
+
+**macOS (Homebrew)** and **Windows (Scoop)**. These commands become available with the v4.1.0 release. Homebrew builds the tagged source and Scoop verifies the selected Windows archive. Both install `git` and `ripgrep` as dependencies.
 
 ```sh
+brew tap bsbofmusic/agent-mcp-go https://github.com/bsbofmusic/agent-mcp-go && brew install bsbofmusic/agent-mcp-go/agent-mcp-go
+```
+
+```powershell
+scoop install https://github.com/bsbofmusic/agent-mcp-go/releases/latest/download/agent-mcp-go.json
+```
+
+**Linux (tarball)**. Choose the release matching your CPU and verify it before installing. The amd64 archive exists in earlier releases. The arm64 archive starts with v4.1.0.
+
+```sh
+set -eu
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64) arch=arm64 ;;
+  *) echo 'Unsupported CPU architecture' >&2; exit 1 ;;
+esac
 # Resolve the newest published release; GitHub redirects /releases/latest to its tag.
 tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/bsbofmusic/agent-mcp-go/releases/latest)
 tag=${tag##*/}
 mkdir "amg-$tag"
 cd "amg-$tag"
 release="https://github.com/bsbofmusic/agent-mcp-go/releases/download/$tag"
-curl -fLO "$release/agent-mcp-go-$tag-linux-amd64.tar.gz"
+archive="agent-mcp-go-$tag-linux-$arch.tar.gz"
+curl -fLO "$release/$archive"
 curl -fLO "$release/checksums.txt"
-sha256sum --ignore-missing -c checksums.txt
-tar -xzf "agent-mcp-go-$tag-linux-amd64.tar.gz"
+awk -v name="$archive" '$2 == name' checksums.txt | sha256sum -c -
+tar -xzf "$archive"
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
 
+To install from a macOS or Windows archive, pick `darwin-*.tar.gz` or `windows-*.zip` and check its entry in `checksums.txt` with `shasum -a 256` or `Get-FileHash -Algorithm SHA256` before extraction. The archives are on the [release page](https://github.com/bsbofmusic/agent-mcp-go/releases/latest).
+
 ### 2. Create a personal configuration
 
-The packaged [config.example.json](config.example.json) uses `/home/amg` placeholders. This script resolves your actual home directory, creates `0700` workspace/state/Skills directories, and generates a `0600` owner token without overwriting existing files:
+On Windows, follow the [PowerShell configuration example](docs/configuration.md#first-run-on-windows) to create a private ACL, generate the token, and start AMG.
+
+On Linux or macOS, run the Python 3 setup below from the extracted archive directory. If using Homebrew, first copy `$(brew --prefix bsbofmusic/agent-mcp-go/agent-mcp-go)/share/agent-mcp-go/config.example.json` into the current directory. The script creates private directories and a `0600` token without overwriting an existing configuration.
 
 ```sh
 python3 - <<'PY'
@@ -164,8 +200,10 @@ AMG expects literal absolute paths in JSON and does not expand `~` or `$HOME`.
 ### 3. Start and check health
 
 ```sh
-"$HOME/.local/bin/agent-mcp-go" --config "$HOME/.config/agent-mcp-go/config.json"
+agent-mcp-go --config "$HOME/.config/agent-mcp-go/config.json"
 ```
+
+On Linux, add `$HOME/.local/bin` to `PATH` or run the binary there directly.
 
 In another terminal:
 
@@ -216,6 +254,21 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ```
 
 Opt-in live integration tests require `AGENT_MCP_GO_LIVE=1` and `AGENT_MCP_GO_CONFIG` pointing to a disposable test workspace (`CGO_ENABLED=0 go test -run 'TestLive' .`; see `scripts/verify-gemini-web.sh` for public endpoint verification).
+
+## Upstream replacements and long-term core
+
+Each adapter can be removed when the upstream replacement passes the listed acceptance condition.
+
+| Adapter | Retirement condition |
+| --- | --- |
+| AgentGateway dump and `# agw-desc` parsing | A stable runtime API returns active route IDs, paths, and descriptions without initializing backends. [AgentGateway #4724](https://github.com/agentgateway/agentgateway/issues/4724) |
+| Skills summaries at `initialize` and local `skills` discovery | The stable Go SDK ships SEP-2640 and a filesystem provider that reads the existing Skill tree. Target clients such as ChatGPT and Gemini must discover Skills and read supporting files end to end. [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview.md), [SDK protocol](https://github.com/modelcontextprotocol/go-sdk/pull/1238), [filesystem provider](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
+| Progressive upstream MCP discovery | A stable open-source gateway or SDK offers on-demand list/schema/call, native result passthrough, and per-route failure isolation. AgentGateway's Enterprise tool modes do not meet the open-source criterion. [AgentGateway tool modes](https://docs.solo.io/agentgateway/standalone/latest/mcp/tool-mode/) |
+| Built-in OAuth issuance | An open-source gateway and IdP can handle the target clients' sign-in, refresh, and revocation with correct audience and principal binding, including CIMD or required registration compatibility. The owner bearer and resource access checks stay in AMG. [MCP client registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration.md) |
+| Non-interactive Shell task polling and receipts | Stable MCP Tasks support in the Go SDK and target clients covers polling, cancellation, and result recovery. Interactive stdin, process-tree management, and execution limits stay in AMG. [MCP Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview.md), [Go SDK #1335](https://github.com/modelcontextprotocol/go-sdk/issues/1335) |
+| Resumable transfer framing | A standard transport such as tus fits the existing client flow and preserves staging, limits, whole-file SHA-256, and no-clobber commits. A resumable wire format alone does not provide these checks. [tus resumable upload protocol](https://tus.io/protocols/resumable-upload) |
+
+AMG's long-term core is the authenticated host workspace: file confinement with `os.OpenRoot`, bounded ripgrep search, execution and process lifecycles, safe file transfer and staging, and settings that take effect without a restart.
 
 ## Documentation
 

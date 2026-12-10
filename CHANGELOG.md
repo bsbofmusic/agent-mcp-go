@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.1.0
+
+- Linux amd64 and arm64 are Tier 1. macOS and Windows amd64 and arm64 are Tier 2, with platform-specific search, Skills cache, process lifecycle and file locking. The same ten MCP tools are available on all six builds.
+- Release packaging builds six archives with SHA-256 checksums. Homebrew installs from the source tag and Scoop installs the Windows archive matching the machine. Both declare `ripgrep` and `git` dependencies.
+- Startup takes the state directory lock before cleaning stale exports. Windows file replacements refuse ownership or ACL changes caused by staging.
+- The bilingual README maps temporary adapters to upstream retirement criteria and documents platform-specific filesystem and shell behavior.
+
 ## 4.0.3
 
 - Shared MCP tool listings and calls resolve routes from the live AgentGateway dump without reading the optional YAML descriptions. Source listings and successful schema lookups still include those descriptions.

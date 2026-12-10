@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**让任意 AI Agent 通过标准 MCP 接管一台满血 Linux 工作空间。** 单个静态编译的 Go 二进制文件，即可把主机变成带完整鉴权的远程执行底座，覆盖文件操作、交互式 Shell、Git 协作、分块文件传输与动态 Skill/MCP 统综调度。
+**让 AI Agent 通过标准 MCP 使用一台完整的工作主机。** 单个 Go 二进制即可在 Linux、macOS 或 Windows 上提供带鉴权的文件操作、交互式 Shell、Git 协作、分块文件传输和动态 Skill/MCP 调用。
 
 **公版标准 · 统综调度 · 满血执行**
 
@@ -18,7 +18,7 @@
 
 1. **公版底座，零重复造轮子**
    - 直接基于官方 Go MCP SDK（`github.com/modelcontextprotocol/go-sdk`）、标准 Streamable HTTP 传输协议（有状态 `/mcp` 与无状态 `/mcp/stateless`）以及标准 OAuth 2.1 + PKCE（`S256`）+ RFC 7591 动态客户端注册（DCR）+ RFC 9728/8414 自动发现构建，不魔改协议。
-   - 编译为单个 `CGO_ENABLED=0` 静态二进制，全库仅 4 个直接 Go 依赖（`go-sdk`、`jsonschema-go`、`yaml.v3`、`x/time/rate`），底层直接调用系统 POSIX Shell（`os/exec`）与原生 `git`、`rg`（ripgrep）二进制。
+   - 以 `CGO_ENABLED=0` 编译为单个 Go 二进制，命令执行直接调用系统 Shell 和原生 `git`、`rg`（ripgrep）。
    - 对外只暴露干净的文件与 HTTP 开放契约（`skills_root`、`agentgateway_admin_url`、磁盘归档），不捆绑外部组件。单二进制即可独立运行，也能随时接入你现有的工具链。
 
 2. **统综调度，单一真源不分裂**
@@ -29,7 +29,7 @@
 3. **满血执行，生产级稳态加固**
    - **开箱即用 10 个工具（直接注册）：** `shell`、`read_file`、`edit_file`、`find`、`search`、`skills`、`mcp`、`brief`、`file_transfer`、`settings`。每个工具只有一个 `action`/`mode` 判别器加扁平参数，模型选动词而不是在几十个近义名字里猜。后台 Shell 会话（46 位浮点安全句柄）、`os.Root` 沙箱内的原子整写与唯一字面精准替换、300 MiB 分块传输（16 MiB PATCH 分片、滑动空闲超时与逐块自动续期、服务端 SHA-256、默认防覆盖），全部收在这 10 个名字之下。
    - **网页端零门槛丝滑授权：** 内置 OAuth 2.1 授权服务器，Access Token 与 Refresh Token 服务端默认均不设有效期（两个 TTL 默认均为 `0`，仍保留正数作为可选限时旋钮），Refresh Token 不轮换，并在响应中附带一年期 `expires_in` 兼容提示值以避免客户端自行脑补短 TTL，完整支持浏览器 CORS 预检，并提供 `annotations_mode` 切换（标准风险语义 `default` 与私有单人部署免频繁弹窗的 `trusted` 模式）。Gemini 网页版等托管客户端无需预先填写 Client ID/Secret 即可零配置动态注册并流畅执行。
-   - **高负载下依然快、稳、有界：** `os.OpenRoot` 目录沙箱阻断读、写、补丁、检索与 Skills 读取中的符号链接越界；Skills 缓存通过 `(inode, size, mtime, ctime)` stat 快路径实现命中零文件打开；ripgrep 过滤改用 Linux unlinked `/proc/self/fd` 描述符实现零 `/tmp` 残留；并发 Shell 不再互相排在对方的 yield 窗口后面；运行时参数通过 `settings` 热更新无需重启。工具表面就是这 10 个直接注册的工具，不存在第二套旧工具面，也没有任何运行时工具面开关；需要回滚时，回退到上一个二进制或上一个 Nix 代际即可。
+   - **高负载下保持有界：** 内置文件操作使用 `os.OpenRoot`。Linux 用描述符绑定搜索目录，并使用已解除目录链接的 ripgrep 过滤文件。并发 Shell 各自等待，运行时限额通过 `settings` 热更新。
 
 ## 公版模块与原生能力登记表
 
@@ -41,15 +41,16 @@ AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 
 | 工具契约的 JSON Schema | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | 从 Go 结构体推导每个工具的入参与出参 schema，并在测试中校验对外公布的契约。 |
 | YAML 解析 | [`yaml/go-yaml`](https://github.com/yaml/go-yaml)（`go.yaml.in/yaml/v3`，YAML 官方组织维护的 Drop-in 延续版，接替已归档的 `go-yaml/yaml`） | 读取 `SKILL.md` frontmatter，构建规范 Skills 索引。 |
 | 令牌桶限流 | [`golang.org/x/time/rate`](https://pkg.go.dev/golang.org/x/time/rate) | 约束 OAuth 注册、同意票据与口令尝试频率。 |
+| Windows 系统调用 | [`golang.org/x/sys/windows`](https://pkg.go.dev/golang.org/x/sys/windows) | Job Object、文件锁、stdin 管道和令牌 ACL 校验。 |
 
 **原生系统能力。** AMG 刻意直接消费平台能力，而不是再包一层：
 
 | 能力 | 提供方 | 用途 |
 | --- | --- | --- |
 | `os.Root` 目录约束 | Go 标准库（`os`） | `find`、`read_file`、`edit_file`、`skills` 与工作区写入的目录沙箱；符号链接越界由运行时拒绝，而不是手写路径检查。 |
-| 进程执行 | Go 标准库（`os/exec`） | 启动 POSIX Shell 与 argv 二进制、进程组管理、Ctrl-C 投递。 |
+| 进程执行 | Go 标准库（`os/exec`） | 启动系统 Shell 或直连二进制，并管理进程树终止。 |
 | Git | 宿主机原生 `git` | 直接经由 `shell` 执行状态查询、diff、提交与 `git worktree` 流程——绝不重写或另造封装层。 |
-| 文件搜索与遍历 | [`ripgrep`](https://github.com/BurntSushi/ripgrep)（`rg`），必需的宿主机二进制 | `search`、`find(mode=glob)`、`find(mode=tree)`：直接用 ripgrep 自带的并行遍历、正则引擎、`.gitignore` 处理、glob 匹配与二进制文件判定。AMG 只在每次调用前做 `os.OpenRoot` 越界校验（绝不传 `--follow`）、通过 unlinked `/proc/self/fd` 传过滤规则并限定输出上限。没有回退引擎：缺 `rg` 时服务拒绝启动。 |
+| 文件搜索与遍历 | [`ripgrep`](https://github.com/BurntSushi/ripgrep)（`rg`），必需的宿主机二进制 | `search`、`find(mode=glob)` 和 `find(mode=tree)` 使用 ripgrep 的遍历、正则、`.gitignore`、glob 和二进制检测。AMG 校验目标、限制输出，启动 ripgrep 时不传 `--follow`。 |
 | 结构化日志 | Go 标准库（`log/slog`） | stderr 上每行一个 JSON 对象（journald 采集），MCP SDK 自带的 logger 也以 WARN 及以上并入同一输出。 |
 
 **动态消费的公版。** 两项集成在运行时被发现，不随包内置：**Skills Manager** 通过 `skills_root` 目录契约接入，**AgentGateway** 托管的 MCP 路由通过原生 Admin API（`agentgateway_admin_url`）直连接入。AMG 既不复制这两份目录，也不维护它们的索引。
@@ -62,12 +63,12 @@ AMG 建立在公版轮子之上，不重复造轮子。下表每一行要么是 
 
 | 工具 | 覆盖 | 核心特性 |
 | --- | --- | --- |
-| `shell` | 执行、stdin、停止、argv | POSIX Shell 执行、可调等待窗口、后台长任务续接、Ctrl-C 与进程组终止、无 Shell 解析的直连二进制执行 |
+| `shell` | 执行、stdin、停止、argv | 系统 Shell、可调等待窗口、后台会话续接、终止进程树、直连二进制执行 |
 | `read_file` | 文本、图片 | 带行号的窗口读取与原生 MCP 图片块，按扩展名判定；文本扩展名下的二进制内容直接报错 |
 | `edit_file` | 整写、替换 | `os.Root` 沙箱内的原子整体写与唯一文本字面精准替换 |
 | `find` | 列目录、树、glob | `os.OpenRoot` 越界防护；tree 与 glob 跑在 ripgrep 上（遵循 `.gitignore`、跳过生成/依赖目录），list 为原样单层目录 |
-| `search` | grep | 基于 ripgrep 的正则检索（Rust 语法），支持 unlinked fd 过滤、忽略大小写、上下文行、自动跳过二进制与有界结果 |
-| `skills` | 列表、读取 | stat 快路径缓存、`os.OpenRoot` 沙箱按需读取附属文档、`limit`/`compact` |
+| `search` | grep | ripgrep 正则（Rust 语法）、遵循 ignore 规则的 include 过滤、上下文行、跳过二进制、有界结果 |
+| `skills` | 列表、读取 | 缓存 Skills 元数据、在 `os.OpenRoot` 目录约束内按需读附属文档、`limit`/`compact` |
 | `mcp` | sources、tools、schema、call | 实时发现上游 MCP 模块并附紧凑 `params` 签名，原生 Streamable HTTP 直连 tools/schema/call 与原样透传，无第二注册表 |
 | `brief` | identity、skills、project、bootstrap、config、time | 唯一只读状态入口，分段渲染，全量目录只在要时才付 |
 | `file_transfer` | 准备、导出、导入 | 限时单用途 HTTP 上传/下载，`max_file_bytes`（默认 300 MiB）、16 MiB PATCH 分片（滑动空闲超时与逐块续期）、服务端 SHA-256、默认防覆盖（需显式 `overwrite=true`）；`import` 只拉取文件对象的公网 HTTPS 地址（拒绝私网、回环、链路本地与保留地址）或 `staged:<name>` 文件 |
@@ -97,29 +98,64 @@ AMG 核心完全独立运行。当你需要共享 Skill 库、外部 MCP 服务�
 
 AMG 不负责安装、捆绑或托管这些外部组件。将 `skills_root` 或 `agentgateway_admin_url` 留空，即可保持单二进制纯净运行。
 
+## 平台支持
+
+| 等级 | 架构 | 平台差异 |
+| --- | --- | --- |
+| **Tier 1 · Linux** | `amd64`、`arm64` | 运行全量 Linux 回归测试。使用 `os.OpenRoot`、`/proc/self/fd` 绑定搜索目录和匿名过滤文件、stat 指纹、POSIX 进程组、`flock` 与防 FIFO 阻塞的 `O_NONBLOCK`。附 Linux systemd 示例。 |
+| **Tier 2 · macOS** | `amd64`、`arm64` | 运行原生路径测试。使用 POSIX `sh`/`bash`、进程组、`flock` 与非阻塞打开。Skills 使用 Darwin stat 时间戳。 |
+| **Tier 2 · Windows** | `amd64`、`arm64` | 在本地 NTFS 上运行原生路径测试。Shell `exec` 使用 `cmd.exe` 语法，也可用 `argv` 直连二进制。Job Object 管理进程树，stdin 管道支持写入期限，`LockFileEx` 锁住传输台账。Skills 读取有界 frontmatter 来校验缓存。内置文件操作使用 `os.Root` 并检查普通文件类型。 |
+
+macOS 和 Windows 会在启动 ripgrep 前复核目录身份，再按路径切换工作目录。并发本地重命名仍可能发生在复核与切换之间，请使用可信的本地工作区。单文件搜索将已验证的文件交给 ripgrep 的 stdin。include 规则写入服务账户的临时目录，命令返回时删除。强制终止可能留下仅含 include 规则的文件，请使用私有临时目录。
+
+在 Windows 上，`edit_file` 替换和显式覆盖上传要求原普通文件与暂存文件的属主和访问规则一致。若原文件的 ACL 与新文件从父目录继承的 ACL 不同，AMG 会报冲突并保留原文件。
+
 ## 快速开始
 
-**环境要求：** Linux amd64、`curl`、GNU `sha256sum`、`tar` 和 Python 3（服务器需具备 POSIX Shell 与 `git`）。请使用专用非 root 系统账户运行 AMG；持有有效令牌即代表拥有该系统账户的执行权限（详见[安全模型](docs/security.md)）。
+在服务端安装 `ripgrep` 和 `git`。AMG 启动时检查 `rg`。请用专用非特权账号运行，已鉴权的客户端拥有这个账号的执行权限。[安全模型](docs/security.md)
 
-### 1. 下载并校验
+### 1. 安装
+
+**macOS（Homebrew）**和 **Windows（Scoop）**的命令从 v4.1.0 发布起可用。Homebrew 从版本标签对应的源码构建，Scoop 校验对应架构的 Windows 压缩包。两者都声明 `git` 和 `ripgrep` 依赖。
 
 ```sh
-# Resolve the newest published release; GitHub redirects /releases/latest to its tag.
+brew tap bsbofmusic/agent-mcp-go https://github.com/bsbofmusic/agent-mcp-go && brew install bsbofmusic/agent-mcp-go/agent-mcp-go
+```
+
+```powershell
+scoop install https://github.com/bsbofmusic/agent-mcp-go/releases/latest/download/agent-mcp-go.json
+```
+
+**Linux（tarball）**按 CPU 架构选择并校验归档。之前的发行版已提供 amd64 包，arm64 包从 v4.1.0 开始提供。
+
+```sh
+set -eu
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64) arch=arm64 ;;
+  *) echo 'Unsupported CPU architecture' >&2; exit 1 ;;
+esac
+# GitHub 会把 /releases/latest 重定向到最新已发布的标签。
 tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/bsbofmusic/agent-mcp-go/releases/latest)
 tag=${tag##*/}
 mkdir "amg-$tag"
 cd "amg-$tag"
 release="https://github.com/bsbofmusic/agent-mcp-go/releases/download/$tag"
-curl -fLO "$release/agent-mcp-go-$tag-linux-amd64.tar.gz"
+archive="agent-mcp-go-$tag-linux-$arch.tar.gz"
+curl -fLO "$release/$archive"
 curl -fLO "$release/checksums.txt"
-sha256sum --ignore-missing -c checksums.txt
-tar -xzf "agent-mcp-go-$tag-linux-amd64.tar.gz"
+awk -v name="$archive" '$2 == name' checksums.txt | sha256sum -c -
+tar -xzf "$archive"
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
 
+手动安装 macOS 或 Windows 归档时，选用 `darwin-*.tar.gz` 或 `windows-*.zip`。解压前用 `shasum -a 256` 或 `Get-FileHash -Algorithm SHA256` 对照 `checksums.txt` 中对应条目。[发行页](https://github.com/bsbofmusic/agent-mcp-go/releases/latest)
+
 ### 2. 生成个人配置
 
-发行包中的 [config.example.json](config.example.json) 使用 `/home/amg` 占位路径。以下脚本会自动替换为当前用户的真实绝对路径，创建 `0700` 权限的工作空间、状态与 Skills 目录，并生成 `0600` 权限的随机 Owner Token（若配置或令牌已存在则拒绝覆盖）：
+在 Windows 上，按 PowerShell 示例设置私有 ACL、生成令牌并启动 AMG。[Windows 配置示例](docs/configuration.md#first-run-on-windows)
+
+在 Linux 或 macOS 上，在发行包解压目录执行以下 Python 3 代码。用 Homebrew 安装时，先把 `$(brew --prefix bsbofmusic/agent-mcp-go/agent-mcp-go)/share/agent-mcp-go/config.example.json` 复制到当前目录。脚本创建私有目录和 `0600` 令牌，并保护已有配置免于覆盖。
 
 ```sh
 python3 - <<'PY'
@@ -166,8 +202,10 @@ AMG 在 JSON 配置中只接受字面绝对路径，不会自动展开 `~` 或 `
 ### 3. 启动并检查健康状态
 
 ```sh
-"$HOME/.local/bin/agent-mcp-go" --config "$HOME/.config/agent-mcp-go/config.json"
+agent-mcp-go --config "$HOME/.config/agent-mcp-go/config.json"
 ```
+
+在 Linux 上，先把 `$HOME/.local/bin` 加入 `PATH`，也可用该目录下的二进制绝对路径启动。
 
 在另一个终端验证：
 
@@ -218,6 +256,21 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ```
 
 需要真实配置环境的集成测试默认关闭，可通过设置 `AGENT_MCP_GO_CONFIG` 指向临时测试工作区启用（详见 [最新发行说明](https://github.com/bsbofmusic/agent-mcp-go/releases/latest)）。
+
+## 公版退役条件与长期核心
+
+上游实现通过对应验收后，即可删掉这层适配。
+
+| 当前适配 | 退役条件 |
+| --- | --- |
+| AgentGateway dump 和 `# agw-desc` 解析 | 稳定的运行时 API 能返回当前生效的路由 ID、路径和描述，查询时无需初始化后端。[AgentGateway #4724](https://github.com/agentgateway/agentgateway/issues/4724) |
+| `initialize` Skills 摘要和本地 `skills` 发现 | Go SDK 稳定版提供 SEP-2640 和可读取现有 Skill 目录的文件系统 provider。还需在 ChatGPT、Gemini 等目标客户端上实测发现 Skill 和读取附属文件。[Skills 扩展](https://modelcontextprotocol.io/extensions/skills/overview.md)、[SDK 协议](https://github.com/modelcontextprotocol/go-sdk/pull/1238)、[文件系统 provider](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
+| 上游 MCP 渐进发现 | 开源网关或 SDK 稳定支持按需 list/schema/call、原生结果透传与逐路由故障隔离。AgentGateway 的 Enterprise tool modes 尚不满足开源条件。[AgentGateway tool modes](https://docs.solo.io/agentgateway/standalone/latest/mcp/tool-mode/) |
+| 内置 OAuth 签发 | 开源网关与 IdP 在真实目标客户端上满足登录、刷新、吊销、受众和身份绑定，并覆盖 CIMD 或客户端仍需的注册兼容。AMG 继续检查 owner bearer 和资源权限。[MCP 客户端注册](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration.md) |
+| 非交互 Shell 任务轮询和回执 | Go SDK 与目标客户端稳定支持 MCP Tasks，实测轮询、取消和结果恢复。交互 stdin、进程树和执行限额仍由 AMG 管理。[MCP Tasks 扩展](https://modelcontextprotocol.io/extensions/tasks/overview.md)、[Go SDK #1335](https://github.com/modelcontextprotocol/go-sdk/issues/1335) |
+| 断点续传的传输协议 | tus 等标准协议能接入现有客户端流程，同时保留暂存、限额、整件 SHA-256 和默认防覆盖。换传输格式时也要验收这些约束。[tus 断点续传协议](https://tus.io/protocols/resumable-upload) |
+
+AMG 长期承担带鉴权的本机工作区执行。核心包括 `os.OpenRoot` 文件边界、有界的 ripgrep 搜索、命令与进程生命周期、文件安全暂存与中转，以及无需重启的热调参。
 
 ## 文档导航
 

@@ -9,13 +9,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 )
 
 // errFileTooLarge is the shared rejection for a read or rewrite that exceeds
 // max_file_bytes. It is returned from both the edit_file write path and the
 // replaceWorkspaceText read-modify-write path so the wording stays identical.
 var errFileTooLarge = errors.New("file too large: use file_transfer(action=prepare) for large binary files")
+
+var errReplacementACL = errors.New("Windows requires matching file permissions for replacement")
 
 // workspaceRelativePath validates lexical containment before any filesystem IO.
 // os.Root then enforces containment while resolving symlinks, including races.
@@ -46,14 +47,13 @@ func openWorkspaceFile(c Config, absPath string) (*os.File, error) {
 	}
 	defer root.Close()
 	// The returned file owns an independent descriptor and survives root.Close.
-	return root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	return root.OpenFile(rel, os.O_RDONLY|nonblockReadFlag, 0)
 }
 
-// openRootRegularFile cannot block waiting for a FIFO peer if a regular entry
-// is replaced after inspection. Validate the opened descriptor before any read;
-// checking the earlier path or DirEntry alone does not validate this inode.
+// openRootRegularFile uses a nonblocking open on POSIX so a FIFO replacement
+// cannot block waiting for a peer. Check the opened file before reading.
 func openRootRegularFile(root *os.Root, name string, expected os.FileInfo) (*os.File, os.FileInfo, error) {
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := root.OpenFile(name, os.O_RDONLY|nonblockReadFlag, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -153,6 +153,9 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 		return err
 	}
 	staged, _, err := stageRootFile(parent, ".agent-mcp-write-", mode, func(f *os.File) error {
+		if err := checkReplacementACL(parent, name, f); err != nil {
+			return err
+		}
 		_, err := f.Write(data)
 		return err
 	})
@@ -160,7 +163,7 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 		return err
 	}
 	defer parent.Remove(staged)
-	return parent.Rename(staged, name)
+	return replaceRootFile(parent, staged, name)
 }
 
 // sameRegularFileSnapshot reports whether a and b describe the same regular
@@ -254,6 +257,9 @@ func replaceWorkspaceText(c Config, path, oldText, newText string) error {
 		return errFileTooLarge
 	}
 	staged, _, err := stageRootFile(parent, ".agent-mcp-write-", info.Mode().Perm(), func(f *os.File) error {
+		if err := checkReplacementACL(parent, name, f); err != nil {
+			return err
+		}
 		_, err := f.Write(updated)
 		return err
 	})
@@ -268,5 +274,5 @@ func replaceWorkspaceText(c Config, path, oldText, newText string) error {
 	if err != nil || !sameRegularFileSnapshot(info, entry) {
 		return fmt.Errorf("edit_file mode=replace: %s changed during edit", path)
 	}
-	return parent.Rename(staged, name)
+	return replaceRootFile(parent, staged, name)
 }

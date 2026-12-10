@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -131,7 +130,7 @@ func TestMCPDiscoveryDescriptionFailOpen(t *testing.T) {
 // blocking listSources forever on an open() that waits for a writer.
 func TestMCPDiscoveryDescriptionFIFOFailsOpen(t *testing.T) {
 	fifo := filepath.Join(t.TempDir(), "agentgateway.yaml")
-	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+	if err := makeTestFIFO(t, fifo); err != nil {
 		t.Skipf("mkfifo unsupported: %v", err)
 	}
 	done := make(chan map[string]string, 1)

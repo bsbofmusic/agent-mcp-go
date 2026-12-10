@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -389,7 +388,7 @@ func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
 		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
-		f, e := rootFD.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		f, e := rootFD.OpenFile(rel, os.O_RDONLY|nonblockReadFlag, 0)
 		if e != nil {
 			continue
 		}
@@ -568,7 +567,7 @@ func (a *App) importFile(ctx context.Context, in ImportInput) (ImportOutput, err
 	if e != nil || !fi.Mode().IsRegular() || fi.Size() > c.MaxFileBytes {
 		return ImportOutput{}, errors.New("staged file absent or oversized")
 	}
-	source, e := staged.OpenFile(id, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	source, e := staged.OpenFile(id, os.O_RDONLY|nonblockReadFlag, 0)
 	if e != nil {
 		return ImportOutput{}, e
 	}

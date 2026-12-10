@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package main
 
 import (
@@ -106,7 +108,7 @@ func TestExecutionLifecycleInheritedPipes(t *testing.T) {
 	}
 }
 
-func TestExecutionLifecycleSessionShutdown(t *testing.T) {
+func TestTier2POSIXExecutionSessionShutdown(t *testing.T) {
 	manager := NewSessionManager()
 	cfg := Config{WorkRoot: t.TempDir(), CommandTimeoutSec: 30, MaxOutputBytes: 4096}
 	defer manager.shutdown()

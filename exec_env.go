@@ -2,24 +2,12 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"time"
 )
-
-// Match a POSIX Bash execution environment when the platform has one;
-// retain /bin/sh as the portable fallback.
-func defaultExecShell() string {
-	if bash, err := exec.LookPath("bash"); err == nil {
-		return bash
-	}
-	return "/bin/sh"
-}
 
 // executionPath extends a service manager's minimal PATH with configured and
 // standard user executable directories, preserving the operator's precedence.
@@ -65,43 +53,22 @@ func executionBinary(c Config, name string) (string, error) {
 const executionWaitDelay = 250 * time.Millisecond
 const executionShutdownTimeout = 2 * time.Second
 
-// Commands own a process group so cancellation also reaches descendants that
-// inherited an output pipe. WaitDelay bounds pipe copying after parent exit.
-func executionCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...)
+type execution struct {
+	*exec.Cmd
+	executionPlatform
+}
+
+func executionCommand(ctx context.Context, name string, args ...string) *execution {
+	cmd := &execution{Cmd: exec.CommandContext(ctx, name, args...)}
+	// Bound os/exec's wait for output pipe holders after cancellation or exit.
 	cmd.WaitDelay = executionWaitDelay
-	if runtime.GOOS == "linux" {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return killExecutionGroup(cmd) }
-	}
+	cmd.configurePlatform()
 	return cmd
 }
 
-func killExecutionGroup(cmd *exec.Cmd) error {
-	if cmd.Process == nil {
-		return os.ErrProcessDone
-	}
-	if runtime.GOOS != "linux" {
-		return cmd.Process.Kill()
-	}
-	err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
-		return os.ErrProcessDone
-	}
-	return err
-}
-
-func waitExecution(cmd *exec.Cmd) error {
-	err := cmd.Wait()
-	// Parent exit does not prove its descendants exited. This also cleans up
-	// inherited-pipe holders after WaitDelay has closed the parent's pipe ends.
-	_ = killExecutionGroup(cmd)
-	return err
-}
-
-func runExecution(cmd *exec.Cmd) error {
+func runExecution(cmd *execution) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return waitExecution(cmd)
+	return cmd.Wait()
 }

@@ -193,16 +193,15 @@ func ripgrepBinary(c Config) (string, error) {
 	return path, nil
 }
 
-// rgTarget is a search root that has already been proven to live inside
-// work_root. The directory (or file) is held as an open descriptor obtained
-// through os.Root, so the kernel enforced containment and a later symlink swap
-// on the path cannot redirect ripgrep: the child starts inside the descriptor.
+// rgTarget holds the directory and optional file opened through os.Root.
+// Linux uses the directory descriptor directly. Other platforms recheck its
+// identity before passing the directory path to ripgrep.
 type rgTarget struct {
-	dir    *os.File // verified directory; becomes the child's working directory
-	file   *os.File // verified regular file for single-file search, child fd 3
-	filter *os.File // optional unlinked include-filter file passed via ExtraFiles
-	name   string   // base name of the single file, used for display
-	size   int64    // size of the single file
+	dir    *os.File
+	file   *os.File
+	absDir string
+	name   string // base name of the single file, used for display
+	size   int64
 }
 
 func (t *rgTarget) Close() {
@@ -216,10 +215,6 @@ func (t *rgTarget) Close() {
 	if t.file != nil {
 		t.file.Close()
 		t.file = nil
-	}
-	if t.filter != nil {
-		t.filter.Close()
-		t.filter = nil
 	}
 }
 
@@ -242,7 +237,7 @@ func openRgTarget(c Config, requested string, allowFile bool) (*rgTarget, error)
 		return nil, err
 	}
 	if info.IsDir() {
-		dir, err := workspace.Open(rel)
+		dir, err := workspace.OpenFile(rel, os.O_RDONLY|nonblockReadFlag, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -251,7 +246,7 @@ func openRgTarget(c Config, requested string, allowFile bool) (*rgTarget, error)
 			dir.Close()
 			return nil, errors.New("search path changed while it was being opened")
 		}
-		return &rgTarget{dir: dir}, nil
+		return &rgTarget{dir: dir, absDir: abs}, nil
 	}
 	if !allowFile {
 		return nil, errors.New("search path is not a directory")
@@ -270,12 +265,17 @@ func openRgTarget(c Config, requested string, allowFile bool) (*rgTarget, error)
 	if err != nil {
 		return nil, err
 	}
-	parent, err := workspace.Open(filepath.Dir(rel))
+	parent, err := workspace.OpenFile(filepath.Dir(rel), os.O_RDONLY|nonblockReadFlag, 0)
 	if err != nil {
 		file.Close()
 		return nil, err
 	}
-	return &rgTarget{dir: parent, file: file, name: linfo.Name(), size: opened.Size()}, nil
+	if info, err := parent.Stat(); err != nil || !info.IsDir() {
+		file.Close()
+		parent.Close()
+		return nil, errors.New("search parent directory changed while it was being opened")
+	}
+	return &rgTarget{dir: parent, file: file, absDir: filepath.Dir(abs), name: linfo.Name(), size: opened.Size()}, nil
 }
 
 // rgResult describes how a ripgrep run ended.
@@ -289,9 +289,9 @@ type rgResult struct {
 
 // runRipgrep starts rg for target and hands its stdout to consume. The call is
 // bounded by command_timeout_seconds and the caller's context. Whatever the
-// reason it returns, the child and its process group have been killed and the
+// reason it returns, the process tree has been cleaned up, the
 // child has been reaped, and stdout has been closed.
-func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, consume func(*bufio.Reader) (bool, error)) (rgResult, error) {
+func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, filterRules string, consume func(*bufio.Reader) (bool, error)) (rgResult, error) {
 	var res rgResult
 	bin, err := ripgrepBinary(c)
 	if err != nil {
@@ -303,31 +303,19 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 	runCtx, cancelRun := context.WithCancel(timeoutCtx)
 	defer cancelRun()
 
-	var extraFiles []*os.File
-	if target.file != nil {
-		extraFiles = append(extraFiles, target.file)
-	}
-	runArgs := args
-	if target.filter != nil {
-		filterFD := 3 + len(extraFiles)
-		extraFiles = append(extraFiles, target.filter)
-		ignoreFlag := "--ignore-file=/proc/self/fd/" + strconv.Itoa(filterFD)
-		runArgs = make([]string, 0, len(args)+1)
-		if len(args) > 0 && args[0] == "--no-config" {
-			runArgs = append(runArgs, args[0], ignoreFlag)
-			runArgs = append(runArgs, args[1:]...)
-		} else {
-			runArgs = append(runArgs, ignoreFlag)
-			runArgs = append(runArgs, args...)
+	var filter *os.File
+	if filterRules != "" {
+		filter, err = openRgFilter(filterRules)
+		if err != nil {
+			return res, err
 		}
+		defer closeRgFilter(filter)
 	}
-
-	cmd := executionCommand(runCtx, bin, runArgs...)
+	cmd, err := ripgrepCommand(runCtx, bin, target, args, filter)
+	if err != nil {
+		return res, err
+	}
 	cmd.Env = executionEnvironment(c)
-	cmd.Dir = fmt.Sprintf("/proc/self/fd/%d", target.dir.Fd())
-	if len(extraFiles) > 0 {
-		cmd.ExtraFiles = extraFiles
-	}
 	stderr := &boundedBuffer{limit: 16 << 10}
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
@@ -339,15 +327,23 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 	}
 	// The child owns its own copies of the descriptors now.
 	target.Close()
+	if rgAnonymousFilter && filter != nil {
+		_ = filter.Close()
+	}
 
 	stop, consumeErr := consume(bufio.NewReaderSize(stdout, 64<<10))
 	if stop || consumeErr != nil {
-		cancelRun() // kills the whole process group
+		cancelRun()
 	}
-	_ = waitExecution(cmd)
+	_ = cmd.Wait()
 	res.stopped = stop
 	res.stderr, res.stderrTruncated = stderr.Snapshot()
 	res.stderr = strings.TrimSpace(res.stderr)
+	if !rgAnonymousFilter && filter != nil && strings.Contains(res.stderr, filepath.Base(filter.Name())) {
+		// rg can exit successfully after an ignore-file I/O error. Do not
+		// return matches collected without the requested include filter.
+		return res, errors.New("ripgrep could not apply the temporary include filter")
+	}
 	if cmd.ProcessState != nil {
 		res.exitCode = cmd.ProcessState.ExitCode()
 	} else {
@@ -433,9 +429,7 @@ func rgGlobError(res rgResult, label, userPattern, passed string) (error, bool) 
 // literal ".." segment.
 const includeFilterProbePrefix = "../"
 
-// includeFilterFile turns the caller's include glob into an unlinked temporary
-// ignore file (passed to ripgrep via cmd.ExtraFiles as /proc/self/fd/N so even
-// SIGKILL leaves zero /tmp residue) plus the probe glob argument.
+// includeFilterArgs returns ignore file contents and a syntax probe argument.
 //
 // A positive --glob is an override: ripgrep applies it above .gitignore, so
 // `-g '*.txt'` resurrects a .gitignore'd secret.txt and breaks the documented
@@ -450,24 +444,50 @@ const includeFilterProbePrefix = "../"
 // ".." segment. That copy is parsed like any other glob (malformed input stays
 // a loud, attributable error) and can never match. includeGlob is already in
 // ripgrep's gitignore dialect.
-func includeFilterFile(label, userGlob, includeGlob string) (*os.File, []string, error) {
+func includeFilterArgs(label, userGlob, includeGlob string) (rules, probe string, err error) {
 	if strings.ContainsAny(includeGlob, "\n\r\x00") {
-		return nil, nil, fmt.Errorf("invalid %s %q: must be one line without control characters", label, userGlob)
+		return "", "", fmt.Errorf("invalid %s %q: must be one line without control characters", label, userGlob)
 	}
+	return "*\n!*/\n!" + includeGlob + "\n", "--glob=!" + includeFilterProbePrefix + includeGlob, nil
+}
+
+func openRgFilter(rules string) (*os.File, error) {
 	f, err := os.CreateTemp("", "agent-mcp-go-include-*.ignore")
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot create the temporary include filter: %w", err)
+		return nil, fmt.Errorf("cannot create the temporary include filter: %w", err)
 	}
-	_ = os.Remove(f.Name())
-	if _, err := io.WriteString(f, "*\n!*/\n!"+includeGlob+"\n"); err != nil {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("cannot write the temporary include filter: %w", err)
+	if rgAnonymousFilter {
+		_ = os.Remove(f.Name())
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("cannot rewind the temporary include filter: %w", err)
+	if _, err := io.WriteString(f, rules); err != nil {
+		closeRgFilter(f)
+		return nil, fmt.Errorf("cannot write the temporary include filter: %w", err)
 	}
-	return f, []string{"--glob=!" + includeFilterProbePrefix + includeGlob}, nil
+	if rgAnonymousFilter {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			closeRgFilter(f)
+			return nil, fmt.Errorf("cannot rewind the temporary include filter: %w", err)
+		}
+	}
+	return f, nil
+}
+
+func closeRgFilter(f *os.File) {
+	_ = f.Close()
+	if !rgAnonymousFilter {
+		_ = os.Remove(f.Name())
+	}
+}
+
+func rgIgnoreFileArgs(args []string, path string) []string {
+	pos := 0
+	if len(args) > 0 && args[0] == "--no-config" {
+		pos = 1
+	}
+	out := make([]string, 0, len(args)+1)
+	out = append(out, args[:pos]...)
+	out = append(out, "--ignore-file="+path)
+	return append(out, args[pos:]...)
 }
 
 // globArgument converts a caller glob to ripgrep's gitignore dialect. A leading
@@ -540,7 +560,7 @@ type rgMessage struct {
 
 // rgDisplayPath strips the "./" ripgrep prints in front of every path found
 // under ".", leaving a path relative to the search root.
-func rgDisplayPath(p string) string { return strings.TrimPrefix(p, "./") }
+func rgDisplayPath(p string) string { return strings.TrimPrefix(filepath.ToSlash(p), "./") }
 
 // ---- search inputs and shared file listing -------------------------------
 
@@ -599,19 +619,14 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 	if opt.hidden {
 		args = append(args, "--hidden")
 	}
+	filterRules := ""
 	if opt.include != "" {
-		filterFile, probeArgs, err := includeFilterFile(opt.globLabel, opt.userGlob, opt.include)
+		rules, probe, err := includeFilterArgs(opt.globLabel, opt.userGlob, opt.include)
 		if err != nil {
 			return out, err
 		}
-		target.filter = filterFile
-		defer func() {
-			if target.filter == filterFile {
-				_ = filterFile.Close()
-				target.filter = nil
-			}
-		}()
-		args = append(args, probeArgs...)
+		filterRules = rules
+		args = append(args, probe)
 	}
 	args = append(args, c.ripgrepIgnoreArgs()...)
 	if !opt.hidden {
@@ -620,7 +635,7 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 	}
 	args = append(args, "--", ".")
 	var buf bytes.Buffer
-	res, err := runRipgrep(ctx, c, target, args, func(r *bufio.Reader) (bool, error) {
+	res, err := runRipgrep(ctx, c, target, args, filterRules, func(r *bufio.Reader) (bool, error) {
 		for {
 			rec, tooLong, err := readRecord(r, 0, rgPathRecordMax, &buf)
 			if err == io.EOF {
@@ -911,19 +926,19 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 		args = append(args, "--context="+strconv.Itoa(in.Context))
 	}
 	args = append(args, "--regexp="+in.Pattern)
-	include := ""
+	include, filterRules := "", ""
 	if in.Include != "" {
 		include = globArgument(in.Include)
-		filterFile, probeArgs, err := includeFilterFile("include glob", in.Include, include)
+		rules, probe, err := includeFilterArgs("include glob", in.Include, include)
 		if err != nil {
 			return TextOut{}, err
 		}
-		target.filter = filterFile
-		args = append(args, probeArgs...)
+		filterRules = rules
+		args = append(args, probe)
 	}
 	args = append(args, c.ripgrepIgnoreArgs()...)
 	if single {
-		args = append(args, "--", "/proc/self/fd/3")
+		args = append(args, "--", rgSingleFileArg)
 	} else {
 		args = append(args, "--", ".")
 	}
@@ -945,7 +960,7 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 	// all escaped text, so reading it any further would only waste memory.
 	recordMax := 6*c.MaxOutputBytes + 64<<10
 	var buf bytes.Buffer
-	res, err := runRipgrep(ctx, c, target, args, func(r *bufio.Reader) (bool, error) {
+	res, err := runRipgrep(ctx, c, target, args, filterRules, func(r *bufio.Reader) (bool, error) {
 		for {
 			rec, tooLong, err := readRecord(r, '\n', recordMax, &buf)
 			if err == io.EOF {

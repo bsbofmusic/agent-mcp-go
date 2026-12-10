@@ -620,6 +620,9 @@ func TestSearchSandbox(t *testing.T) {
 // search root passed as "." (or the pre-opened file descriptor), and the child
 // started inside the verified directory.
 func TestRipgrepCommandLine(t *testing.T) {
+	if !rgAnonymousFilter {
+		t.Skip("Linux /proc/self/fd command line")
+	}
 	fake, record := t.TempDir(), t.TempDir()
 	script := "#!/bin/sh\n" +
 		"n=$(printf '%s' \"$$\")\n" +

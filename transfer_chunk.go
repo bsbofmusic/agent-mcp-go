@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -112,9 +111,9 @@ func (l *chunkLedger) lockLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := tryLockLedgerFile(file); err != nil {
 		_ = file.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		if errors.Is(err, errLedgerLocked) {
 			return fmt.Errorf("transfer chunk ledger is in use by another agent-mcp-go instance: %s", l.lockPath)
 		}
 		return fmt.Errorf("lock transfer chunk ledger: %w", err)
@@ -132,10 +131,12 @@ func (l *chunkLedger) close() {
 	if l.lockFile == nil {
 		return
 	}
-	_ = syscall.Flock(int(l.lockFile.Fd()), syscall.LOCK_UN)
+	unlockLedgerFile(l.lockFile)
 	_ = l.lockFile.Close()
 	l.lockFile = nil
 }
+
+var errLedgerLocked = errors.New("transfer chunk ledger lock is held")
 
 func (l *chunkLedger) add(path string) error {
 	if l == nil {
@@ -262,7 +263,16 @@ func (t *TransferManager) createChunkStage(item ticket) (*os.File, string, strin
 	if err := t.chunkLedger.add(path); err != nil {
 		return nil, "", "", err
 	}
-	f, err := item.resource.parent.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	parent := item.resource.parent
+	f, err := parent.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err == nil && item.overwrite {
+		if err = checkReplacementACL(parent, item.resource.target, f); err != nil {
+			_ = f.Close()
+			if removeErr := parent.Remove(name); removeErr != nil {
+				return nil, "", "", errors.Join(err, removeErr)
+			}
+		}
+	}
 	if err != nil {
 		t.removeChunkEntry(path)
 		t.flushChunkLedger()
@@ -312,7 +322,11 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 	if resource.staged == "" {
 		f, name, path, err := t.createChunkStage(item)
 		if err != nil {
-			http.Error(w, "staging unavailable", 500)
+			if errors.Is(err, errReplacementACL) {
+				http.Error(w, errReplacementACL.Error(), http.StatusConflict)
+			} else {
+				http.Error(w, "staging unavailable", 500)
+			}
 			return
 		}
 		resource.file = f
@@ -370,6 +384,8 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 	if err = commitTransferFile(resource.parent, resource.staged, resource.target, item.overwrite); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			http.Error(w, "destination already exists; upload did not overwrite it", 409)
+		} else if errors.Is(err, errReplacementACL) {
+			http.Error(w, errReplacementACL.Error(), http.StatusConflict)
 		} else {
 			http.Error(w, "finalize failed", 500)
 		}

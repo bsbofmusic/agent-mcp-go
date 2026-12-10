@@ -227,23 +227,27 @@ func countTrue(set map[string]bool) int {
 
 type ShellInput struct {
 	Action          string   `json:"action" jsonschema:"exec, stdin, stop or argv."`
-	Cmd             string   `json:"cmd,omitempty" jsonschema:"POSIX shell command for action=exec."`
+	Cmd             string   `json:"cmd,omitempty"`
 	Command         string   `json:"command,omitempty" jsonschema:"Single executable name for action=argv."`
 	Args            []string `json:"args,omitempty" jsonschema:"Argument vector for action=argv."`
 	SessionID       int64    `json:"session_id,omitempty" jsonschema:"Session handle for action=stdin or stop."`
-	Chars           string   `json:"chars,omitempty" jsonschema:"Bytes for stdin; a lone ETX interrupts the process group."`
+	Chars           string   `json:"chars,omitempty"`
 	Workdir         string   `json:"workdir,omitempty" jsonschema:"Working directory; absolute or relative to the default working directory."`
 	YieldTimeMS     int      `json:"yield_time_ms,omitempty" jsonschema:"Wait before returning a session handle; capped by max_yield_ms."`
 	TimeoutSeconds  int      `json:"timeout_seconds,omitempty" jsonschema:"Command timeout override in seconds."`
-	ShellBinary     string   `json:"shell,omitempty" jsonschema:"Shell binary override for action=exec."`
+	ShellBinary     string   `json:"shell,omitempty"`
 	MaxOutputTokens int      `json:"max_output_tokens,omitempty" jsonschema:"Bound returned output tokens for action=exec."`
 }
 
 func (a *App) registerShell(s *mcp.Server) {
+	schema := strictSchemaFor[ShellInput]()
+	schema.Properties["cmd"].Description = executionShellLanguage + " command for action=exec."
+	schema.Properties["chars"].Description = executionETXDescription
+	schema.Properties["shell"].Description = executionShellOverrideDescription
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "shell", Title: "Shell",
-		Description: "Run, resume, feed or stop a remote command. action=exec spawns a POSIX shell command and returns a session handle if it outlives yield_time_ms; action=stdin polls or writes to that session; action=stop terminates it; action=argv runs one binary with an argument vector and no shell parsing.",
-		InputSchema: strictSchemaFor[ShellInput](),
+		Description: "Run, resume, feed or stop a remote command. action=exec spawns a " + executionShellLanguage + " command and returns a session handle if it outlives yield_time_ms; action=stdin polls or writes to that session; action=stop terminates it; action=argv runs one binary with an argument vector and no shell parsing.",
+		InputSchema: schema,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ShellInput) (*mcp.CallToolResult, CommandOutput, error) {
 		action := strings.TrimSpace(in.Action)
 		if action == "" {

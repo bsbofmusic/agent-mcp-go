@@ -6,7 +6,7 @@ AMG grants authenticated clients the ability to read and modify workspace files 
 
 Use a dedicated unprivileged account with only the files and permissions it needs. Keep the token, configuration, and private state outside `work_root`, and avoid granting the account unrestricted sudo or access to unrelated secrets.
 
-Workspace file operations use root-relative filesystem access (`os.Root`) and path checks to prevent traversal and symlink escapes from the configured workspace. This protects the built-in file interface. Shell commands execute with the account's ordinary OS permissions and inherited environment; **Shell is not an OS sandbox** and can access locations outside `work_root` when those permissions allow it. Git and external programs also execute as that account. Use OS/container isolation if your threat model requires stronger boundaries.
+Built-in workspace file operations use root-relative filesystem access (`os.Root`) to prevent traversal and symlink escapes. Linux also passes ripgrep a directory descriptor. macOS and Windows recheck the search directory's identity before launch, so use a trusted local workspace where other users cannot rename its directories. Shell, Git, and external programs execute with the account's ordinary OS permissions and inherited environment, including access outside `work_root` where those permissions allow it.
 
 Ignore patterns are discovery filters, not access controls. Project instructions, Skill documents, files, and upstream tool results are untrusted input to an agent; inspect them with the same care as other source material.
 
@@ -16,7 +16,7 @@ AMG refuses a non-loopback listener. Expose it remotely only through your own HT
 
 A request with a missing or invalid Bearer token is rejected as unauthorized before the Host or Origin value is examined. By default only the configured `public_url` origin is accepted; list additional browser or desktop client origins in `allowed_origins`. Each entry is a bare origin with scheme and host, without path, query, fragment, or trailing slash, or `*`. The entry `*` disables the browser-side origin restriction and should be used only when another control keeps the deployment safe. See the [configuration reference](configuration.md#client-origins).
 
-Create a random token with at least 32 characters after trimming whitespace and store it at an absolute path with mode `0600` in a private directory. Startup rejects group/other file permissions. Use restrictive permissions for configuration and state too. The server reads the token at startup; rotate by replacing the private token, restarting AMG, and updating authorized clients and ingress credentials as applicable.
+Create a random token with at least 32 characters after trimming whitespace and store it at an absolute path in a private directory. Linux and macOS reject group or other permissions. Windows requires the server account to own the token file and restricts DACL grants to that account, Local System, and built-in Administrators. Protect configuration and state with private permissions as well. The server reads the token at startup. To rotate it, replace the private token, restart AMG, and update authorized clients and ingress credentials as applicable. [Windows configuration](configuration.md#first-run-on-windows)
 
 Do not put tokens in repository files, URLs, screenshots, shell history, or shared logs. Do not expose your server process environment to untrusted users. MCP authentication accepts the static owner Bearer header and, when `oauth.enabled` is set, access tokens from the built-in OAuth 2.1 server. Neither grants per-tool authorization: any authorized client can call every tool within that OS account.
 
@@ -24,7 +24,7 @@ Do not put tokens in repository files, URLs, screenshots, shell history, or shar
 
 An OAuth client receives the same account authority as the owner token; the consent page is the only gate. Completing consent requires typing the owner Bearer token, so an attacker who can reach `/oauth/authorize` still cannot mint a grant without it. Keep `oauth.enabled` off when no hosted client needs it — the discovery endpoints are unauthenticated by design.
 
-`<state_dir>/oauth/state.json` is written `0600` and holds only SHA-256 digests of access tokens, refresh tokens, and client secrets. Digests are not reversible, but a stolen state file still exposes a verifier for low-entropy client secrets: choose client secrets with real entropy and keep the state directory private. The owner token is never written there.
+`<state_dir>/oauth/state.json` has mode `0600` on Linux/macOS and inherits the state directory ACL on Windows. It holds SHA-256 digests of access tokens, refresh tokens, and client secrets. A stolen state file exposes a verifier for low-entropy client secrets. Choose client secrets with real entropy and keep the state directory private.
 
 Redirect URIs are validated before anything is issued. The authorization endpoint never redirects to an unvalidated `redirect_uri`; it returns a 400 instead, so a hostile `redirect_uri` cannot turn the consent page into an open redirect. Authorization codes live five minutes and are single-use and PKCE-bound; consent tickets live ten minutes and are single-use and CSRF-bound. Dynamic registration, authorization ticket minting, and passkey verification are rate limited (`<token>` and `Bearer <token>` forms are both checked in constant time). The consent page sets `Referrer-Policy: same-origin` and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'` (omitting `form-action` so Chromium/WebKit do not block the post-consent `303 See Other` redirect chain to external OAuth callbacks), and `POST /oauth/authorize` rejects cross-origin, empty, or duplicate `Origin` headers (accepting opaque `Origin: null` only when a single browser Fetch Metadata header `Sec-Fetch-Site: same-origin` is present).
 
@@ -44,7 +44,9 @@ Avoid logging `/transfer/` paths in public analytics or access logs, and use HTT
 
 ## Concurrency limits
 
-`edit_file(mode=write)` and `edit_file(mode=replace)` confine operations inside a pinned `os.Root` parent directory and stage-and-rename atomically; `mode=replace` also re-verifies source inode, mode, size, and mtime immediately before rename, but it does not provide cross-process locking or a transaction against external editors, Git commands, or other AMG instances. Avoid concurrent writers to the same file or checkout (use per-agent `git worktree` directories) and retain independent version-control/backups for valuable work.
+`edit_file(mode=write)` and `edit_file(mode=replace)` stage writes and rename them within a pinned `os.Root` parent directory. `mode=replace` also rechecks source identity, mode, size, and mtime immediately before rename. This check does not serialize external editors, Git commands, or other AMG instances. Atomic replacement depends on the OS and filesystem. Avoid concurrent writers to the same file or checkout and use separate `git worktree` directories for parallel agents.
+
+On Windows, `edit_file` and transfer overwrites check the current regular file's owner, group, and DACL against the staged file before writing and again before replacement. AMG refuses a mismatch so a staged file cannot inadvertently broaden access. New files inherit the parent directory's permissions.
 
 ## Request diagnostics
 

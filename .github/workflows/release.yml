@@ -30,15 +30,19 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: go vet ./...
       - run: go test -count=1 -timeout=4m ./...
-      - name: Package validated platform and dependency licenses
-        run: python3 scripts/package-release.py "$GITHUB_REF_NAME"
+      - name: Build and package all six release targets
+        run: python3 scripts/package-release.py "$GITHUB_REF_NAME" --output-dir "$RUNNER_TEMP/amg-release"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REPO: ${{ github.repository }}
         run: |
-          if [ -s dist/release-notes.md ]; then
-            gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --verify-tag --title "AMG $GITHUB_REF_NAME — Remote Agent Workspace over MCP" --notes-file dist/release-notes.md dist/*.tar.gz dist/checksums.txt
-          else
-            gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --verify-tag --title "AMG $GITHUB_REF_NAME — Remote Agent Workspace over MCP" --generate-notes dist/*.tar.gz dist/checksums.txt
+          asset_list=$(python3 scripts/package-release.py "$GITHUB_REF_NAME" --list-assets)
+          mapfile -t assets <<< "$asset_list"
+          cd "$RUNNER_TEMP/amg-release"
+          notes=(--generate-notes)
+          if [ -s release-notes.md ]; then
+            notes=(--notes-file release-notes.md)
           fi
+          gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --verify-tag \
+            --title "AMG $GITHUB_REF_NAME — Remote Agent Workspace over MCP" "${notes[@]}" "${assets[@]}"
