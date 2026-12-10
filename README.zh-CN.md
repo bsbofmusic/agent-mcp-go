@@ -1,9 +1,5 @@
 <p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/amg-logo-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/amg-logo.svg">
-    <img alt="AMG · Agent MCP Go" src="assets/amg-logo.svg" width="200">
-  </picture>
+  <img alt="AMG · Agent MCP Go" src="assets/amg-logo.svg" width="180">
 </p>
 
 # AMG · Agent MCP Go
