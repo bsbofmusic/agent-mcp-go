@@ -189,11 +189,22 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 | # | 当前自研适配 | 退役验收条件与上游跟踪 |
 | --- | --- | --- |
 | 1 | AgentGateway dump 与 `# agw-desc` 解析 | 稳定版运行时 API 直接返回活跃路由 ID、路径与描述且不初始化后端。[AgentGateway #4724](https://github.com/agentgateway/agentgateway/issues/4724) · [Draft PR #4808](https://github.com/agentgateway/agentgateway/pull/4808) |
-| 2 | `initialize` Skills 摘要与本地 `skills` 工具 | 官方 Go SDK 稳定版合入 SEP-2640 与文件系统 provider，且 Gemini、Claude 等目标客户端端到端跑通。[Skills 扩展](https://modelcontextprotocol.io/extensions/skills/overview.md) · [Go SDK #1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238) · [Go SDK #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
+| 2 | `initialize` Skills 摘要与本地 `skills` 工具 | `go-sdk/extensions/skills`（SEP-2640）已合入；待稳定且 Gemini、Claude 等目标客户端端到端跑通后退役本地工具。[ext-skills](https://github.com/modelcontextprotocol/ext-skills) · [Go SDK #1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238) · [Go SDK #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
 | 3 | 上游 MCP 渐进式发现与转发 | 开源网关或 SDK 稳定支持按需 list/schema/call、原生结果透传与单源故障隔离（闭源企业版不计入）。[AgentGateway #1239](https://github.com/agentgateway/agentgateway/issues/1239) · [Tool modes](https://docs.solo.io/agentgateway/standalone/latest/mcp/tool-mode/) |
-| 4 | 内置 OAuth 2.1 签发器与 DCR | 开源网关配合轻量 IdP 跑通目标客户端并支持 CIMD 或必要注册兼容；本机 Bearer 守门保留在 AMG。[MCP 客户端注册](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration.md) · [AgentGateway #4807](https://github.com/agentgateway/agentgateway/issues/4807) |
-| 5 | 非交互 Shell 长任务轮询与回执 | Go SDK 与目标客户端稳定支持 MCP Tasks（SEP-1686）；交互 `stdin` 与进程树管理保留在 AMG。[MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview.md) · [Go SDK #1335](https://github.com/modelcontextprotocol/go-sdk/issues/1335) · [Go SDK #626](https://github.com/modelcontextprotocol/go-sdk/issues/626) |
+| 4 | 内置 OAuth 2.1 签发器与 DCR | 开源网关配合轻量 IdP 支持 CIMD 与 `iss` 校验（RFC 7591 DCR 在 `2026-07-28` 已标记废弃）；本机 Bearer 守门保留在 AMG。[2026-07-28 变更日志](https://modelcontextprotocol.io/specification/2026-07-28/changelog) · [SEP-2468](https://modelcontextprotocol.io/seps/2468-recommend-issuer-claim-for-auth) · [AgentGateway #4807](https://github.com/agentgateway/agentgateway/issues/4807) |
+| 5 | 非交互 Shell 长任务轮询与回执 | Go SDK 与目标客户端稳定支持 `io.modelcontextprotocol/tasks`（[SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)，取代旧版 SEP-1686）；交互 `stdin` 与进程树管理保留在 AMG。[Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559) · [Go SDK #1335](https://github.com/modelcontextprotocol/go-sdk/issues/1335) |
 | 6 | 16 MiB `PATCH` 分片续传帧层 | 标准协议（如 [tus](https://tus.io/protocols/resumable-upload)）适配现有沙箱链路，同时完整保留暂存、限额、整件 SHA-256 与 `409` 防覆盖。 |
+
+### 未来公版原生演进清单（MCP `2026-07-28`+）
+
+后续版本按“单二进制小钢炮、优先吃公版不做自研”原则排定优先级，下次升级可直接对照本表推进：
+
+| 优先级 | 公版能力与规范 | 演进策略与落地时机 |
+| --- | --- | --- |
+| **1 · 优先白嫖** *(纯公版、零新增工具)* | **无状态核心协议**（SEP-2575 / SEP-2567 + `server/discover`）、**列表缓存提示**（SEP-2549 `ttlMs` / `cacheScope`）、**HTTP 标准路由头**（SEP-2243 `Mcp-Method` / `Mcp-Name`）与 **W3C Trace Context**（SEP-414）、**OAuth CIMD + `iss`**（[SEP-2468](https://modelcontextprotocol.io/seps/2468-recommend-issuer-claim-for-auth)）、内联 **`notifications/progress`**（[Progress 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress)） | [`go-sdk v1.7.0+`](https://github.com/modelcontextprotocol/go-sdk) 与 [MCP `2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28/changelog) 已就绪。可统一无状态入口、减少重复拉取 schema 的开销、增强反代观测与限流，并在客户端携带 `progressToken` 时原生推送长命令进度。 |
+| **2 · 用公版做减法** *(官方扩展)* | **Skills 扩展**（`io.modelcontextprotocol/skills`，[SEP-2640](https://github.com/modelcontextprotocol/ext-skills)）、**Tasks 扩展**（`io.modelcontextprotocol/tasks`，[SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)）、**无状态多轮交互 MRTR**（SEP-2322 `input_required`） | `go-sdk/extensions/skills` 已合入，Tasks 正在 [Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559) 收口。待 Go SDK 与主流宿主稳定后接入，直接退役本地适配层并获得标准二次确认流。 |
+| **3 · 持续观望** | **Events 扩展**（[SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)） | 2026 年 10 月定稿，用于构建完成或文件变更等异步事件订阅；等 Go SDK 与宿主跟进，不提前自研事件总线。 |
+| **4 · 明确不做** | 已废弃的 **Roots / Sampling / Logging**（SEP-2577）、偏前端卡片的 **MCP Apps**（SEP-1865）、**自研批量文件 DSL**、**强绑定 AgentGateway 为必选底座** | 守住小钢炮边界：多文件操作靠客户端并行 `tools/call` 或 `shell`；AgentGateway 保持为可选的多服聚合外挂网关，不破坏单二进制独立运行。 |
 
 **长期不退役的 AMG 内核：** 带鉴权的宿主机工作区执行（`os.OpenRoot` 文件边界、有界 `ripgrep` 检索、跨平台进程生命周期、安全暂存提交与免重启热调参）。
 
