@@ -1,3 +1,11 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/amg-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/amg-logo.svg">
+    <img alt="AMG · Agent MCP Go" src="assets/amg-logo.svg" width="200">
+  </picture>
+</p>
+
 # AMG · Agent MCP Go
 
 **English** | [简体中文](README.zh-CN.md)
