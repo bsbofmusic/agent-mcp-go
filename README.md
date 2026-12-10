@@ -131,7 +131,7 @@ Measured on a single Linux `amd64` host against the release binary (`CGO_ENABLED
 | Concurrent multi-agent Shell yield & tree kill | Yes | Fragile | Heavy | Single-client only |
 
 > [!NOTE]
-> **Non-Goals:** AMG intentionally does **not** manage arbitrary upstream `stdio` subprocesses, import third-party client configs, hardcode private memory database parsers (SQLite/Obsidian/Mem0 connect over standard MCP or on-disk archives), or bundle Docker / a pure-Go `ripgrep` reimplementation.
+> **Non-Goals:** AMG intentionally does **not** manage arbitrary upstream `stdio` subprocesses, import third-party client configs, hardcode private memory database parsers (SQLite/IWE/Obsidian/Mem0 connect over standard MCP or on-disk archives), or bundle Docker / a pure-Go `ripgrep` reimplementation.
 
 ## Architecture
 
@@ -164,7 +164,7 @@ AMG runs completely standalone. Add shared Skills, external MCP servers, or pers
 | --- | --- | --- |
 | **Skills** | [`skills_roots`](docs/integrations.md#local-skills) (or legacy `skills_root`) | Any directory tree of `SKILL.md` packages |
 | **External MCP** | [`mcp_servers`](docs/integrations.md#explicit-upstream-mcp-servers) or [`agentgateway_admin_url`](docs/integrations.md#agentgateway-native-admin-api-contract) | Direct Streamable HTTP servers or [AgentGateway](https://github.com/agentgateway/agentgateway) |
-| **Persistent Memory** | [On-disk archive](docs/integrations.md#task-continuity-and-memory) inside `work_root` | [Obsidian](https://obsidian.md/) + [AgentsView](https://github.com/kenn-io/agentsview) |
+| **Persistent Memory** | [On-disk archive](docs/integrations.md#task-continuity-and-memory) inside `work_root` | [IWE](https://github.com/iwe-org/iwe) (Markdown knowledge graph) · [Obsidian](https://obsidian.md/) |
 
 ## Platform Support
 

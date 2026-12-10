@@ -131,7 +131,7 @@ curl -fsS http://127.0.0.1:3100/healthz              # 校验服务状态与 X-A
 | 多 Agent 并发 Shell 独立窗口与整树回收 | 支持 | 易留孤儿 | 较重 | 仅单客户端 |
 
 > [!NOTE]
-> **明确边界（Non-Goals）：** AMG 刻意**不做**通用上游 `stdio` 子进程托管、不做第三方配置自动导入器、不硬编码私域记忆库解析（SQLite / Obsidian / Mem0 通过标准 MCP 或磁盘归档对接），也不捆绑 Docker 或纯 Go 重写 `ripgrep`。
+> **明确边界（Non-Goals）：** AMG 刻意**不做**通用上游 `stdio` 子进程托管、不做第三方配置自动导入器、不硬编码私域记忆库解析（SQLite / IWE / Obsidian / Mem0 通过标准 MCP 或磁盘归档对接），也不捆绑 Docker 或纯 Go 重写 `ripgrep`。
 
 ## 架构总览
 
@@ -164,7 +164,7 @@ AMG 可完全独立运行；需要共享 Skills、外部 MCP 服务或长期记�
 | --- | --- | --- |
 | **Skills** | [`skills_roots`](docs/integrations.md#local-skills)（兼容旧 `skills_root`） | 任意包含 `SKILL.md` 的目录树 |
 | **外部 MCP 工具** | [`mcp_servers`](docs/integrations.md#explicit-upstream-mcp-servers) 或 [`agentgateway_admin_url`](docs/integrations.md#agentgateway-native-admin-api-contract) | 直连 Streamable HTTP 服务或 [AgentGateway](https://github.com/agentgateway/agentgateway) |
-| **长期记忆** | `work_root` 内的 [磁盘归档](docs/integrations.md#task-continuity-and-memory) | [Obsidian](https://obsidian.md/) + [AgentsView](https://github.com/kenn-io/agentsview) |
+| **长期记忆** | `work_root` 内的 [磁盘归档](docs/integrations.md#task-continuity-and-memory) | [IWE](https://github.com/iwe-org/iwe)（Markdown 知识图谱） · [Obsidian](https://obsidian.md/) |
 
 ## 平台支持分级
 

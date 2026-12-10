@@ -8,7 +8,7 @@ AMG is a standalone workspace MCP server. Skills, shared MCP routes, and the can
 | Skill inventory and Skill content | Existing Skills directory/manager, read on demand |
 | Module inventory | Explicit `mcp_servers` entries or AgentGateway's native Admin API |
 | Tool and schema listing | Selected MCP route, queried through the official Go SDK |
-| Long-term memory archive | Optional on-disk archive configured by the deployment (for example an Obsidian `brain/` vault read before its raw transcript store; the former MemOS route is retired) |
+| Long-term memory archive | Optional on-disk archive configured by the deployment (for example an [IWE](https://github.com/iwe-org/iwe) Markdown knowledge graph or an Obsidian vault; the former MemOS route is retired) |
 | Shared native result delivery | AMG's small official SDK invocation adapter |
 
 The default discovery workflow loads a selected module on demand. Local clients can also launch AMG over stdio.
@@ -294,7 +294,7 @@ If both source settings are empty, `mcp` reports that no upstream sources are co
 
 ## Task continuity and memory
 
-AMG does not store server-side task plans, notes, or review checkpoints. For durable long-term memory, read the long-term archive configured by the deployment when one exists; the location is a deployment choice rather than a fixed path, and an Obsidian `brain/` vault read before its raw transcript store is one example. AMG bundles no memory service and exposes no memory route. The former MemOS recall layer was retired on 2026-11-19, so `/mcp/memos` is gone by design and is not a fallback.
+AMG does not store server-side task plans, notes, or review checkpoints. For durable long-term memory, read the long-term archive configured by the deployment when one exists; the location is a deployment choice rather than a fixed path, and an [IWE](https://github.com/iwe-org/iwe) Markdown knowledge graph or an Obsidian vault is one example. AMG bundles no memory service and exposes no memory route. The former MemOS recall layer was retired on 2026-11-19, so `/mcp/memos` is gone by design and is not a fallback.
 
 Shell sessions have their own handles and lifecycle and end on server restart. Stateful Shell handles belong to the MCP session; stateless continuation relies on an unpredictable 46-bit numeric handle.
 
