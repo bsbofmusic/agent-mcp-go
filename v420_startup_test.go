@@ -48,7 +48,8 @@ func v420CleanHome(t *testing.T, cmd *exec.Cmd, home string) string {
 }
 
 func TestTier2V420InitCreatesPrivateConfigOnce(t *testing.T) {
-	home, workspace := t.TempDir(), t.TempDir()
+	parent, workspace := t.TempDir(), t.TempDir()
+	home := filepath.Join(parent, "fresh-profile")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	initCommand := func() (*exec.Cmd, string) {
@@ -90,6 +91,12 @@ func TestTier2V420InitCreatesPrivateConfigOnce(t *testing.T) {
 		t.Fatalf("config did not have owner-only protection: %v", err)
 	}
 	if runtime.GOOS != "windows" {
+		for p := filepath.Dir(path); p != parent; p = filepath.Dir(p) {
+			st, err := os.Stat(p)
+			if err != nil || st.Mode().Perm() != 0700 {
+				t.Fatalf("init directory %s must have mode 0700: %v, %v", p, st, err)
+			}
+		}
 		for _, p := range []string{path, cfg.TokenFile} {
 			st, err := os.Stat(p)
 			if err != nil || st.Mode().Perm() != 0600 {

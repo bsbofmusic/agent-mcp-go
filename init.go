@@ -38,6 +38,29 @@ func existingWorkspace(path string) (string, error) {
 	return root, f.Close()
 }
 
+// Create missing ancestors with the same private permissions as the config
+// directory. Existing user directories retain their permissions.
+func ensureInitParent(dir string) error {
+	info, err := os.Stat(dir)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("configuration parent is not a directory: %s", dir)
+		}
+		return nil
+	}
+	parent := filepath.Dir(dir)
+	if !os.IsNotExist(err) || parent == dir {
+		return err
+	}
+	if err := ensureInitParent(parent); err != nil {
+		return err
+	}
+	if err := createInitDir(dir); !os.IsExist(err) {
+		return err
+	}
+	return nil
+}
+
 func runInit(args []string) error {
 	flags := flag.NewFlagSet("agent-mcp-go init", flag.ExitOnError)
 	workRoot := flags.String("work-root", "", "Existing workspace directory")
@@ -63,7 +86,7 @@ func runInit(args []string) error {
 	if _, err := resolveWorkPath(root, dir); err == nil {
 		return errors.New("choose a work root that does not contain the private configuration directory")
 	}
-	if err := os.MkdirAll(parent, 0700); err != nil {
+	if err := ensureInitParent(parent); err != nil {
 		return err
 	}
 	parent, err = filepath.EvalSymlinks(parent)
