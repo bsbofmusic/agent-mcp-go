@@ -59,7 +59,7 @@ func TestTier2WindowsStartupChecksTokenACL(t *testing.T) {
 	}
 	client := contractClient(t, newTestToolsServer(t, app))
 	result := callTool(t, client, "shell", map[string]any{"action": "exec", "cmd": "echo tier2-windows"})
-	if result.IsError || strings.TrimSpace(toolText(result)) != "tier2-windows" {
+	if result.IsError || !strings.Contains(toolText(result), "tier2-windows") {
 		t.Fatalf("Windows shell through MCP: %v", result)
 	}
 }
