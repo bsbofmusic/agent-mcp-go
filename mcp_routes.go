@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -31,6 +33,9 @@ type UpstreamSource struct {
 	Name        string `json:"name"`
 	URL         string `json:"url"`
 	Description string `json:"description,omitempty"`
+
+	configured     bool
+	bearerTokenEnv string
 }
 
 type SourcesOut struct {
@@ -128,15 +133,25 @@ func unwrapURLError(err error) error {
 	return err
 }
 
-// listSources reads the live AgentGateway config dump from its native Admin API
-// and returns the dedicated /mcp/<slug> routes it exposes. The dump is the only
-// route registry: AMG keeps no route index and no tool directory cache.
+// listSources returns configured endpoints without probing them, or the
+// dedicated /mcp/<slug> routes from the live AgentGateway Admin API dump.
 func (a *App) listSources(ctx context.Context) ([]UpstreamSource, error) {
 	logRequestPhase(ctx, "route_discovery")
 	cfg := a.config.Get()
+	if len(cfg.MCPServers) > 0 {
+		sources := make([]UpstreamSource, 0, len(cfg.MCPServers))
+		for _, server := range cfg.MCPServers {
+			sources = append(sources, UpstreamSource{
+				ID: server.Name, Name: server.Name, URL: server.URL,
+				configured: true, bearerTokenEnv: server.BearerTokenEnv,
+			})
+		}
+		sort.Slice(sources, func(i, j int) bool { return sources[i].ID < sources[j].ID })
+		return sources, nil
+	}
 	endpoint := strings.TrimSpace(cfg.AgentGatewayAdminURL)
 	if endpoint == "" {
-		return nil, errors.New("agentgateway_admin_url not configured")
+		return nil, errors.New("MCP sources not configured; set mcp_servers or agentgateway_admin_url")
 	}
 	reqCtx, cancel := upstreamContext(ctx, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
 	defer cancel()
@@ -175,6 +190,16 @@ func (a *App) listSources(ctx context.Context) ([]UpstreamSource, error) {
 		return nil, fmt.Errorf("decode AgentGateway runtime config: %w", err)
 	}
 	return sourcesFromAdminDump(dump), nil
+}
+
+func (a *App) describeSources(sources []UpstreamSource) {
+	if len(sources) == 0 || sources[0].configured {
+		return
+	}
+	descriptions := loadAgwRouteDescriptions(a.config.Get().AgentGatewayConfigPath)
+	for i := range sources {
+		sources[i].setDescription(descriptions)
+	}
 }
 
 // setDescription enriches discovery results that expose the route to callers.
@@ -381,7 +406,12 @@ func moduleErrorKind(err error) string {
 type moduleDirectoryError struct{ err error }
 
 func (e *moduleDirectoryError) Error() string {
-	return "module directory failed (" + moduleErrorKind(e.err) + ")"
+	message := "module directory failed (" + moduleErrorKind(e.err) + ")"
+	var safe configuredMCPError
+	if errors.As(e.err, &safe) {
+		message += ": " + safe.Error()
+	}
+	return message
 }
 func (e *moduleDirectoryError) Unwrap() error { return e.err }
 
@@ -389,18 +419,88 @@ func (e *moduleDirectoryError) Unwrap() error { return e.err }
 // cannot keep the discovery loop alive forever.
 const maxRouteToolPages = 50
 
+// Only errors assembled locally may leave a configured transport. SDK errors
+// can include response bodies, headers, or protocol data supplied by a peer.
+type configuredMCPError string
+
+func (e configuredMCPError) Error() string { return string(e) }
+
+func safeConfiguredMCPError(err error) error {
+	var safe configuredMCPError
+	if errors.As(err, &safe) {
+		return safe
+	}
+	return configuredMCPError("configured MCP source request failed")
+}
+
+var mcpBearerTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+
+type configuredMCPTransport struct {
+	base          http.RoundTripper
+	token         string
+	refusedStatus atomic.Int32
+}
+
+func (t *configuredMCPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	statusError := func(status int) error {
+		return configuredMCPError(fmt.Sprintf("MCP upstream returned HTTP %d", status))
+	}
+	// The SDK still needs to close an existing session on the same endpoint.
+	closingSession := req.Method == http.MethodDelete && req.Header.Get("Mcp-Session-Id") != ""
+	if status := t.refusedStatus.Load(); status != 0 && !closingSession {
+		return nil, statusError(int(status))
+	}
+	if t.token != "" {
+		req = req.Clone(req.Context())
+		req.Header.Set("Authorization", "Bearer "+t.token)
+	}
+	response, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	status := response.StatusCode
+	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusProxyAuthRequired ||
+		(status >= 300 && status < 400) {
+		// A legacy handshake fallback must not send a second request after
+		// an auth failure or redirect. Close without exposing the peer's error
+		// body, challenge, or Location to the SDK's error handling.
+		t.refusedStatus.CompareAndSwap(0, int32(status))
+		_ = response.Body.Close()
+		return nil, statusError(status)
+	}
+	return response, nil
+}
+
 // connectUpstreamRoute opens one direct Streamable HTTP client session to a
 // route endpoint, shared by visitRouteToolPages and mcpCallTool. It logs the
 // "upstream_connect" phase and returns a cleanup func that logs
 // "upstream_close" and closes the session, so the blocked-stage diagnostics
 // sequence stays identical.
-func (a *App) connectUpstreamRoute(parent, callCtx context.Context, endpoint string) (*mcp.ClientSession, func(), error) {
+func (a *App) connectUpstreamRoute(parent, callCtx context.Context, source UpstreamSource) (*mcp.ClientSession, func(), error) {
+	httpClient := routeDiscoveryClient
+	if source.configured {
+		var token string
+		if source.bearerTokenEnv != "" {
+			token = os.Getenv(source.bearerTokenEnv)
+			if token == "" {
+				return nil, nil, configuredMCPError("MCP source bearer token environment variable is unset or empty")
+			}
+			if !mcpBearerTokenPattern.MatchString(token) {
+				return nil, nil, configuredMCPError("MCP source bearer token environment variable contains an invalid bearer token")
+			}
+		}
+		client := *routeDiscoveryClient
+		client.Transport = &configuredMCPTransport{base: client.Transport, token: token}
+		httpClient = &client
+	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "agent-mcp-go-route-client", Version: version}, nil)
 	logRequestPhase(parent, "upstream_connect")
-	conn, err := client.Connect(callCtx, &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: routeDiscoveryClient, DisableStandaloneSSE: true}, nil)
+	conn, err := client.Connect(callCtx, &mcp.StreamableClientTransport{Endpoint: source.URL, HTTPClient: httpClient, DisableStandaloneSSE: true}, nil)
 	if err != nil {
 		if callCtx.Err() != nil {
 			err = callCtx.Err()
+		} else if source.configured {
+			err = safeConfiguredMCPError(err)
 		}
 		return nil, nil, err
 	}
@@ -418,7 +518,7 @@ func (a *App) visitRouteToolPages(parent context.Context, source UpstreamSource,
 	// An upstream negotiation must not inherit inbound MCP protocol values.
 	ctx, cancel := upstreamContext(parent, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
 	defer cancel()
-	conn, cleanup, err := a.connectUpstreamRoute(parent, ctx, source.URL)
+	conn, cleanup, err := a.connectUpstreamRoute(parent, ctx, source)
 	if err != nil {
 		return &moduleDirectoryError{err}
 	}
@@ -431,6 +531,8 @@ func (a *App) visitRouteToolPages(parent context.Context, source UpstreamSource,
 		if err != nil {
 			if ctx.Err() != nil {
 				err = ctx.Err()
+			} else if source.configured {
+				err = safeConfiguredMCPError(err)
 			}
 			return &moduleDirectoryError{err}
 		}
@@ -846,7 +948,9 @@ func (a *App) mcpToolSchema(ctx context.Context, sourceID, tool string) (*mcp.Ca
 	if err != nil {
 		return nil, GetMCPOut{}, err
 	}
-	source.setDescription(loadAgwRouteDescriptions(a.config.Get().AgentGatewayConfigPath))
+	if !source.configured {
+		source.setDescription(loadAgwRouteDescriptions(a.config.Get().AgentGatewayConfigPath))
+	}
 	return nil, GetMCPOut{Source: source, Tool: exact}, nil
 }
 
@@ -868,7 +972,7 @@ func (a *App) mcpCallTool(ctx context.Context, sourceID, tool string, args map[s
 	}
 	callCtx, cancel := upstreamContext(ctx, time.Duration(cfg.CommandTimeoutSec)*time.Second)
 	defer cancel()
-	conn, cleanup, err := a.connectUpstreamRoute(ctx, callCtx, src.URL)
+	conn, cleanup, err := a.connectUpstreamRoute(ctx, callCtx, src)
 	if err != nil {
 		// A loopback endpoint URL inside the *url.Error must never leak.
 		err = unwrapURLError(err)
@@ -883,6 +987,8 @@ func (a *App) mcpCallTool(ctx context.Context, sourceID, tool string, args map[s
 	if err != nil {
 		if callCtx.Err() != nil {
 			err = callCtx.Err()
+		} else if src.configured {
+			err = safeConfiguredMCPError(err)
 		} else {
 			err = unwrapURLError(err)
 		}

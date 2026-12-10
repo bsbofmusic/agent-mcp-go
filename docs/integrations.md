@@ -6,12 +6,29 @@ AMG is a standalone workspace MCP server. Skills, shared MCP routes, and the can
 | --- | --- |
 | Files, commands, transfers, and runtime settings | AMG workspace runtime |
 | Skill inventory and Skill content | Existing Skills directory/manager, read on demand |
-| Module inventory | AgentGateway's native Admin API |
+| Module inventory | Explicit `mcp_servers` entries or AgentGateway's native Admin API |
 | Tool and schema listing | Selected MCP route, queried through the official Go SDK |
 | Long-term memory archive | Optional on-disk archive configured by the deployment (for example an Obsidian `brain/` vault read before its raw transcript store; the former MemOS route is retired) |
 | Shared native result delivery | AMG's small official SDK invocation adapter |
 
-The default workflow loads a selected module on demand. Two HTTP modes, independent transfer URLs and direct command control remain core AMG capabilities.
+The default discovery workflow loads a selected module on demand. Local clients can also launch AMG over stdio.
+
+## Local stdio clients
+
+Use stdio when the client should start AMG on the same machine as the workspace. Set the command to the absolute binary path and pass the existing workspace as a separate argument. For clients with an `mcpServers` JSON configuration, such as Claude Code and Cursor, use this shape:
+
+```json
+{
+  "mcpServers": {
+    "amg": {
+      "command": "/absolute/path/to/agent-mcp-go",
+      "args": ["--stdio", "--work-root", "/absolute/path/to/workspace"]
+    }
+  }
+}
+```
+
+Each client has its own process and Shell sessions. stdin/stdout carry MCP, and stderr carries logs. The local tools include `brief`, `shell`, `read_file`, `edit_file`, `find`, and `search`. Use HTTP for configured Skill roots, upstream servers, transfers, and persistent settings. On Windows, give the `.exe` path and escape backslashes in JSON.
 
 ## HTTP clients and ingress
 
@@ -30,11 +47,68 @@ The default workflow loads a selected module on demand. Two HTTP modes, independ
 
 Both MCP endpoints require `Authorization: Bearer <token>`. The owner token from `token_file` always works. When `oauth.enabled` is set, access tokens issued by the built-in OAuth 2.1 server are accepted as well, and an unauthenticated request answers 401 with a `WWW-Authenticate: Bearer resource_metadata="…"` challenge so OAuth-capable clients can discover the flow. A client that can only send a static header keeps working unchanged.
 
-For remote access, configure an operator-managed HTTPS reverse proxy or tunnel to the loopback listener. Set `public_url` to the external origin, for example `https://workspace.example.com`, without an MCP path. Preserve the external Host and Authorization headers, MCP session/protocol headers, methods, and response content types. AMG accepts the configured listener Host or exact configured public Host. A supplied browser Origin must equal `public_url` with its trailing slash removed, or one of the origins listed in `allowed_origins`.
+For remote access, configure an HTTPS reverse proxy or tunnel to the loopback listener. Set `public_url` to the external origin, for example `https://workspace.example.com`, without an MCP path. Preserve the external `Host`, `Authorization`, `Mcp-Session-Id`, `Mcp-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` headers, request methods, and response content types. AMG accepts the configured listener Host or exact configured public Host. A supplied browser Origin must equal `public_url` with its trailing slash removed, or one of the origins listed in `allowed_origins`.
 
 Forward `/mcp`, `/mcp/stateless`, and `/transfer/` for the capabilities you use. Ensure transfer body sizes, timeouts, and buffering match the desired workload. Chunked upload uses PATCH and offsets; individual chunks are bounded at 16 MiB. No-clobber is the upload default; replacing an existing file requires explicit `overwrite=true`.
 
 Proxy configuration and certificates are your responsibility. AMG neither provisions TLS nor installs/manages a tunnel.
+
+## First HTTP connection
+
+Run [the HTTP first-run setup](configuration.md#first-run) and check `/healthz` before connecting. The examples use loopback on the machine that runs the MCP client. If the client runs elsewhere, use the HTTPS ingress URL. Load the trimmed contents of `token_file` into the client's `AMG_TOKEN` environment or credential store, as indicated below. Keep the token out of shared configuration and Git. In every client, refresh the tool list and call `brief` with `{"sections":"time"}` to verify the connection.
+
+### DeepSeek Harness (DSH)
+
+In the Host's MCP Manager Settings, add a server named `amg` with transport `streamable-http`, URL `http://127.0.0.1:3100/mcp`, and an `Authorization` header with value `Bearer ${credential:AMG_TOKEN}`. Store `AMG_TOKEN` in the Host's credentials provider. The URL is resolved from the DSH Host even when you open its UI on another machine.
+
+DSH enforces a 32 KiB (32,768-byte) budget for server instructions, including its added heading. Set `"initialize_max_bytes": 24576` in AMG's HTTP config and restart, or apply that value through AMG's `settings` tool from a connected client. If `MCP_INSTRUCTIONS_TOO_LARGE` persists at that setting, check the running value with `brief(sections=config)` and check the length of the server account's executable search path, which is included in the instructions. Reconnect DSH after applying the change.
+
+### Claude Code
+
+For HTTP, add `amg` to the `mcpServers` object in your `.mcp.json`. Claude Code expands `${AMG_TOKEN}` from its process environment. Use `/mcp` inside Claude Code to check connection status. See [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp.md).
+
+```json
+{
+  "mcpServers": {
+    "amg": {
+      "type": "http",
+      "url": "http://127.0.0.1:3100/mcp",
+      "headers": {"Authorization": "Bearer ${AMG_TOKEN}"}
+    }
+  }
+}
+```
+
+### Codex
+
+Add this section to your user Codex `config.toml` and make `AMG_TOKEN` available to Codex. Check the entry with `codex mcp list`. See [Codex MCP configuration](https://developers.openai.com/codex/mcp/).
+
+```toml
+[mcp_servers.amg]
+url = "http://127.0.0.1:3100/mcp"
+bearer_token_env_var = "AMG_TOKEN"
+```
+
+For stdio instead, use `command` and an `args` array in that section. Use an absolute binary path and `args = ["--stdio", "--work-root", "/absolute/path/to/workspace"]`.
+
+### Cursor
+
+In your user MCP configuration, add the `amg` entry to `mcpServers`. Ensure `AMG_TOKEN` is in the environment Cursor inherits and check the entry in the editor's MCP settings. See [Cursor MCP configuration](https://cursor.com/docs/mcp.md).
+
+```json
+{
+  "mcpServers": {
+    "amg": {
+      "url": "http://127.0.0.1:3100/mcp",
+      "headers": {"Authorization": "Bearer ${env:AMG_TOKEN}"}
+    }
+  }
+}
+```
+
+### Gemini Web
+
+Use the [HTTPS and OAuth setup below](#gemini-web-and-oauth-clients) with `/mcp/stateless`. Custom MCP connections depend on account eligibility and the Connected Apps features available to the account. See [Google's current setup steps](https://support.google.com/gemini/answer/17209137).
 
 ## Gemini Web and OAuth clients
 
@@ -78,7 +152,7 @@ Conclusion: the current implementation works as a custom MCP connection under th
 3. Set the MCP server URL in Gemini Web to `<public_url>/mcp/stateless` (recommended). Never use an `/oauth` address.
 4. Leave the client ID and client secret fields empty to use zero-credential dynamic registration, and allow browser popups for `gemini.google.com`.
 5. The browser opens AMG's consent page; enter the owner passkey as described in the next section.
-6. After approval the browser redirects back to Gemini and the connection is live. Access tokens last 30 days and refresh tokens 90 days by default; the client refreshes them without a new consent.
+6. After approval the browser redirects back to Gemini. Access and refresh TTLs both default to `0`, so neither expires on the server by default. [Positive TTLs and revocation](#consent-and-token-lifetime) can limit a grant.
 7. Verify by selecting `@<App Name>` from the `@` mention menu in a new chat and asking Gemini to call a read-only tool such as `brief` (`{"sections":"time"}` or `{"sections":"identity"}`). Whether write/shell calls prompt for confirmation depends on `annotations_mode` (`default` vs. `trusted`) and host policy, documented under [Gemini repeated tool confirmations](#gemini-repeated-tool-confirmations).
 
 Use `/mcp/stateless` whenever a host reconnects between turns or does not reliably retain `Mcp-Session-Id` (including Gemini Web multi-turn sessions, where stateful `/mcp` connections frequently drop tool bindings after the first turn). Because `/mcp/stateless` has no persistent transport session ID, pass explicit paths and `workdir`/`directory` arguments on each call.
@@ -87,7 +161,7 @@ Use `/mcp/stateless` whenever a host reconnects between turns or does not reliab
 
 This is where real setups most often get stuck. The consent page only accepts the local owner's MCP token. It does not ask for and does not validate a Gemini account password.
 
-- The passkey is the token in `token_file`, by default `$HOME/.config/agent-mcp-go/mcp-token` (mode `0600`).
+- The passkey is the token in `token_file`. `init` prints its private path alongside the configuration path.
 - Two forms are equivalent: the bare token, or the `Bearer <token>` form (the prefix is case-insensitive). Do not add quotes or line breaks.
 - When approval fails, first confirm the file belongs to this deployment and is not a stale or rotated token from another instance.
 
@@ -145,7 +219,7 @@ Diagnosis order:
 Private custom connections are not bound by the public Connected Apps publication policy; public distribution must also satisfy Google's review requirements. This repository makes no claim about meeting that public policy.
 ## Client presentation and discovery
 
-Use MCP tool introspection for the exact current names and schemas; the advertised surface is 10 directly registered tools (`shell`, `read_file`, `edit_file`, `find`, `search`, `skills`, `mcp`, `brief`, `file_transfer`, `settings`), with no legacy alias surface. The running server reports its version in the first line of `brief(sections=config)` and in the `X-AMG-Version` header of `/healthz`. The server supplies one fresh instructions document during initialization, bounded by `initialize_max_bytes` and ordered identity → AGENTS.md → bootstrap → Skills, so a host that truncates the tail loses catalogue names rather than the rules. Inside the Skills index each description is truncated to `skill_index_entry_bytes` (bytes, not runes) and the described entries stop after `skill_index_max_bytes`, at which point a name-only spine lists every remaining Skill; `skills` and `brief` still return the complete parsed descriptions from the bounded YAML frontmatter, and chosen Skill bodies are read separately. Clients may apply their own context limits.
+Use MCP tool introspection for the exact names and schemas on the current connection. `brief(sections=config)` begins with the running version. HTTP `/healthz` also carries `X-AMG-Version`. Initialize instructions present identity, project rules, bootstrap files, and Skills in that order, with a shared `initialize_max_bytes` budget. The Skills index uses `skill_index_entry_bytes` per description and `skill_index_max_bytes` for described entries, followed by a name-only list as space permits. Full descriptions and Skill bodies are available on demand. Clients may apply their own instruction limits.
 
 The server covers workspace file, Shell, image, transfer, Skills, and shared MCP work through these tools (Git commands run directly through `shell`). Exported file resources are exposed through MCP; their presentation depends on the host. Protocol and SDK tests do not establish support for every host's proprietary attachment parameters, native import/export, or download experience. Test the intended client workflow directly.
 
@@ -161,7 +235,7 @@ Verify an import with a real download URL and check the saved byte count and SHA
 
 ## Local Skills
 
-Set `skills_root` to a directory laid out as:
+Set `skills_roots` to an ordered array of absolute directories. If the array is omitted or empty, `skills_root` supplies a legacy single root. Each root uses this layout:
 
 ```text
 skills/
@@ -171,9 +245,26 @@ skills/
       details.md
 ```
 
-Discovery examines immediate child directories that contain `SKILL.md`. The directory name is the Skill identifier; a YAML frontmatter `description` supplies the catalog description. Use `skills action=list` to discover and filter by a case-insensitive literal substring of the name or catalog description, then `skills action=read` with `name` and an optional Skill-relative `resource` to read the body or supporting documents. Text reads default to the configured byte budget rather than a fixed line count; supply `offset` and positive `limit` for a shorter page. A continuation marker indicates more lines; an over-budget single line is rejected explicitly. Support file discovery uses the remaining text budget. Resource paths and resolved symlinks cannot escape the selected Skill directory.
+Discovery examines immediate child directories that contain `SKILL.md`. The directory name is the Skill identifier. YAML frontmatter supplies its `description`. Use `skills action=list` to filter the catalogue by a case-insensitive substring. Use `skills action=read` with `name` and an optional Skill-relative `resource` to read the body or supporting documents. The configured byte budget governs text reads. Set `offset` and a positive `max_lines` for a shorter page. A continuation marker indicates more lines, and a single line over budget returns an error. Support file discovery uses the remaining text budget. Resource paths and resolved symlinks stay inside the selected Skill directory.
 
-AMG reads this existing directory on demand. It does not create a second registry or install a Skill manager. When `skills_root` is left unset, initialization states that Skills are an optional integration this deployment does not configure and does not ask the model to retry; the file, shell and Git work through the other tools unchanged, and `skills` returns a `skills_root not configured` error. A directory that is configured but unreadable is reported as a real failure, and an empty readable directory gives an empty catalog.
+The first eligible package with a given name wins in both the catalogue and reads. A directory alias is eligible when it resolves inside its Skill root. Support files come from the selected package. An empty readable root contributes no entries. An unreadable root reports an error when it prevents AMG from determining precedence. Without either setting, AMG reports that Skills are unconfigured.
+
+## Explicit upstream MCP servers
+
+You can list HTTP sources directly in the AMG config:
+
+```json
+{
+  "mcp_servers": [
+    {"name": "workspace_tools", "url": "https://tools.example.com/mcp", "bearer_token_env": "WORKSPACE_TOOLS_TOKEN"},
+    {"name": "local_tools", "url": "http://127.0.0.1:9300/mcp"}
+  ]
+}
+```
+
+Use either this list or `agentgateway_admin_url`. The source name starts with a letter or digit and then uses ASCII letters, digits, `_`, or `-`. Names must be unique ignoring case. Select a source by its exact name as shown by `mcp(action=sources)`. Use HTTPS or HTTP with a literal loopback IP such as `127.0.0.1` or `[::1]`. User information, query strings, and fragments are rejected.
+
+For an authenticated source, set the named environment variable in the AMG process. AMG reads it when connecting to that source. An unset, empty or invalid token fails that source without contacting its URL. The SDK makes direct Streamable HTTP requests with redirects disabled. Listing sources does not contact them. Other sources remain usable if a source is offline or has an invalid credential.
 
 ## AgentGateway native Admin API contract
 
@@ -185,20 +276,20 @@ Once routes are discovered, AMG connects **directly to the selected route URL** 
 
 All shared MCP discovery and invocation flows are actions on the single `mcp` tool (there are no separate per-action wrapper tools):
 
-1. `mcp action=sources` reads current module identities directly from AgentGateway's native Admin API `/config_dump`. It does not initialize target modules. A query matches published module names, IDs and descriptions literally. Current route metadata supplies names, paths and URLs; no purpose table or tool count is invented. An omitted `toolCount` means unknown, not zero. Choose the module using the task and its existing owner Skill.
+1. `mcp action=sources` lists entries from `mcp_servers` or the current AgentGateway config dump without initializing target modules. A query matches source names, IDs and available descriptions literally. An omitted `toolCount` means the count is unknown.
 2. `mcp action=tools` with `source` and no `query` queries that route directly over Streamable HTTP and returns tool summaries including a compact, bounded `params` signature (for example `query: string*, limit?: int`) so simple calls can proceed immediately. A query filters names and descriptions literally. Only that module is enumerated; unrelated slow or broken modules are not touched. All summaries are returned by default; an explicit positive `limit` narrows results. `total` describes matches before that limit, not the health of other modules.
 3. `mcp action=schema` queries the selected route directly over Streamable HTTP for one `tool` when its full exact schema is needed. It validates the returned tool identity and non-null `inputSchema`, preserving upstream `annotations`, `_meta`, and extra fields. A compact `params` signature is a summary, never a substitute for the exact schema on complex arguments.
 4. `mcp action=call` invokes a known source/tool directly without a catalog preflight. Its SDK connection preserves native MCP result blocks, `isError`, structured content and result metadata.
 
-AMG maintains no global schema index, TTL cache, background catalog refresher, BM25 model or bilingual business dictionary. Module additions/removals and same-URL schema changes are observed on the next explicit discovery or schema request; no AMG rewrite or restart is required. A running agent's already loaded context is not replaced in place, and this does not promise client notification support.
+AMG reads live tool schemas on demand and reads the AgentGateway route inventory on each discovery request. Changes to the explicit `mcp_servers` list take effect at restart. Refresh your client's tool catalogue to incorporate server changes into an existing conversation.
 
 Unscoped `mcp action=tools` with a literal `query` and no `source` remains an optional name/description fallback for an unknown module. It is not semantic routing and is not the default. This fallback scans live routes directly over Streamable HTTP with the hot-adjustable `mcp_scan_workers` and `mcp_discovery_timeout_seconds` resource bounds. Route discovery is an additional operation, not part of a total method latency guarantee. Omitted/zero `limit` returns all matches; a positive value narrows the result. Negative values are rejected. `score` is a compatibility field, not a relevance estimate.
 
 Partial fallback results set `incomplete: true`, `unavailableSources`, and safe per-source `sourceFailures` for this request. Empty catalogs are distinct from failed reads. Results are not retained for later requests, so failed or removed modules cannot reappear from an old index; `stale` remains false or omitted. Upstream errors do not establish the cause or health of other modules. Selected-module failures return an error for that module and do not launch a global search.
 
-Directory listing and exact schema retrieval paginate `tools/list` directly over Streamable HTTP under `mcp_discovery_timeout_seconds`, up to 50 pages per route with cursor cycle protection. Exact schema retrieval stops at the first page with the requested tool and a non-null input schema. `mcp action=call` connects directly to the selected route URL under `command_timeout_seconds` and returns native MCP content blocks, structured results, and metadata without adding custom upstream Authorization headers; discovered routes must be reachable and usable by this process with that transport.
+Directory listing and exact schema retrieval paginate `tools/list` directly over Streamable HTTP under `mcp_discovery_timeout_seconds`, up to 50 pages per route. Exact schema retrieval stops when it finds the selected tool and a non-null input schema. `mcp action=call` connects under `command_timeout_seconds` and returns native MCP content blocks, structured results, and metadata. Only explicit sources with `bearer_token_env` receive an upstream Authorization header.
 
-An empty `agentgateway_admin_url` makes these optional integration calls report `agentgateway_admin_url not configured`; workspace tools remain available. Legacy `shared_mcp_bin` keys in older configs are cleanly ignored on load and stripped on the next `settings` save. AMG includes no shared MCP CLI, gateway, route inventory, credentials, or memory service.
+If both source settings are empty, `mcp` reports that no upstream sources are configured. Workspace tools remain available. Legacy `shared_mcp_bin` keys in older configs are ignored on load and removed on the next `settings` save.
 
 ## Task continuity and memory
 

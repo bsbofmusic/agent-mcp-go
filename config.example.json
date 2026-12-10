@@ -3,12 +3,14 @@
   "work_root": "/home/amg/workspace",
   "default_workdir": "/home/amg/workspace",
   "skills_root": "",
+  "skills_roots": [],
   "state_dir": "/home/amg/.local/state/agent-mcp-go",
   "token_file": "/home/amg/.config/agent-mcp-go/mcp-token",
   "public_url": "",
   "allowed_origins": [],
   "agentgateway_admin_url": "",
   "agentgateway_config_path": "",
+  "mcp_servers": [],
   "executable_dirs": [],
   "bootstrap_files": [],
   "annotations_mode": "default",
@@ -33,5 +35,6 @@
   "mcp_discovery_timeout_seconds": 45,
   "mcp_scan_workers": 8,
   "skill_index_entry_bytes": 160,
-  "skill_index_max_bytes": 24000
+  "skill_index_max_bytes": 24000,
+  "initialize_max_bytes": 65536
 }

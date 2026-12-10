@@ -18,7 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "4.1.0"
+const version = "4.2.0"
 
 // versionString is the one-line build identity printed by --version. It reads
 // the same version constant the MCP serverInfo and startup log use, so a
@@ -45,6 +45,15 @@ func markMCPHTTPMode(mode string, next http.Handler) http.Handler {
 	})
 }
 
+func newWorkspaceApp(config *ConfigStore) *App {
+	sessions := NewSessionManager()
+	sessions.yieldBounds = func() (int, int) {
+		c := config.Get()
+		return c.DefaultYieldMS, c.MaxYieldMS
+	}
+	return &App{config: config, sessions: sessions}
+}
+
 func newApp(configPath string) (*App, error) {
 	config, err := newConfigStore(configPath)
 	if err != nil {
@@ -68,17 +77,8 @@ func newApp(configPath string) (*App, error) {
 		transfers.close()
 		return nil, err
 	}
-	sessions := NewSessionManager()
-	sessions.yieldBounds = func() (int, int) {
-		c := config.Get()
-		return c.DefaultYieldMS, c.MaxYieldMS
-	}
-	app := &App{
-		config:    config,
-		token:     token,
-		sessions:  sessions,
-		transfers: transfers,
-	}
+	app := newWorkspaceApp(config)
+	app.token, app.transfers = token, transfers
 	if c.OAuth != nil && c.OAuth.Enabled {
 		oauth, err := newOAuthServer(app)
 		if err != nil {
@@ -194,7 +194,7 @@ func (a *App) verifyBearerToken(ctx context.Context, token string, _ *http.Reque
 	return nil, auth.ErrInvalidToken
 }
 
-func (a *App) handler() http.Handler {
+func (a *App) mcpServer(httpTools bool) *mcp.Server {
 	// The tool list is fixed at startup, so advertising tools.listChanged would
 	// be a false promise. A client that believes it can subscribe sends
 	// subscriptions/listen with toolsListChanged=true; under JSONResponse
@@ -207,14 +207,22 @@ func (a *App) handler() http.Handler {
 	}
 	// The SDK logs through the process logger, but only WARN and above; see
 	// sdkLogger. A nil request logger leaves SDK logging off.
-	sdkLog := sdkLogger(a.requestLogger)
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-mcp-go", Version: version},
-		&mcp.ServerOptions{Capabilities: capabilities, Logger: sdkLog})
-	// Every tool is registered once, straight onto its handler.
-	a.registerAllTools(server)
+		&mcp.ServerOptions{Capabilities: capabilities, Logger: sdkLogger(a.requestLogger)})
+	if httpTools {
+		a.registerAllTools(server)
+	} else {
+		a.registerWorkspaceTools(server)
+	}
 	// Order is outermost first. Diagnostics stays outermost so the trace keeps
 	// the tool name the client actually called.
 	server.AddReceivingMiddleware(a.requestDiagnosticsMiddleware, a.refreshInstructionsMiddleware, requestDispatchMiddleware, a.toolContractsMiddleware)
+	return server
+}
+
+func (a *App) handler() http.Handler {
+	server := a.mcpServer(true)
+	sdkLog := sdkLogger(a.requestLogger)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -279,7 +287,7 @@ func (a *App) withMCPCORS(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Mcp-Method, Mcp-Name")
 			w.Header().Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -293,8 +301,22 @@ func (a *App) withMCPCORS(next http.Handler) http.Handler {
 	})
 }
 
+func (a *App) reportSearchAvailability() {
+	if err := requireRipgrep(a.config.Get()); err != nil {
+		logEvent(a.requestLogger, slog.LevelWarn, "ripgrep unavailable. Search and find tree/glob require it", slog.Any("error", err))
+	}
+}
+
 func main() {
-	path := flag.String("config", os.Getenv("AGENT_MCP_GO_CONFIG"), "Path to agent-mcp-go JSON config")
+	if len(os.Args) > 1 && os.Args[1] == "init" {
+		if err := runInit(os.Args[2:]); err != nil {
+			fatal(newRequestLogger(os.Stderr), "init failed", err)
+		}
+		return
+	}
+	path := flag.String("config", "", "Path to agent-mcp-go HTTP JSON config")
+	stdio := flag.Bool("stdio", false, "Serve one client over stdin/stdout")
+	workRoot := flag.String("work-root", "", "Existing workspace directory for --stdio")
 	showVersion := flag.Bool("version", false, "Print the agent-mcp-go version and exit")
 	flag.Parse()
 	// --version must answer without a configuration file: it proves which
@@ -307,19 +329,42 @@ func main() {
 	// Also routes the standard log package (net/http server errors) through
 	// the same JSON handler, so stderr holds one format.
 	slog.SetDefault(logger)
-	if *path == "" {
-		fatal(logger, "set --config or AGENT_MCP_GO_CONFIG", nil)
-	}
-	app, err := newApp(*path)
-	if err != nil {
-		fatal(logger, "startup failed", err)
-	}
-	app.requestLogger = logger
-	if err := requireRipgrep(app.config.Get()); err != nil {
-		fatal(logger, "ripgrep (rg) is required for search and find", err)
+	if flag.NArg() != 0 {
+		fatal(logger, "unexpected arguments. Use --help or init --help", nil)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *stdio {
+		if *path != "" {
+			fatal(logger, "--config is for HTTP mode. Use --stdio --work-root <directory>", nil)
+		}
+		if err := runStdio(ctx, *workRoot, os.Stderr); err != nil {
+			exitProcess(1)
+		}
+		return
+	}
+	if *workRoot != "" {
+		fatal(logger, "--work-root requires --stdio or the init subcommand", nil)
+	}
+	if *path == "" {
+		*path = os.Getenv("AGENT_MCP_GO_CONFIG")
+	}
+	if *path == "" {
+		var err error
+		*path, err = defaultConfigPath()
+		if err != nil {
+			fatal(logger, "set --config or AGENT_MCP_GO_CONFIG", err)
+		}
+	}
+	app, err := newApp(*path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			fatal(logger, "startup file missing. Run agent-mcp-go init --work-root <directory> for a new local setup", err)
+		}
+		fatal(logger, "startup failed", err)
+	}
+	app.requestLogger = logger
+	app.reportSearchAvailability()
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()

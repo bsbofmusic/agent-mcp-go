@@ -1,0 +1,139 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func runStdio(ctx context.Context, workRoot string, logOutput io.Writer) (err error) {
+	// A disconnect may close stderr as well. Go normally exits on SIGPIPE
+	// from a standard descriptor, which would bypass command cleanup.
+	pipeSignals := make(chan os.Signal, 1)
+	signal.Notify(pipeSignals, syscall.SIGPIPE)
+	defer signal.Stop(pipeSignals)
+	logger, flush := newStdioLogger(logOutput)
+	defer func() {
+		if err != nil {
+			logEvent(logger, slog.LevelError, "stdio server failed", slog.Any("error", err))
+		}
+		flush()
+	}()
+	slog.SetDefault(logger)
+	root, err := existingWorkspace(workRoot)
+	if err != nil {
+		return err
+	}
+	app := newWorkspaceApp(&ConfigStore{cfg: Config{WorkRoot: root}})
+	app.requestLogger = logger
+	app.reportSearchAvailability()
+	return errors.Join(serveStdio(ctx, app.mcpServer(false)), app.sessions.shutdown())
+}
+
+type stdioLogQueue chan []byte
+
+func (q stdioLogQueue) Write(p []byte) (int, error) {
+	if len(q) < cap(q) {
+		select {
+		case q <- bytes.Clone(p):
+		default:
+		}
+	}
+	return len(p), nil
+}
+
+// A client may abandon stderr while the MCP connection is still open. Keep
+// logs off the request path, dropping them when the bounded queue fills.
+func newStdioLogger(dst io.Writer) (*slog.Logger, func()) {
+	queue := make(stdioLogQueue, 64)
+	closing, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case record := <-queue:
+				if _, err := dst.Write(record); err != nil {
+					return
+				}
+			case <-closing:
+				for range len(queue) {
+					if _, err := dst.Write(<-queue); err != nil {
+						return
+					}
+				}
+				return
+			}
+		}
+	}()
+	return newRequestLogger(queue), func() {
+		close(closing)
+		timer := time.NewTimer(100 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
+	}
+}
+
+func serveStdio(ctx context.Context, server *mcp.Server) error {
+	// The SDK captures os.Stdin and os.Stdout on Connect and waits for active
+	// writes on disconnect. Give it pipes we can close when the real stdin
+	// hits EOF, even if the client is no longer reading its stdout pipe.
+	protocolIn, input, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer protocolIn.Close()
+	defer input.Close()
+	output, protocolOut, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer output.Close()
+	defer protocolOut.Close()
+
+	ctx, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	defer context.AfterFunc(ctx, func() {
+		_ = input.Close()
+		_ = output.Close()
+	})()
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(reqCtx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			reqCtx, cancel := context.WithCancel(reqCtx)
+			defer cancel()
+			defer context.AfterFunc(ctx, cancel)()
+			return next(reqCtx, method, req)
+		}
+	})
+	stdin, stdout := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = protocolIn, protocolOut
+	session, err := server.Connect(ctx, &mcp.StdioTransport{}, nil)
+	os.Stdin, os.Stdout = stdin, stdout
+	if err != nil {
+		return err
+	}
+	go relayStdio(input, stdin, disconnect)
+	go relayStdio(stdout, output, disconnect)
+	err = session.Wait()
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func relayStdio(dst io.Writer, src io.Reader, disconnect context.CancelFunc) {
+	defer disconnect()
+	// Keep reads and writes separate. A blocking write to an inherited pipe
+	// must not hold the SDK pipe's file descriptor open via splice.
+	_, _ = io.Copy(struct{ io.Writer }{dst}, struct{ io.Reader }{src})
+}

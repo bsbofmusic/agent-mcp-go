@@ -178,8 +178,7 @@ func (c Config) ripgrepIgnoreArgs() []string {
 
 const ripgrepName = "rg"
 
-// requireRipgrep is the start-up gate. There is no fallback engine: without rg
-// the search tools cannot work, so the server refuses to start.
+// requireRipgrep lets startup diagnose the missing search dependency once.
 func requireRipgrep(c Config) error {
 	_, err := ripgrepBinary(c)
 	return err
@@ -188,7 +187,7 @@ func requireRipgrep(c Config) error {
 func ripgrepBinary(c Config) (string, error) {
 	path, err := executionBinary(c, ripgrepName)
 	if err != nil {
-		return "", fmt.Errorf("ripgrep (%s) is required by the search and find tools but was not found: put it in PATH or executable_dirs (for Nix, add pkgs.ripgrep to the service wrapper): %w", ripgrepName, err)
+		return "", fmt.Errorf("ripgrep (%s) is required by search and find tree/glob: install it on the server PATH or set executable_dirs: %w", ripgrepName, err)
 	}
 	return path, nil
 }

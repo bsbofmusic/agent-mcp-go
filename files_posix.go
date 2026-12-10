@@ -28,6 +28,30 @@ func replaceRootFile(parent *os.Root, staged, destination string) error {
 	return parent.Rename(staged, destination)
 }
 
+func createInitDir(path string) error {
+	if err := os.Mkdir(path, 0700); err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0700); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}
+
+func openInitFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return f, nil
+}
+
 func readPrivateTokenFile(path string) ([]byte, error) {
 	fi, err := os.Stat(path)
 	if err != nil {

@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -16,33 +19,35 @@ import (
 const maxPermittedFile = int64(1024 * 1024 * 1024)
 
 type Config struct {
-	Listen                 string        `json:"listen"`
-	WorkRoot               string        `json:"work_root"`
-	DefaultWorkdir         string        `json:"default_workdir,omitempty"`
-	SkillsRoot             string        `json:"skills_root"`
-	StateDir               string        `json:"state_dir"`
-	TokenFile              string        `json:"token_file"`
-	PublicURL              string        `json:"public_url"`
-	AllowedOrigins         []string      `json:"allowed_origins,omitempty"`
-	AgentGatewayAdminURL   string        `json:"agentgateway_admin_url,omitempty"`
-	AgentGatewayConfigPath string        `json:"agentgateway_config_path,omitempty"`
-	ExecutableDirs         []string      `json:"executable_dirs,omitempty"`
-	BootstrapFiles         []string      `json:"bootstrap_files,omitempty"`
-	AnnotationsMode        string        `json:"annotations_mode,omitempty"`
-	OAuth                  *OAuthConfig  `json:"oauth,omitempty"`
-	Ignore                 *IgnoreConfig `json:"ignore,omitempty"`
-	MaxFileBytes           int64         `json:"max_file_bytes"`
-	MaxOutputBytes         int           `json:"max_output_bytes"`
-	CommandTimeoutSec      int           `json:"command_timeout_seconds"`
-	DefaultYieldMS         int           `json:"default_yield_ms,omitempty"`
-	MaxYieldMS             int           `json:"max_yield_ms,omitempty"`
-	MaxShellSessions       int           `json:"max_shell_sessions,omitempty"`
-	MaxSearchEntries       int           `json:"max_search_entries,omitempty"`
-	MaxSearchDepth         int           `json:"max_search_depth,omitempty"`
-	MaxSearchFileBytes     int           `json:"max_search_file_bytes,omitempty"`
-	MaxImageBytes          int           `json:"max_image_bytes,omitempty"`
-	MCPDiscoveryTimeoutSec int           `json:"mcp_discovery_timeout_seconds,omitempty"`
-	MCPScanWorkers         int           `json:"mcp_scan_workers,omitempty"`
+	Listen                 string            `json:"listen"`
+	WorkRoot               string            `json:"work_root"`
+	DefaultWorkdir         string            `json:"default_workdir,omitempty"`
+	SkillsRoot             string            `json:"skills_root,omitempty"`
+	SkillsRoots            []string          `json:"skills_roots,omitempty"`
+	StateDir               string            `json:"state_dir"`
+	TokenFile              string            `json:"token_file"`
+	PublicURL              string            `json:"public_url,omitempty"`
+	AllowedOrigins         []string          `json:"allowed_origins,omitempty"`
+	AgentGatewayAdminURL   string            `json:"agentgateway_admin_url,omitempty"`
+	AgentGatewayConfigPath string            `json:"agentgateway_config_path,omitempty"`
+	MCPServers             []MCPServerConfig `json:"mcp_servers,omitempty"`
+	ExecutableDirs         []string          `json:"executable_dirs,omitempty"`
+	BootstrapFiles         []string          `json:"bootstrap_files,omitempty"`
+	AnnotationsMode        string            `json:"annotations_mode,omitempty"`
+	OAuth                  *OAuthConfig      `json:"oauth,omitempty"`
+	Ignore                 *IgnoreConfig     `json:"ignore,omitempty"`
+	MaxFileBytes           int64             `json:"max_file_bytes,omitempty"`
+	MaxOutputBytes         int               `json:"max_output_bytes,omitempty"`
+	CommandTimeoutSec      int               `json:"command_timeout_seconds,omitempty"`
+	DefaultYieldMS         int               `json:"default_yield_ms,omitempty"`
+	MaxYieldMS             int               `json:"max_yield_ms,omitempty"`
+	MaxShellSessions       int               `json:"max_shell_sessions,omitempty"`
+	MaxSearchEntries       int               `json:"max_search_entries,omitempty"`
+	MaxSearchDepth         int               `json:"max_search_depth,omitempty"`
+	MaxSearchFileBytes     int               `json:"max_search_file_bytes,omitempty"`
+	MaxImageBytes          int               `json:"max_image_bytes,omitempty"`
+	MCPDiscoveryTimeoutSec int               `json:"mcp_discovery_timeout_seconds,omitempty"`
+	MCPScanWorkers         int               `json:"mcp_scan_workers,omitempty"`
 	// SkillIndexEntryBytes and SkillIndexMaxBytes bound the initialize-only
 	// Skills index: per-entry description and the whole described section.
 	// Entry bytes are real bytes; the section may grow by a name-only tail so
@@ -60,6 +65,12 @@ type Config struct {
 	// while the ~41% of volume that only mattered while diagnosing the merged
 	// surface is opt-in.
 	DebugRequestPhases *bool `json:"debug_request_phases,omitempty"`
+}
+
+type MCPServerConfig struct {
+	Name           string `json:"name"`
+	URL            string `json:"url"`
+	BearerTokenEnv string `json:"bearer_token_env,omitempty"`
 }
 
 // requestPhaseDebugOn reports whether per-phase journal lines are kept. The
@@ -272,6 +283,58 @@ func (c *Config) normalizeAndValidateAgentGateway() error {
 	return nil
 }
 
+var (
+	mcpServerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+	mcpTokenEnvPattern   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+func (c Config) validateMCPServers() error {
+	if len(c.MCPServers) > 0 && c.AgentGatewayAdminURL != "" {
+		return errors.New("mcp_servers and agentgateway_admin_url are mutually exclusive")
+	}
+	seen := make(map[string]bool, len(c.MCPServers))
+	for i, server := range c.MCPServers {
+		if !mcpServerNamePattern.MatchString(server.Name) {
+			return fmt.Errorf("mcp_servers[%d].name must match [A-Za-z0-9][A-Za-z0-9_-]*", i)
+		}
+		key := strings.ToLower(server.Name)
+		if seen[key] {
+			return fmt.Errorf("mcp_servers[%d].name duplicates an earlier source name (case-insensitive)", i)
+		}
+		seen[key] = true
+		if !validMCPServerURL(server.URL) {
+			// Never echo the URL: even an invalid entry may contain credentials.
+			return fmt.Errorf("mcp_servers[%d].url must be HTTPS or literal loopback HTTP without credentials, a query, or a fragment", i)
+		}
+		if server.BearerTokenEnv != "" && !mcpTokenEnvPattern.MatchString(server.BearerTokenEnv) {
+			return fmt.Errorf("mcp_servers[%d].bearer_token_env must be an environment variable name", i)
+		}
+	}
+	return nil
+}
+
+func validMCPServerURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || strings.ContainsAny(raw, " \t\r\n#") || u.Opaque != "" ||
+		u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return false
+		}
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		addr, err := netip.ParseAddr(u.Hostname())
+		return err == nil && addr.Zone() == "" && addr.IsLoopback()
+	default:
+		return false
+	}
+}
+
 func readConfig(path string) (Config, error) {
 	c := (Config{}).withTuningDefaults()
 	b, err := os.ReadFile(path)
@@ -313,10 +376,18 @@ func readConfig(path string) (Config, error) {
 			return c, errors.New("executable_dirs must contain absolute directories without path-list separators")
 		}
 	}
+	for _, directory := range c.SkillsRoots {
+		if !filepath.IsAbs(directory) || strings.ContainsRune(directory, 0) {
+			return c, errors.New("skills_roots must contain non-empty absolute paths without NUL")
+		}
+	}
 	if err := c.normalizeAndValidateDynamicFields(); err != nil {
 		return c, err
 	}
 	if err := c.normalizeAndValidateAgentGateway(); err != nil {
+		return c, err
+	}
+	if err := c.validateMCPServers(); err != nil {
 		return c, err
 	}
 	origins, err := normalizeAllowedOrigins(c.AllowedOrigins)
@@ -410,6 +481,8 @@ func cloneConfigSlices(c Config) Config {
 	out := c
 	out.AllowedOrigins = append([]string(nil), c.AllowedOrigins...)
 	out.BootstrapFiles = append([]string(nil), c.BootstrapFiles...)
+	out.SkillsRoots = append([]string(nil), c.SkillsRoots...)
+	out.MCPServers = append([]MCPServerConfig(nil), c.MCPServers...)
 	if c.ExecutableDirs != nil {
 		out.ExecutableDirs = append([]string(nil), c.ExecutableDirs...)
 	}
@@ -546,6 +619,7 @@ func (s *ConfigStore) UpdateWithChange(in SettingsInput) (Config, bool, error) {
 		fresh := (Config{}).withTuningDefaults()
 		fresh.Listen, fresh.WorkRoot, fresh.DefaultWorkdir = next.Listen, next.WorkRoot, next.DefaultWorkdir
 		fresh.SkillsRoot, fresh.StateDir, fresh.TokenFile = next.SkillsRoot, next.StateDir, next.TokenFile
+		fresh.SkillsRoots, fresh.MCPServers = next.SkillsRoots, next.MCPServers
 		fresh.PublicURL = next.PublicURL
 		fresh.AgentGatewayAdminURL, fresh.AgentGatewayConfigPath = next.AgentGatewayAdminURL, next.AgentGatewayConfigPath
 		fresh.AllowedOrigins, fresh.ExecutableDirs = next.AllowedOrigins, next.ExecutableDirs

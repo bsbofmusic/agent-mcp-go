@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.2.0
+
+- `init --work-root <directory>` creates a private user configuration and a random 48-character token without replacing existing files. HTTP uses `--config`, then `AGENT_MCP_GO_CONFIG`, then that user configuration.
+- `--stdio --work-root <directory>` provides a local workspace over the official SDK's stdio transport. Each client can run its own process without HTTP, a token, or shared state. Closing stdin stops that process's Shell commands.
+- Starting without ripgrep emits one warning. `search` and `find` tree/glob report the missing dependency when called. Directory listing and the other tools remain available.
+- Configure named upstream MCP servers with `mcp_servers` as an alternative to AgentGateway discovery. Each source can read its Bearer token from a named environment variable. Failures are isolated by source.
+- `skills_roots` loads packages from ordered roots, with the first eligible package winning. Existing `skills_root` configurations continue to work. Project rules use `CLAUDE.md` in a directory only when `AGENTS.md` is absent there.
+- Handshake guidance uses the host shell syntax. CORS allows `Mcp-Method` and `Mcp-Name`. The first-connection guide covers DSH, Claude Code, Codex, Cursor, and Gemini Web.
+
 ## 4.1.0
 
 - Linux amd64 and arm64 are Tier 1. macOS and Windows amd64 and arm64 are Tier 2, with platform-specific search, Skills cache, process lifecycle and file locking. The same ten MCP tools are available on all six builds.

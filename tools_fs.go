@@ -342,9 +342,9 @@ func (a *App) projectDoc() (ProjectDocOut, error) {
 func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
 	cfg := a.config.Get()
 	root := filepath.Clean(cfg.WorkRoot)
-	candidates := []string{filepath.Join(root, "AGENTS.md")}
+	candidates := []string{root}
 	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, filepath.Join(home, "AGENTS.md"))
+		candidates = append(candidates, filepath.Clean(home))
 	}
 	rootFD, err := os.OpenRoot(root)
 	if err != nil {
@@ -352,8 +352,7 @@ func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
 	}
 	defer rootFD.Close()
 	// Without an explicit directory the project rules start at the configured
-	// default working directory, so the AGENTS.md that actually governs the
-	// default scope is the first specific candidate.
+	// default working directory, collecting its ancestor rules in order.
 	target := cfg.defaultWorkdir()
 	if strings.TrimSpace(directory) != "" {
 		target, err = resolveConfigPath(cfg, directory)
@@ -371,7 +370,7 @@ func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
 		}
 		var chain []string
 		for dir := target; dir != root && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-			chain = append(chain, filepath.Join(dir, "AGENTS.md"))
+			chain = append(chain, dir)
 		}
 		for i := len(chain) - 1; i >= 0; i-- {
 			candidates = append(candidates, chain[i])
@@ -379,16 +378,30 @@ func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
 	}
 	seen := map[string]bool{}
 	out := ProjectDocOut{Files: []ProjectDocFile{}}
-	for _, p := range candidates {
-		if seen[p] {
+	for _, dir := range candidates {
+		if seen[dir] {
 			continue
 		}
-		seen[p] = true
-		rel, err := filepath.Rel(root, p)
-		if err != nil || !filepath.IsLocal(rel) {
+		seen[dir] = true
+		relDir, err := filepath.Rel(root, dir)
+		if err != nil || !filepath.IsLocal(relDir) {
 			continue
 		}
+		name := "AGENTS.md"
+		rel := filepath.Join(relDir, name)
 		f, e := rootFD.OpenFile(rel, os.O_RDONLY|nonblockReadFlag, 0)
+		if errors.Is(e, os.ErrNotExist) {
+			// Open also reports not-exist for a dangling symlink. Require
+			// an absent directory entry inside an existing candidate directory.
+			if info, err := rootFD.Stat(relDir); err != nil || !info.IsDir() {
+				continue
+			}
+			if _, err := rootFD.Lstat(rel); !errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			name = "CLAUDE.md"
+			f, e = rootFD.OpenFile(filepath.Join(relDir, name), os.O_RDONLY|nonblockReadFlag, 0)
+		}
 		if e != nil {
 			continue
 		}
@@ -396,6 +409,7 @@ func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
 			f.Close()
 			continue
 		}
+		p := filepath.Join(dir, name)
 		header := fmt.Sprintf("\n### %s\n", p)
 		rem := max(0, cfg.MaxOutputBytes-len(out.Content)-len(header)-1)
 		raw, e := io.ReadAll(io.LimitReader(f, int64(rem)+1))

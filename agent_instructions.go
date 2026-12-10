@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,19 +17,19 @@ import (
 // context and the Skills catalogue at MCP initialization, before it decides
 // which tool to call.
 // Do not copy a second Skills registry or load SKILL.md bodies into the prompt.
-const nativeAgentBrief = `You are operating a real, authenticated remote host as the current non-root account that runs this server. These tools read/write files and execute real commands; this is not a simulator or an OS sandbox.
+const nativeAgentBrief = `You are operating a real workspace on the host that runs this server. File tools stay within the workspace. Shell executes commands with the server account's OS permissions.
 Work as an engineer with the checkout open: inspect current state, read files before editing, change the smallest necessary part, test the change, and report verified results.
 
 ## Work method
-- For a single lookup, use the most specific matching tool and finish once it returns the requested evidence. For VPS tasks use this server's tools rather than checking the client's local filesystem or shell.
-- Before work that touches a managed VPS service, project, architecture, or shared module, choose the smallest matching owner Skill and read its complete SKILL.md with skills(action=read); use its referenced support files when instructed.
-- A Skill catalogue is listed below only when this deployment configures Skills integration. Entries are summaries, not full instructions; call skills(action=list) to search the live Skills Manager when needed, and read only selected Skill bodies.
+- For a single lookup, use the most specific matching tool on the host that owns the workspace.
+- When Skills are configured, choose the matching owner Skill for project or service work. Read its SKILL.md with skills(action=read) and read support files when instructed.
+- Skill catalogue entries are summaries. Use skills(action=list) to search the configured roots when needed.
 - Prefer find, search, read_file, and edit_file over shell ls/find/rg. Never overwrite unrelated user changes. Verify with tests and maintain the owner's project log where required.
 - Independent read-only inspections may run in a bounded batch; keep writes and dependent steps ordered.
 - When shell(action=exec) yields a session, poll or send input with shell(action=stdin, session_id=...) instead of repeating a running command.
 - work_root is an access boundary, not necessarily a Git checkout. Identify the target repository path, read its rules with brief(sections=project, directory=...), and pass workdir to shell calls.
 - To inspect or adjust this AMG server's configuration, read skill agent-mcp-go-operations (when present) and docs/configuration.md; never create a duplicate config file or second route registry.
-- For shared MCP work, use the matching owner Skill and mcp(action=sources) to identify the live module from the canonical gateway. Fetch schemas on demand; do not invent tools, scan all modules by default, or copy a second MCP registry.
+- When upstream MCP is configured, identify the relevant source with mcp(action=sources) and fetch its schemas on demand.
 - When several agents edit the same Git repository concurrently, use an isolated git worktree per task and pass its path as workdir/directory; keep shared production services and configuration switches single-writer.
 - Plan multi-step changes before modifying files; keep maintenance and rollback records in the owner repository rather than relying on chat summaries.
 - Before destructive or credential-affecting operations, confirm the intended target and the user's authority. Do not print tokens, passwords, or service credentials.
@@ -147,15 +148,13 @@ func parseBriefSections(raw string) map[string]bool {
 // loadSkillsCatalog returns either the live Skills list or a status/fallback
 // notice ready to write into the Skills section.
 func (a *App) loadSkillsCatalog(cfg Config) ([]SkillInfo, string) {
-	// An empty skills_root means this deployment chose not to serve Skills; it
-	// is not a fault and must not read as one, or a model would retry forever.
-	if cfg.SkillsRoot == "" {
+	if len(cfg.effectiveSkillsRoots()) == 0 {
 		return nil, skillsNotConfiguredNotice
 	}
-	skills, err := a.listCanonicalSkills("")
+	skills, err := a.listCanonicalSkillsFullWithConfig(cfg, "")
 	switch {
 	case err != nil:
-		return nil, "Canonical Skills Manager could not be read; use skills(action=list) to confirm the current state.\n"
+		return nil, "Configured Skills roots could not be read; use skills(action=list) to confirm the current state.\n"
 	case len(skills.Skills) == 0:
 		return nil, "No Skills found; use skills(action=list) when a matching owner is expected.\n"
 	default:
@@ -428,12 +427,16 @@ func includedNameBytes(names []string, n int) int {
 // writeInstructionsPreamble writes the fixed brief and the live environment.
 func writeInstructionsPreamble(out *strings.Builder, cfg Config) {
 	out.WriteString(nativeAgentBrief)
-	fmt.Fprintf(out, "\n\n## Environment\n\n- Platform: %s/%s\n- Work root: %s\n- Default working directory: %s\n- Shell: %s (POSIX compatible)\n- Commands run as the current non-root account that runs this server, without root privileges.\n",
-		runtime.GOOS, runtime.GOARCH, cfg.WorkRoot, cfg.defaultWorkdir(), defaultExecShell())
-	fmt.Fprintf(out, "- Remote executable search path: %s\n- Additional tool directories can be configured with executable_dirs; use command -v in the remote Shell before declaring a tool missing.\n", executionPath(cfg))
+	lookup := "command -v <name>"
+	if runtime.GOOS == "windows" {
+		lookup = "where.exe <name>"
+	}
+	fmt.Fprintf(out, "\n\n## Environment\n\n- Platform: %s/%s\n- Work root: %s\n- Default working directory: %s\n- Shell: %s (%s)\n- Commands run with the OS permissions of the account running this server.\n",
+		runtime.GOOS, runtime.GOARCH, cfg.WorkRoot, cfg.defaultWorkdir(), defaultExecShell(), executionShellLanguage)
+	fmt.Fprintf(out, "- Executable search path: %s\n- Use %s in the server's Shell to check executable availability.\n", executionPath(cfg), lookup)
 }
 
-// writeProjectInstructionsAt appends AGENTS.md rules for directory. When
+// writeProjectInstructionsAt appends the selected project rules for directory. When
 // remaining is nil (on-demand brief), the section uses its own MaxOutputBytes
 // cap; when remaining is non-nil (initialize), it writes inside the caller's
 // shared ceiling with code-fence protection and tail reservation for later
@@ -441,7 +444,7 @@ func writeInstructionsPreamble(out *strings.Builder, cfg Config) {
 func (a *App) writeProjectInstructionsAt(out *strings.Builder, cfg Config, directory string, remaining *int) {
 	doc, err := a.projectDocAt(directory)
 	if err != nil {
-		msg := "\n## Project instructions\n\n(AGENTS.md could not be read from this deployment; treat project rules as unavailable rather than absent.)\n"
+		msg := "\n## Project instructions\n\n(Project rules could not be read. Treat them as unavailable.)\n"
 		if remaining == nil && strings.TrimSpace(directory) != "" {
 			msg = "\n## Project instructions\n\n(could not read project rules: " + err.Error() + ")\n"
 		}
@@ -460,7 +463,14 @@ func (a *App) writeProjectInstructionsAt(out *strings.Builder, cfg Config, direc
 		return
 	}
 	const notice = "\n[Project instructions truncated; call brief(sections=project) or read_file.]"
-	header := "\n## Project instructions (AGENTS.md)\n\n"
+	var names []string
+	for _, file := range doc.Files {
+		name := filepath.Base(file.Path)
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	header := "\n## Project instructions (" + strings.Join(names, ", ") + ")\n\n"
 	body := sanitizeUTF8Bytes([]byte(doc.Content))
 	truncatedNotice := false
 	for _, file := range doc.Files {

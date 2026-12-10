@@ -1,6 +1,6 @@
 # Configuration
 
-AMG reads one JSON configuration selected by `--config /absolute/path/config.json` or `AGENT_MCP_GO_CONFIG`. An explicit `--config` takes precedence. There is no automatic home-directory configuration lookup.
+For HTTP, AMG selects one JSON file in this order. It uses a nonempty `--config` path first, then `AGENT_MCP_GO_CONFIG`, then the [user configuration created by `init`](#first-run). An error reading the selected file stops startup.
 
 Start from [config.example.json](../config.example.json) and follow the [README setup](../README.md#quick-start). The example's `/home/amg` paths are placeholders. Use absolute paths for all configured filesystem locations; JSON strings do not expand `~`, `$HOME`, or other environment variables.
 
@@ -12,12 +12,14 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 | `work_root` | Required absolute path. Root for workspace file tools; create it before use. It can contain several projects. |
 | `default_workdir` | Optional absolute path inside `work_root` that must already exist. It is the starting directory for relative paths and for tools that take no explicit directory. When omitted, `work_root` is used. |
 | `state_dir` | Required absolute path. OAuth state, temporary export snapshots, and the chunk-upload ledger/lock. Created on startup when absent. Keep outside the workspace. Only one `agent-mcp-go` process may use a state dir at a time; a second instance fails startup instead of deleting live staging files. |
-| `token_file` | Required absolute path outside the workspace for the static Bearer token. Use at least 32 characters after trimming whitespace. Use mode `0600` on Linux/macOS or a [private ACL on Windows](#first-run-on-windows). |
+| `token_file` | Required absolute path outside the workspace for the static Bearer token. Use at least 32 characters after trimming whitespace. Use mode `0600` on Linux/macOS or a private ACL on Windows. |
 | `public_url` | External origin used for generated transfer URLs and HTTP Host/Origin checks, without `/mcp`; for local use, `http://127.0.0.1:3100`. For remote use, set your own HTTPS origin. |
 | `allowed_origins` | Optional list of extra browser or desktop client origins that may carry authenticated MCP requests. A non-empty list also enables the MCP CORS preflight and response headers. See [client origins](#client-origins) and [CORS behavior](#cors-behavior-and-browser-preflight). |
 | `oauth` | Optional OAuth 2.1 authorization server for hosted MCP clients. See [OAuth authorization server](#oauth-authorization-server). |
-| `skills_root` | Optional existing directory containing immediate child Skill directories, each with `SKILL.md`. An empty directory is sufficient for a standalone installation. |
-| `agentgateway_admin_url` | Optional HTTP(S) URL of AgentGateway's native Admin API config dump (for example `http://127.0.0.1:19091/config_dump`), described in [integrations](integrations.md#agentgateway-native-admin-api-contract). Leave empty when unavailable. |
+| `skills_roots` | Optional ordered list of absolute, nonempty, NUL-free directories containing Skill packages. The first eligible package wins for each name. |
+| `skills_root` | Legacy single Skill directory. Used when `skills_roots` is omitted or empty. |
+| `mcp_servers` | Optional list of named [upstream Streamable HTTP servers](integrations.md#explicit-upstream-mcp-servers). Each entry has `name`, `url`, and optionally `bearer_token_env`. Use this or `agentgateway_admin_url`. |
+| `agentgateway_admin_url` | Optional HTTP(S) URL of AgentGateway's native Admin API config dump, such as `http://127.0.0.1:19091/config_dump`. See the [discovery contract](integrations.md#agentgateway-native-admin-api-contract). |
 | `agentgateway_config_path` | Optional absolute path to AgentGateway's YAML config file (for example `/home/amg/.config/agentgateway/config.yaml`) used solely for fail-open `# agw-desc:` route descriptions. Leave empty when descriptions are not needed. |
 | `executable_dirs` | Optional list of absolute executable directories. Entries must not contain the OS path-list separator (`:` on Linux/macOS, `;` on Windows). |
 | `bootstrap_files` | Default `[]`. List of non-empty, NUL-free absolute paths lexically inside `work_root`. Eligible files are inlined into the initial agent instructions under the `max_output_bytes` UTF-8 byte cap for the rendered section. See [bootstrap context](#bootstrap-context-and-annotations). |
@@ -34,71 +36,47 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 | `max_image_bytes` | Default 5 MiB; 1 KiB–32 MiB. Native image content size budget. |
 | `mcp_discovery_timeout_seconds` | Default 45; 1–120 (canonical helper range). Route directory/aggregate scan deadline. |
 | `mcp_scan_workers` | Default 8; 1–32. Concurrent modules for unscoped search fallback. |
-| `skill_index_entry_bytes` | Default 160; 80–400. Per-description rune cap, with an ellipsis, for the Skills index in the initialize instructions. `skills action=list` returns the full descriptions. |
+| `skill_index_entry_bytes` | Default 160; 80–400. Per-description UTF-8 byte cap for the Skills index in the initialize instructions. `skills action=list` returns the full descriptions. |
 | `skill_index_max_bytes` | Default 24000; 1 KiB–1 MiB. Byte budget for the entry lines of the Skills index in the initialize instructions; the section title, explanation paragraph, and preview line are counted outside this budget. With the defaults the whole Skills section measures about 24,203 bytes — 0.85% over the entry-line budget — while total output remains bounded. `brief(sections=skills)` keeps the complete catalogue under `max_output_bytes`. |
-| `ignore` | Optional search/listing ignore configuration; see below. |
+| `initialize_max_bytes` | Default 65,536; 8,192–1,048,576. UTF-8 byte budget for the full initialize instructions. Use `24576` for DSH's 32 KiB cap. |
+| `ignore` | Optional search/listing ignore configuration. See [ignore options](#ignore-options). |
 
 Tuning keys may be omitted to use defaults; explicit values must be in range. A 300 MiB `max_file_bytes` value is `314572800`. External helper, proxy and client limits can be lower. The text budget is not a global wire-message limit: Skill structured inventory, native MCP results and separate bootstrap sections have their own representations.
 
 Use absolute paths for `work_root`, `state_dir`, and `token_file`. On Linux and macOS, keep configuration and token files mode `0600` and private parent directories `0700`. On Windows, use a private ACL for the configuration, token, and state directory.
 
-## First run on Windows
+## First run
 
-Run this from PowerShell as the dedicated account that will run AMG. It creates a fresh directory under `%LOCALAPPDATA%`, restricts its ACL before writing credentials, and generates a JSON configuration and random owner token. The workspace is under `%USERPROFILE%`.
+Run `agent-mcp-go init --work-root <existing-directory>` as the account that will serve the workspace. Pick a workspace that does not contain the user configuration directory. `init` creates a fresh private directory, writes `config.json` and `mcp-token` exclusively, and prints their paths and the localhost MCP URL. The files use mode `0600` on Linux/macOS and a protected owner-only ACL on Windows. The token contains 48 random hexadecimal characters. If the `agent-mcp-go` directory already exists, use the existing files or inspect that directory before retrying.
 
-```powershell
-$ErrorActionPreference = 'Stop'
-$configDir = Join-Path $env:LOCALAPPDATA 'agent-mcp-go'
-$workRoot = Join-Path $env:USERPROFILE 'amg-workspace'
-$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-New-Item -ItemType Directory -Path $configDir | Out-Null
-$acl = [System.Security.AccessControl.DirectorySecurity]::new()
-$acl.SetOwner($sid)
-$acl.SetAccessRuleProtection($true, $false)
-$rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
-  $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-$acl.AddAccessRule($rule)
-Set-Acl -LiteralPath $configDir -AclObject $acl
-$stateDir = Join-Path $configDir 'state'
-$skillsRoot = Join-Path $configDir 'skills'
-New-Item -ItemType Directory -Path $workRoot,$stateDir,$skillsRoot -Force | Out-Null
-$tokenFile = Join-Path $configDir 'mcp-token'
-$bytes = New-Object byte[] 32
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-[IO.File]::WriteAllText($tokenFile, [Convert]::ToBase64String($bytes))
-$tokenAcl = Get-Acl -LiteralPath $tokenFile
-$tokenAcl.SetOwner($sid)
-Set-Acl -LiteralPath $tokenFile -AclObject $tokenAcl
-$configFile = Join-Path $configDir 'config.json'
-$config = @{
-  listen = '127.0.0.1:3100'
-  public_url = 'http://127.0.0.1:3100'
-  work_root = $workRoot
-  state_dir = $stateDir
-  skills_root = $skillsRoot
-  token_file = $tokenFile
-}
-[IO.File]::WriteAllText($configFile, ($config | ConvertTo-Json))
-agent-mcp-go.exe --config $configFile
-```
+| Platform | Default `config.json` location |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/agent-mcp-go/config.json`, or `~/.config/agent-mcp-go/config.json` |
+| macOS | `~/Library/Application Support/agent-mcp-go/config.json` |
+| Windows | `%APPDATA%\agent-mcp-go\config.json` |
 
-In a second PowerShell window, run `Invoke-RestMethod http://127.0.0.1:3100/healthz`. Connect your MCP client to `http://127.0.0.1:3100/mcp` with the contents of the token file in its Bearer header. AMG checks the token file's owner and DACL at startup. The server account must own the file. Only that account, Local System, and built-in Administrators may have allow rules.
+### First run on Windows
+
+Use `agent-mcp-go.exe init --work-root "$env:USERPROFILE\amg-workspace"` in PowerShell after creating that workspace. Run `agent-mcp-go.exe`, and in another window use `Invoke-RestMethod http://127.0.0.1:3100/healthz`. AMG checks the token file owner and DACL at startup. If provisioning the files yourself, the server account must own the token file. Allow rules may grant access only to that account, Local System, and built-in Administrators.
+
+## Local stdio
+
+Point the MCP client at the binary with args `["--stdio", "--work-root", "<existing-directory>"]`. The client starts its own process with a private stdin/stdout channel. The process uses built-in defaults and does not load the HTTP config, listen on a port, require a Bearer token, or acquire the HTTP state lock. It stops its Shell subprocesses when the client closes stdin. Logs go to stderr and may be dropped if that pipe backs up. HTTP mode provides file transfer tickets, configured Skills/upstreams, OAuth, and persistent tuning.
 
 ## Working directory
 
 `default_workdir` selects the directory that tools use when the caller supplies no explicit path. It must be an existing directory inside `work_root`; `work_root` remains the security boundary. When the field is omitted, `work_root` itself is the default.
 
-Relative paths are resolved against that directory. `run_command` accepts an optional `workdir` argument that overrides it for one call:
+Relative paths are resolved against that directory. `shell` accepts an optional `workdir` argument on actions `exec` and `argv`.
 
 | Call | Working directory |
 | --- | --- |
-| `run_command` without `workdir` | `default_workdir` |
-| `run_command` with a relative `workdir` | `default_workdir` plus that relative path |
-| `run_command` with an absolute `workdir` | that directory, when it stays inside `work_root` |
-| `run_command` with a missing path or a regular file | refused |
+| Without `workdir` | `default_workdir` |
+| Relative `workdir` | `default_workdir` plus that relative path |
+| Absolute `workdir` | That directory, when it stays inside `work_root` |
+| `workdir` naming a missing path or regular file | Refused |
 
-The same default applies to the file tools, the Git tools, and the project-rules lookup. A `workdir` outside `work_root` is refused.
+The same default applies to the file tools and the project-rules lookup. `brief(sections=project, directory=...)` can name a different project directory in `work_root`. Each directory uses `AGENTS.md` when present. AMG checks `CLAUDE.md` only when the `AGENTS.md` directory entry is absent.
 
 ## Client origins
 
@@ -126,7 +104,7 @@ When `allowed_origins` is empty (the default), only the `public_url` origin and 
 
 When `allowed_origins` is non-empty, the MCP entry points enable CORS:
 
-- `OPTIONS /mcp`, `OPTIONS /mcp/stateless`, and `OPTIONS /` are handled as preflight requests before Bearer authentication, because browser preflights carry no `Authorization`. A whitelisted origin gets `204 No Content` with `Access-Control-Allow-Origin: <origin>`, `Vary: Origin`, `Access-Control-Allow-Methods: POST, GET, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID`, and `Access-Control-Max-Age: 600`.
+- `OPTIONS /mcp`, `OPTIONS /mcp/stateless`, and `OPTIONS /` are handled as preflight requests before Bearer authentication, because browser preflights carry no `Authorization`. A whitelisted origin gets `204 No Content` with `Access-Control-Allow-Origin: <origin>`, `Vary: Origin`, `Access-Control-Allow-Methods: POST, GET, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Mcp-Method, Mcp-Name`, and `Access-Control-Max-Age: 600`.
 - A preflight whose origin is not whitelisted, missing, or repeated gets `403` with the body `origin denied` and no `Access-Control-*` headers. An `OPTIONS` request without an `Origin` header is not a browser preflight and is rejected with `403` the same way.
 - Actual requests from a whitelisted origin get `Access-Control-Allow-Origin: <origin>` and `Vary: Origin` on the response, plus `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate`, so the browser can read the session ID and the 401 challenge; the request still passes through normal authentication and returns 401 without a valid Bearer token.
 - `Access-Control-Allow-Credentials` is never sent. Browsers use the `Authorization` header, not cookies.
@@ -203,13 +181,13 @@ The owner Bearer token remains the consent password: the consent page asks for i
 
 ## Executable lookup
 
-Commands inherit the server process environment. Executable lookup keeps absolute entries from its `PATH`, then adds `executable_dirs` and standard user locations such as the user's `.local/bin` and `.nix-profile/bin`, removing duplicates. It never implicitly adds the current directory. `shell action=argv` resolves a single executable name from this PATH and passes the argument vector directly without shell parsing; no fixed list of programs is needed. There is no allowlist: lookup is unrestricted within the authenticated agent account, because a Bearer token already grants that account's execution rights. Use `shell action=exec` for explicit shell syntax. Check `command -v <program>` through `shell` when a service environment differs from a login shell.
+Commands inherit the server process environment. Executable lookup keeps absolute entries from its `PATH`, adds `executable_dirs` and standard per-user locations, and removes duplicates. `shell action=argv` resolves an executable and passes the argument vector directly, with the execution rights of the server account. Use `shell action=exec` for shell syntax. Check executable availability with `command -v <program>` on Linux/macOS or `where.exe <program>` on Windows.
 
-AMG does not install development tools. Install Git, ripgrep (`rg`, required by `search` and `find`), language runtimes, and other commands under the OS account's normal administration process.
+Install Git, ripgrep, and language runtimes under the OS account's normal administration process as needed.
 
 ## Ignore options
 
-`search` and `find` (`mode=glob` and `mode=tree`) run on [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`), which must be on the service `PATH`, in `executable_dirs`, or in `~/.local/bin` / `~/.nix-profile/bin`. The server refuses to start without it. `find mode=list` reads one directory directly and applies no ignore rules.
+`search` and `find` (`mode=glob` and `mode=tree`) use [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`). If unavailable, AMG logs one startup warning and those calls return a missing-dependency error. The file tools, Shell, and other tools still work. `find mode=list` reads a single directory directly without applying ignore rules.
 
 The `ignore` object accepts `use_gitignore`, `use_default_patterns`, and `custom_patterns`. AMG translates them to ripgrep flags; there is no ignore parser of its own.
 
@@ -231,7 +209,7 @@ Ignore rules control discovery and output; they are not access-control rules. Ev
 
 `brief(sections=config)` and `settings` cover every live setting in the field table: the numeric resource, yield, and index settings, `annotations_mode`, `bootstrap_files`, and `debug_request_phases`. `brief(sections=config)` reports the live values, defaults, and ranges or allowed values; `settings` writes them. For `bootstrap_files`, the report includes both the count and the paths.
 
-`settings` accepts a partial JSON object such as `{"max_output_bytes":1048576}`. It validates the merged live settings before atomically persisting them to the selected file. Omitted fields retain their values, and a rejected update leaves the previous settings in effect on disk and in memory. Updated values take effect without a restart. In-flight calls may finish using their earlier budget. Lowering Shell concurrency does not terminate running sessions. Structural fields such as the listener, roots, ingress origin, and `oauth` require a config edit and restart. Restart after rotating the startup Bearer token, and update authorized clients.
+`settings` accepts a partial JSON object such as `{"max_output_bytes":1048576}`. It validates the merged live settings before atomically persisting them to the selected file. Omitted fields retain their values, and a rejected update leaves the previous settings in effect on disk and in memory. Updated values take effect without a restart. In-flight calls may finish using their earlier budget. Lowering Shell concurrency does not terminate running sessions. Structural fields such as the listener, roots, upstream sources, ingress origin, and `oauth` require a config edit and restart. `settings(reset=true)` preserves those fields. Restart after rotating the startup Bearer token, and update authorized clients.
 
 The next `brief` / initialize response uses the live `bootstrap_files` list and the live index settings: `skill_index_entry_bytes` and `skill_index_max_bytes` shape the initialize Skills index, while `brief(sections=skills)` keeps full descriptions under `max_output_bytes`, or under the caller's `max_bytes`, which caps the whole brief response including section titles. Each `tools/list` request uses the live `annotations_mode`, so a host that refreshes tool metadata sees the current hints.
 

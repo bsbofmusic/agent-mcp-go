@@ -569,8 +569,8 @@ type MCPInput struct {
 
 func (a *App) registerMCP(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
-		Name: "mcp", Title: "Shared MCP",
-		Description: "Work with shared AgentGateway MCP routes, which stay the only route registry. action=sources lists modules; action=tools lists one module's tool summaries or filters by a literal name; action=schema returns one tool's exact input schema; action=call invokes it.",
+		Name: "mcp", Title: "Upstream MCP",
+		Description: "Discover and call upstream MCP tools. action=sources lists sources. action=tools lists tool summaries or filters by a literal name. action=schema gets one tool's input schema. action=call invokes a tool on the selected source.",
 		InputSchema: strictSchemaFor[MCPInput](),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MCPInput) (*mcp.CallToolResult, any, error) {
 		switch in.Action {
@@ -582,12 +582,7 @@ func (a *App) registerMCP(s *mcp.Server) {
 			if err != nil {
 				return nil, nil, err
 			}
-			if len(sources) != 0 {
-				descriptions := loadAgwRouteDescriptions(a.config.Get().AgentGatewayConfigPath)
-				for i := range sources {
-					sources[i].setDescription(descriptions)
-				}
-			}
+			a.describeSources(sources)
 			out := SourcesOut{Sources: sources, Total: len(sources)}
 			q := strings.ToLower(strings.TrimSpace(in.Query))
 			if q != "" || in.Limit > 0 {
@@ -632,7 +627,7 @@ func (a *App) registerMCP(s *mcp.Server) {
 
 type BriefInput struct {
 	Sections  string `json:"sections,omitempty" jsonschema:"Comma-separated subset of identity,skills,project,bootstrap (or all), or exactly one of config,time. Default identity,project. Any other value is an error."`
-	Directory string `json:"directory,omitempty" jsonschema:"Project directory whose AGENTS.md rules the project section should render."`
+	Directory string `json:"directory,omitempty" jsonschema:"Project directory for rule discovery. Each directory uses AGENTS.md or, when absent, CLAUDE.md."`
 	MaxBytes  int    `json:"max_bytes,omitempty" jsonschema:"Byte cap for the whole response, section titles included; 0 leaves it uncapped (the Skills section stays bounded by max_output_bytes)."`
 }
 
@@ -761,16 +756,19 @@ func (a *App) registerSettings(s *mcp.Server) {
 // instead of a list of per-area registrars, so a surface change lands in one
 // place and cannot drift between the binary and the test harness.
 func (a *App) registerAllTools(s *mcp.Server) {
+	a.registerWorkspaceTools(s)
+	a.registerSkills(s)
+	a.registerMCP(s)
+	a.registerFileTransfer(s)
+	a.registerSettings(s)
+	a.registerExportResources(s)
+}
+
+func (a *App) registerWorkspaceTools(s *mcp.Server) {
 	a.registerShell(s)
 	a.registerReadFile(s)
 	a.registerEditFile(s)
 	a.registerFind(s)
 	a.registerSearch(s)
-	a.registerSkills(s)
-	a.registerMCP(s)
 	a.registerBrief(s)
-	a.registerFileTransfer(s)
-	a.registerSettings(s)
-	// Non-tool protocol surface: the versioned artifact resource.
-	a.registerExportResources(s)
 }

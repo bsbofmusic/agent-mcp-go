@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -46,7 +49,7 @@ type SkillReadOut struct {
 type skillCatalogCache struct {
 	mu          sync.Mutex
 	valid       bool
-	root        string
+	roots       []string
 	fingerprint string
 	stats       string
 	items       []SkillInfo
@@ -67,6 +70,18 @@ const (
 	// oversized file can never force an unbounded allocation.
 	skillFrontmatterBytes = 64 * 1024
 )
+
+// effectiveSkillsRoots uses the explicitly ordered array when nonempty.
+// The legacy single root is only a fallback, never an extra source.
+func (c Config) effectiveSkillsRoots() []string {
+	if len(c.SkillsRoots) != 0 {
+		return c.SkillsRoots
+	}
+	if c.SkillsRoot != "" {
+		return []string{c.SkillsRoot}
+	}
+	return nil
+}
 
 // readSkillFrontmatter returns the YAML block between the opening and closing
 // frontmatter fences, or false when the file does not start with "---" or the
@@ -127,6 +142,8 @@ func truncateUTF8(s string, limit int) (string, bool) {
 	return s[:cut], true
 }
 
+var errSkillResourceNotRegular = errors.New("skill resource must be a regular file")
+
 // openRegularFileInRoot checks the opened file type and uses a nonblocking
 // open on POSIX so it cannot wait for a FIFO peer.
 func openRegularFileInRoot(root *os.Root, relPath string) (*os.File, error) {
@@ -144,7 +161,7 @@ func openRegularFileInRoot(root *os.Root, relPath string) (*os.File, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, errors.New("skill resource must be a regular file")
+		return nil, errSkillResourceNotRegular
 	}
 	return f, nil
 }
@@ -163,19 +180,131 @@ func openSkillRegularFile(skillBase, relPath string) (*os.File, error) {
 	return openRegularFileInRoot(root, relPath)
 }
 
-// openSkillRegularFileInRoot opens relPath inside skillName under skillsRoot,
-// refusing top-level symlinks at skillsRoot/<skillName> that point outside
-// skillsRoot as well as interior escapes.
-func openSkillRegularFileInRoot(skillsRoot *os.Root, skillName, relPath string) (*os.File, error) {
-	if !filepath.IsLocal(relPath) {
-		return nil, errors.New("resource escapes skill directory")
-	}
-	skillDir, err := skillsRoot.OpenRoot(skillName)
+type skillSource struct {
+	root    *os.Root
+	entries []os.DirEntry
+}
+
+func openSkillSource(rootPath string) (skillSource, error) {
+	root, err := os.OpenRoot(rootPath)
 	if err != nil {
-		return nil, err
+		return skillSource{}, err
 	}
-	defer skillDir.Close()
-	return openRegularFileInRoot(skillDir, relPath)
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		root.Close()
+		return skillSource{}, fmt.Errorf("read Skills root %s: %w", rootPath, err)
+	}
+	return skillSource{root, entries}, nil
+}
+
+func validSkillName(name string) bool {
+	return name != "" && name != "." && filepath.IsLocal(name) && name == filepath.Base(name) && !strings.Contains(name, "..")
+}
+
+func isSkillCandidate(ent os.DirEntry) bool {
+	return validSkillName(ent.Name()) && (ent.IsDir() || ent.Type()&os.ModeSymlink != 0)
+}
+
+func (s skillSource) statFingerprint() (string, bool) {
+	key, ok := readSkillStatFingerprint(s.root.Name(), s.entries)
+	if !ok {
+		return "", false
+	}
+	// The platform fingerprint collapses failed stats into "missing".
+	// Verify absence with the rooted lookup before trusting a cache hit,
+	// and bypass the fast path for links that must be resolved in the package.
+	var modes strings.Builder
+	modes.WriteString(key)
+	for _, ent := range s.entries {
+		if !isSkillCandidate(ent) {
+			continue
+		}
+		info, err := s.root.Lstat(ent.Name())
+		if err != nil || !info.IsDir() {
+			return "", false
+		}
+		fmt.Fprintf(&modes, ":%o", info.Mode())
+		manifest, err := s.root.Lstat(filepath.Join(ent.Name(), "SKILL.md"))
+		if !errors.Is(err, os.ErrNotExist) && (err != nil || !manifest.Mode().IsRegular()) {
+			return "", false
+		}
+	}
+	return modes.String(), true
+}
+
+// A package is a directory with a readable, regular SKILL.md. An alias can
+// qualify only if it resolves inside its source root.
+func (s skillSource) openPackage(ent os.DirEntry) (*os.Root, *os.File, error) {
+	if !isSkillCandidate(ent) {
+		return nil, nil, nil
+	}
+	if !ent.IsDir() {
+		// Preserve rooted aliases accepted by legacy reads. Broken links and
+		// links rejected by os.Root are ineligible candidates for both paths.
+		info, err := s.root.Stat(ent.Name())
+		if errors.Is(err, os.ErrPermission) {
+			return nil, nil, err
+		}
+		if err != nil || !info.IsDir() {
+			return nil, nil, nil
+		}
+	}
+	dir, err := s.root.OpenRoot(ent.Name())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("open Skill directory %s: %w", filepath.Join(s.root.Name(), ent.Name()), err)
+	}
+	// The type check also excludes sockets and other special files that
+	// return an open error before an opened-file check can classify them.
+	info, err := dir.Lstat("SKILL.md")
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		info, err = dir.Stat("SKILL.md")
+		if err != nil && !errors.Is(err, os.ErrPermission) {
+			err = errSkillResourceNotRegular
+		}
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		err = errSkillResourceNotRegular
+	}
+	if err == nil {
+		var manifest *os.File
+		manifest, err = openRegularFileInRoot(dir, "SKILL.md")
+		if err == nil {
+			return dir, manifest, nil
+		}
+	}
+	dir.Close()
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errSkillResourceNotRegular) {
+		return nil, nil, nil
+	}
+	return nil, nil, fmt.Errorf("read Skill manifest %s: %w", filepath.Join(dir.Name(), "SKILL.md"), err)
+}
+
+func openCanonicalSkill(roots []string, name string) (*os.Root, *os.File, error) {
+	for _, root := range roots {
+		source, err := openSkillSource(root)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Use the same exact directory names listing sees, even when the
+		// local filesystem accepts differently cased names.
+		i, found := slices.BinarySearchFunc(source.entries, name, func(ent os.DirEntry, name string) int {
+			return strings.Compare(ent.Name(), name)
+		})
+		if !found {
+			source.root.Close()
+			continue
+		}
+		dir, manifest, err := source.openPackage(source.entries[i])
+		source.root.Close()
+		if err != nil || dir != nil {
+			return dir, manifest, err
+		}
+	}
+	return nil, nil, fmt.Errorf("skill %q: %w", name, os.ErrNotExist)
 }
 
 func parseSkillFrontmatterDescription(block string, hasBlock bool) string {
@@ -208,50 +337,43 @@ type skillSnapshotEntry struct {
 	hasBlock bool
 }
 
-// readSkillFrontmatterSnapshot hashes the same bounded blocks used for parsing,
-// so the cached metadata always matches the fingerprint, even across edits.
-func readSkillFrontmatterSnapshot(root string, entries []os.DirEntry) (string, []skillSnapshotEntry, uint64) {
+// Hash the exact paths and bounded blocks used for parsing. Shadowed packages
+// do not need to be opened and cannot influence the selected metadata.
+func readSkillFrontmatterSnapshot(sources []skillSource) (string, []skillSnapshotEntry, uint64, error) {
 	h := sha256.New()
-	snapshot := make([]skillSnapshotEntry, 0, len(entries))
+	var snapshot []skillSnapshotEntry
 	var opens uint64
-	skillsRoot, rootErr := os.OpenRoot(root)
-	if rootErr == nil {
-		defer skillsRoot.Close()
-	}
-	for _, ent := range entries {
-		if !ent.IsDir() {
-			continue
-		}
-		name := ent.Name()
-		base := filepath.Join(root, name)
-		var (
-			f   *os.File
-			err error
-		)
-		if rootErr != nil {
-			err = rootErr
-		} else {
-			f, err = openSkillRegularFileInRoot(skillsRoot, name, "SKILL.md")
-		}
-		if err != nil {
-			fmt.Fprintf(h, "%q\x00missing/nonregular\n", name)
-			continue
-		}
-		opens++
-		fi, err := f.Stat()
-		if err != nil {
+	seen := make(map[string]bool)
+	for _, source := range sources {
+		for _, ent := range source.entries {
+			name := ent.Name()
+			if seen[name] {
+				continue
+			}
+			dir, f, err := source.openPackage(ent)
+			if err != nil {
+				if len(sources) == 1 {
+					// Preserve legacy single-root discovery. No later source
+					// can claim a package whose eligibility is unknown.
+					continue
+				}
+				return "", nil, opens, err
+			}
+			if f == nil {
+				continue
+			}
+			opens++
+			block, ok := readSkillFrontmatter(f, skillFrontmatterBytes)
 			_ = f.Close()
-			fmt.Fprintf(h, "%q\x00missing/nonregular\n", name)
-			continue
+			dir.Close()
+			manifest := filepath.Join(dir.Name(), "SKILL.md")
+			fmt.Fprintf(h, "%q\x00%t:%x\n", manifest, ok, sha256.Sum256([]byte(block)))
+			snapshot = append(snapshot, skillSnapshotEntry{name: name, path: manifest, block: block, hasBlock: ok})
+			seen[name] = true
 		}
-		block, ok := readSkillFrontmatter(f, skillFrontmatterBytes)
-		_ = f.Close()
-		fmt.Fprintf(h, "%q\x00%d\x00%d\x00%t:%x\n", name, fi.ModTime().UnixNano(), fi.Size(), ok, sha256.Sum256([]byte(block)))
-		snapshot = append(snapshot, skillSnapshotEntry{
-			name: name, path: filepath.Join(base, "SKILL.md"), block: block, hasBlock: ok,
-		})
 	}
-	return hex.EncodeToString(h.Sum(nil)), snapshot, opens
+	slices.SortFunc(snapshot, func(a, b skillSnapshotEntry) int { return strings.Compare(a.name, b.name) })
+	return hex.EncodeToString(h.Sum(nil)), snapshot, opens, nil
 }
 
 func (a *App) listCanonicalSkills(filter string) (SkillListOut, error) {
@@ -313,25 +435,28 @@ func (a *App) listCanonicalSkillsPageWithConfig(c Config, filter string, limit i
 	return listed, nil
 }
 
-func (a *App) listCanonicalSkillsFullWithConfig(c Config, filter string) (SkillListOut, error) {
-	root := c.SkillsRoot
-	if root == "" {
-		// A missing configuration is an operator mistake, not a filesystem
-		// error; report it plainly instead of surfacing an os.ReadDir errno.
-		return SkillListOut{}, errors.New("skills_root not configured")
+func (a *App) canonicalSkillItems(roots []string) ([]SkillInfo, error) {
+	sources := make([]skillSource, 0, len(roots))
+	var statKeys strings.Builder
+	statsOK := true
+	for _, root := range roots {
+		source, err := openSkillSource(root)
+		if err != nil {
+			return nil, err
+		}
+		defer source.root.Close()
+		sources = append(sources, source)
+		key, ok := source.statFingerprint()
+		statKeys.WriteString(key)
+		statKeys.WriteByte('\n')
+		statsOK = statsOK && ok
 	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return SkillListOut{}, err
-	}
-	stats, statsOK := readSkillStatFingerprint(root, entries)
-	filter = strings.ToLower(filter)
-	skills := []SkillInfo{}
+	stats := statKeys.String()
 
 	cache := &a.skillsCache
 	var items []SkillInfo
 	cache.mu.Lock()
-	cached := statsOK && cache.valid && cache.root == root && cache.stats == stats
+	cached := statsOK && cache.valid && slices.Equal(cache.roots, roots) && cache.stats == stats
 	if cached {
 		cache.hits++
 		items = make([]SkillInfo, len(cache.items))
@@ -340,17 +465,19 @@ func (a *App) listCanonicalSkillsFullWithConfig(c Config, filter string) (SkillL
 	cache.mu.Unlock()
 
 	if !cached {
-		fingerprint, snapshot, opens := readSkillFrontmatterSnapshot(root, entries)
+		fingerprint, snapshot, opens, err := readSkillFrontmatterSnapshot(sources)
 		cache.mu.Lock()
+		defer cache.mu.Unlock()
 		cache.opens += opens
-		if cache.valid && cache.root == root && cache.fingerprint == fingerprint {
+		if err != nil {
+			return nil, err
+		}
+		if cache.valid && slices.Equal(cache.roots, roots) && cache.fingerprint == fingerprint {
 			// Only file metadata moved (a touched mtime, for example), so the
 			// parsed metadata is still current. Refresh the stat snapshot and
 			// count this request as a hit.
 			cache.hits++
-			if statsOK {
-				cache.stats = stats
-			}
+			cache.stats = stats
 			items = make([]SkillInfo, len(cache.items))
 			copy(items, cache.items)
 		} else {
@@ -364,17 +491,29 @@ func (a *App) listCanonicalSkillsFullWithConfig(c Config, filter string) (SkillL
 				})
 			}
 			cache.valid = true
-			cache.root = root
+			cache.roots = slices.Clone(roots)
 			cache.fingerprint = fingerprint
-			if statsOK {
-				cache.stats = stats
-			}
+			cache.stats = stats
 			cache.items = make([]SkillInfo, len(items))
 			copy(cache.items, items)
 			cache.parses++
 		}
-		cache.mu.Unlock()
 	}
+	return items, nil
+}
+
+func (a *App) listCanonicalSkillsFullWithConfig(c Config, filter string) (SkillListOut, error) {
+	roots := c.effectiveSkillsRoots()
+	if len(roots) == 0 {
+		return SkillListOut{}, errors.New("skills_root not configured")
+	}
+	items, err := a.canonicalSkillItems(roots)
+	if err != nil {
+		return SkillListOut{}, err
+	}
+	filter = strings.ToLower(filter)
+	skills := []SkillInfo{}
+
 	for _, item := range items {
 		if filter != "" && !strings.Contains(strings.ToLower(item.Name), filter) && !strings.Contains(strings.ToLower(item.Description), filter) {
 			continue
@@ -408,15 +547,15 @@ func (a *App) listCanonicalSkillsFullWithConfig(c Config, filter string) (SkillL
 
 func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
 	c := a.config.Get()
-	if c.SkillsRoot == "" {
+	roots := c.effectiveSkillsRoots()
+	if len(roots) == 0 {
 		// Same operator-facing message as the listing path; a joined path
 		// rooted at "" would otherwise report a confusing errno.
 		return SkillReadOut{}, errors.New("skills_root not configured")
 	}
-	if in.Name == "" || in.Name == "." || !filepath.IsLocal(in.Name) || in.Name != filepath.Base(in.Name) || strings.Contains(in.Name, "..") {
+	if !validSkillName(in.Name) {
 		return SkillReadOut{}, errors.New("invalid skill name")
 	}
-	base := filepath.Clean(filepath.Join(c.SkillsRoot, in.Name))
 	resource := in.Resource
 	if resource == "" {
 		resource = "SKILL.md"
@@ -434,17 +573,20 @@ func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
 	if in.Limit < 0 {
 		return SkillReadOut{}, errors.New("limit must be nonnegative")
 	}
-	skillsRoot, err := os.OpenRoot(c.SkillsRoot)
+	dir, f, err := openCanonicalSkill(roots, in.Name)
 	if err != nil {
 		return SkillReadOut{}, err
 	}
-	defer skillsRoot.Close()
-	f, err := openSkillRegularFileInRoot(skillsRoot, in.Name, rel)
-	if err != nil {
-		return SkillReadOut{}, err
+	defer dir.Close()
+	if rel != "SKILL.md" {
+		f.Close()
+		f, err = openRegularFileInRoot(dir, rel)
+		if err != nil {
+			return SkillReadOut{}, err
+		}
 	}
 	defer f.Close()
-	displayPath := filepath.Join(base, rel)
+	displayPath := filepath.Join(dir.Name(), rel)
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 4096), 4*1024*1024)
 	var b strings.Builder
@@ -484,7 +626,7 @@ func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
 		fmt.Fprintf(&b, "\n(showing lines %d-%d; request offset=%d for more)\n", in.Offset+1, last, last)
 	}
 	if !more && rel == "SKILL.md" {
-		files, omitted := listSkillSupportFiles(base, max(0, c.MaxOutputBytes-b.Len()-128), c)
+		files, omitted := listSkillSupportFiles(dir, max(0, c.MaxOutputBytes-b.Len()-128), c)
 		if len(files) > 0 {
 			fmt.Fprintf(&b, "\nOther files in this skill, readable with resource=<path>: %s\n", strings.Join(files, ", "))
 		}
@@ -497,46 +639,44 @@ func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
 
 // Discover regular support files within the response budget; never follow
 // symlinks or hidden directories. Reuse the configurable search budgets.
-func listSkillSupportFiles(base string, budget int, c Config) ([]string, bool) {
+func listSkillSupportFiles(dir *os.Root, budget int, c Config) ([]string, bool) {
 	visited := 0
 	var files []string
 	omitted := false
-	_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
+	_ = fs.WalkDir(dir.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			omitted = true
 			return nil
 		}
-		if path == base {
+		if rel == "." {
 			return nil
 		}
 		visited++
 		if visited > c.MaxSearchEntries {
 			omitted = true
-			return filepath.SkipAll
+			return fs.SkipAll
 		}
 		if d.IsDir() {
 			if strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
-			rel, _ := filepath.Rel(base, path)
-			if strings.Count(filepath.ToSlash(rel), "/") >= c.MaxSearchDepth-1 {
+			if strings.Count(rel, "/") >= c.MaxSearchDepth-1 {
 				omitted = true
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		rel, _ := filepath.Rel(base, path)
-		if rel == "SKILL.md" || strings.HasPrefix(filepath.Base(rel), ".") {
+		if rel == "SKILL.md" || strings.HasPrefix(path.Base(rel), ".") {
 			return nil
 		}
 		if len(rel)+2 > budget {
 			omitted = true
-			return filepath.SkipAll
+			return fs.SkipAll
 		}
-		files = append(files, filepath.ToSlash(rel))
+		files = append(files, rel)
 		budget -= len(rel) + 2
 		return nil
 	})
