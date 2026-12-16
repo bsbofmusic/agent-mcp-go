@@ -93,7 +93,7 @@ curl -fsS http://127.0.0.1:3100/healthz              # 校验服务状态与 X-A
 
 - **静态 Bearer 请求头（CLI / 桌面端 / 本机）：** 端点填 `http://127.0.0.1:3100/mcp`（或 `/mcp/stateless`），请求头带 `Authorization: Bearer <mcp-token 内容>`。
 - **云端 Web 客户端（OAuth 2.1 + PKCE + 免预注册 DCR）：** 通过独立子域名 HTTPS 反代暴露（切勿挂子路径），配置 `public_url`、`allowed_origins` 与 `"oauth": { "enabled": true }`，客户端连 `<public_url>/mcp/stateless`，Client ID/Secret 留空，同意页输入 `mcp-token` 即可。
-- **Gemini 网页版实测要点：** 优先连 `/mcp/stateless` 避免会话漂移；个人主机建议开 `"annotations_mode": "trusted"`；反代关闭响应缓冲并将读超时设为 600-900s。**如需双向直传二进制或 300 MiB 以内大文件**，请在 Gemini 网页版 **任务设置** 中打开 **「允许远程计算机访问网络」** 开关，开启后沙盒即可直连 AMG 的 `file_transfer` HTTP 通道完成上传与下载。
+- **Gemini 网页版实测要点：** 优先连 `/mcp/stateless` 避免会话漂移；个人主机建议开 `"annotations_mode": "trusted"`；反代关闭响应缓冲并将读超时设为 600-900s。**2,048 字符开局截断上限：** Gemini 网页端会在精确 2,048 字符处截断 MCP `initialize.instructions`；AMG 已移除内置冗长守则并将握手顺序设为 `Bootstrap context`（`bootstrap_files`，如 `AGENTS.md`）→ `Environment` → `Project instructions`（若有）→ `Available Skills`，把精炼工作约定与主机环境稳稳塞进首屏窗口内（`initialize_max_bytes` 按 UTF-8 字节计费，保持默认 64 KiB 即可，勿误调为 2048；完整技能目录按需调用 `skills(action=list)` 或 `brief`）。**如需双向直传二进制或 300 MiB 以内大文件**，请在 Gemini 网页版 **任务设置** 中打开 **「允许远程计算机访问网络」** 开关，开启后沙盒即可直连 AMG 的 `file_transfer` HTTP 通道完成上传与下载。
 - **ChatGPT 网页版（停止维护）：** 本项目已停止对 ChatGPT 网页版的后续适配与维护。标准 MCP 客户端（Gemini 网页版、Claude、Codex、Cursor、DSH 等 OAuth 2.1 / Bearer / stdio 宿主）继续保持积极支持。
 - 五大主流客户端首连配置见 [docs/integrations.md](docs/integrations.md#first-http-connection)。
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.0
+
+- **Bootstrap-first `initialize` instructions (`agent_instructions.go`):** Removed the hardcoded 2,352-character `nativeAgentBrief` boilerplate and reordered `initialize` output to `Bootstrap context` (`bootstrap_files`, e.g. `AGENTS.md`) → `Environment` → `Project instructions` → `Available Skills`. Concise operator rules and host environment now fit cleanly inside Gemini Web's exact 2,048-character `initialize.instructions` truncation cap without dropping core directives.
+- **Docs (`README.md`, `README.zh-CN.md`):** Documented Gemini Web's 2,048-character `initialize.instructions` ceiling and the bootstrap-first handshake ordering.
+
 ## 4.2.0
 
 - `init --work-root <directory>` creates a private user configuration and a random 48-character token without replacing existing files. HTTP uses `--config`, then `AGENT_MCP_GO_CONFIG`, then that user configuration.

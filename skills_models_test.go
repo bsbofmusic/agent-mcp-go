@@ -284,11 +284,35 @@ func TestListDirectoryIsolatesAbsoluteAndDanglingSymlinks(t *testing.T) {
 	}
 }
 
-func TestInitialInstructionsReferenceAMGConfigTruth(t *testing.T) {
+func TestInitializeBootstrapPrecedesEnvironmentAndSkills(t *testing.T) {
 	app, _, _ := testApp(t)
-	brief := app.buildAgentBrief(parseBriefSections("all"), 0, "")
-	if !strings.Contains(brief, "agent-mcp-go-operations") || !strings.Contains(brief, "docs/configuration.md") {
-		t.Fatalf("expected AMG config truth pointer in initial instructions, got: %q", brief)
+	cfg := app.config.Get()
+	if err := os.MkdirAll(cfg.SkillsRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeSkillFixture(t, cfg.SkillsRoot, "demo-owner", "Demo skill.")
+	boot := filepath.Join(cfg.WorkRoot, "BOOT_AGENTS.md")
+	if err := os.WriteFile(boot, []byte("BOOTSTRAP_FIRST_MARKER"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.WorkRoot, "AGENTS.md"), []byte("PROJECT_SECOND_MARKER"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.config.Update(SettingsInput{BootstrapFiles: &[]string{boot}}); err != nil {
+		t.Fatal(err)
+	}
+	got := app.buildInitializeInstructions()
+	if strings.Contains(got, "## Work method") {
+		t.Fatalf("unexpected hardcoded Work method boilerplate in initialize instructions")
+	}
+	ordered := []string{"## Bootstrap context", "BOOTSTRAP_FIRST_MARKER", "## Environment", "## Project instructions", "PROJECT_SECOND_MARKER", "## Available Skills", "demo-owner"}
+	pos := -1
+	for _, marker := range ordered {
+		next := strings.Index(got, marker)
+		if next <= pos {
+			t.Fatalf("expected %q after index %d in initialize instructions, got:\n%s", marker, pos, got)
+		}
+		pos = next
 	}
 }
 

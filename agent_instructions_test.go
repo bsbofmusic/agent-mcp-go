@@ -56,10 +56,11 @@ func TestCodexFreeStyleInitializationBrief(t *testing.T) {
 	if instructions == "" {
 		t.Fatal("initialize response lacks agent instructions")
 	}
-	// Inverted pyramid: the fixed brief and live environment lead, project
-	// rules follow, and the Skills index is last so a host that truncates the
-	// tail of instructions loses catalogue names rather than operating rules.
-	ordered := []string{"You are operating a real", "## Environment", "## Project instructions", "PROJECT_MARKER_0234", "## Available Skills", "owner-one"}
+	// Inverted pyramid: bootstrap context (when configured) and live environment
+	// lead, project rules follow, and the Skills index is last so a host that
+	// truncates the tail of instructions loses catalogue names rather than core
+	// rules.
+	ordered := []string{"## Environment", "## Project instructions", "PROJECT_MARKER_0234", "## Available Skills", "owner-one"}
 	pos := -1
 	for _, item := range ordered {
 		next := strings.Index(instructions, item)
@@ -68,8 +69,8 @@ func TestCodexFreeStyleInitializationBrief(t *testing.T) {
 		}
 		pos = next
 	}
-	if !strings.Contains(instructions, "skills(action=read)") || !strings.Contains(instructions, "mcp(action=sources)") || strings.Contains(instructions, "MemOS") {
-		t.Fatalf("missing native tool-routing guidance")
+	if !strings.Contains(instructions, "skills(action=read)") || strings.Contains(instructions, "MemOS") {
+		t.Fatalf("missing Skills index guidance or unexpected legacy marker")
 	}
 	// The brief travels to arbitrary deployments, so it must not hardcode one
 	// operator's private archive layout or OS account name.

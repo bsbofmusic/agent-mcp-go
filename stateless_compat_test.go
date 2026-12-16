@@ -119,7 +119,7 @@ func TestStatelessMCPCompatibilityAndAuth(t *testing.T) {
 		t.Fatalf("stateless read_file did not return written file: %s", readBack)
 	}
 	identity, _ := json.Marshal(call("brief", `{"sections":"identity"}`))
-	if !strings.Contains(string(identity), "Agent Operating Guide") && !strings.Contains(string(identity), "Work method") {
-		t.Fatalf("stateless brief(sections=identity) missing identity text: %s", identity)
+	if !strings.Contains(string(identity), "## Environment") {
+		t.Fatalf("stateless brief(sections=identity) missing environment text: %s", identity)
 	}
 }
