@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -49,7 +50,7 @@ func looksBinary(sample []byte) bool {
 	return odd*10 > len(sample)*3
 }
 
-func (a *App) readFileWindow(ctx context.Context, in ReadInput) (*mcp.CallToolResult, TextOut, error) {
+func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallToolResult, TextOut, error) {
 	c := a.config.Get()
 	path, err := resolveConfigPath(c, in.Path)
 	if err != nil {
@@ -60,6 +61,16 @@ func (a *App) readFileWindow(ctx context.Context, in ReadInput) (*mcp.CallToolRe
 	}
 	if in.Limit < 0 {
 		return nil, TextOut{}, errors.New("limit must be nonnegative")
+	}
+	if in.ByteOffset < 0 {
+		return nil, TextOut{}, errors.New("byte_offset must be nonnegative")
+	}
+	if in.MaxBytes == 0 {
+		in.MaxBytes = 64 << 10
+	}
+	budget := min(in.MaxBytes, c.MaxOutputBytes)
+	if budget < 256 {
+		return nil, TextOut{}, errors.New("max_bytes must be at least 256")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, TextOut{}, err
@@ -87,41 +98,64 @@ func (a *App) readFileWindow(ctx context.Context, in ReadInput) (*mcp.CallToolRe
 	if looksBinary(sample) {
 		return nil, TextOut{}, fmt.Errorf("%s is binary content (NUL or control bytes in its first 8 KiB) and read_file returns text only; fetch the bytes with file_transfer(action=export) or file_transfer(action=prepare, direction=download). Images with an image extension are returned as image blocks", path)
 	}
-	r := bufio.NewScanner(io.MultiReader(bytes.NewReader(sample), f))
-	r.Buffer(make([]byte, 4096), 4*1024*1024)
+	var source io.Reader = io.MultiReader(bytes.NewReader(sample), f)
+	pos, line := in.ByteOffset, 0
+	if pos > 0 {
+		if _, err := f.Seek(pos, io.SeekStart); err != nil {
+			return nil, TextOut{}, err
+		}
+		source, line = f, in.Offset
+	}
+	// ReadSlice bounds memory even when skipping a line larger than the page.
+	r := bufio.NewReaderSize(source, budget)
 	var b strings.Builder
-	last := in.Offset
-	more := false
-	for n := 0; ; n++ {
+	// Leave space for the complete continuation hint, including 64-bit positions.
+	const footer = 160
+	for {
 		if err := ctx.Err(); err != nil {
 			return nil, TextOut{}, err
 		}
-		if !r.Scan() {
+		raw, err := r.ReadSlice('\n')
+		if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
+			return nil, TextOut{}, err
+		}
+		if len(raw) == 0 {
 			break
 		}
-		if n < in.Offset {
+		if line < in.Offset {
+			pos += int64(len(raw))
+			if err != bufio.ErrBufferFull {
+				line++
+			}
 			continue
 		}
-		if in.Limit > 0 && n-in.Offset >= in.Limit {
-			more = true
+		text := bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte("\n")), []byte("\r"))
+		prefix := fmt.Sprintf("%d\t", line+1)
+		room := budget - footer - b.Len() - len(prefix) - 1
+		if b.Len() > 0 && ((in.Limit > 0 && line-in.Offset >= in.Limit) || len(text) > room) {
+			fmt.Fprintf(&b, "\n(showing lines %d-%d; size=%d bytes; request offset=%d for more)\n", in.Offset+1, line, info.Size(), line)
 			break
 		}
-		line := r.Text()
-		if b.Len()+len(line)+128 > c.MaxOutputBytes {
-			more = true
-			if last == in.Offset {
-				return nil, TextOut{}, errors.New("line exceeds max_output_bytes; raise the budget or use byte-oriented shell/transfer")
+		partial := len(text) > room
+		if partial {
+			for room > 0 && !utf8.RuneStart(text[room]) {
+				room--
 			}
+			text = text[:room]
+		}
+		if (partial && len(text) == 0) || !utf8.Valid(text) {
+			return nil, TextOut{}, errors.New("invalid UTF-8; check byte_offset or use file_transfer for raw bytes")
+		}
+		b.WriteString(prefix)
+		b.Write(text)
+		b.WriteByte('\n')
+		if partial {
+			// Resume at the first unreturned source byte, excluding read-ahead.
+			fmt.Fprintf(&b, "\n(partial line %d; size=%d bytes; request offset=%d byte_offset=%d for more)\n", line+1, info.Size(), line, pos+int64(len(text)))
 			break
 		}
-		fmt.Fprintf(&b, "%d\t%s\n", n+1, line)
-		last = n + 1
-	}
-	if err = r.Err(); err != nil {
-		return nil, TextOut{}, err
-	}
-	if more {
-		fmt.Fprintf(&b, "\n(showing lines %d-%d; request offset=%d for more)\n", in.Offset+1, last, last)
+		pos += int64(len(raw))
+		line++
 	}
 	return nil, TextOut{b.String()}, nil
 }

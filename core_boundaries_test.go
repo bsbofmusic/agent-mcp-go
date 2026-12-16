@@ -107,7 +107,7 @@ func TestCoreReadFileCancellationAndPagination(t *testing.T) {
 			started := time.Now()
 			result := coreBoundaryCall(t, client, "read_file", args)
 			if mode == "pagination" {
-				if result.IsError || contractJSON(t, result.StructuredContent)["output"] != "1\tone\n2\ttwo\n\n(showing lines 1-2; request offset=2 for more)\n" {
+				if result.IsError || contractJSON(t, result.StructuredContent)["output"] != "1\tone\n2\ttwo\n\n(showing lines 1-2; size=19 bytes; request offset=2 for more)\n" {
 					t.Fatalf("first page changed: %s", toolText(result))
 				}
 				args["offset"] = 2

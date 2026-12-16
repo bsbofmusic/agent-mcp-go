@@ -356,9 +356,11 @@ func (a *App) registerShell(s *mcp.Server) {
 // ---- read_file -----------------------------------------------------------
 
 type ReadFileInput struct {
-	Path   string `json:"path" jsonschema:"File to read; absolute, or relative to the configured default working directory."`
-	Offset int    `json:"offset,omitempty" jsonschema:"Zero-based first line for text files."`
-	Limit  int    `json:"limit,omitempty" jsonschema:"Maximum lines for text files; omitted reads until the output budget."`
+	Path       string `json:"path" jsonschema:"File to read; absolute, or relative to the configured default working directory."`
+	Offset     int    `json:"offset,omitempty" jsonschema:"Zero-based first line for text files."`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum lines for text files; omitted reads until the output budget."`
+	ByteOffset int64  `json:"byte_offset,omitempty" jsonschema:"Absolute byte position for a split text line. Supply both byte_offset and offset from the hint; offset then labels the line instead of skipping lines."`
+	MaxBytes   int    `json:"max_bytes,omitempty" jsonschema:"Text output budget including pagination, minimum 256 bytes, default 65536, capped by max_output_bytes."`
 }
 
 func (a *App) registerReadFile(s *mcp.Server) {
@@ -373,7 +375,7 @@ func (a *App) registerReadFile(s *mcp.Server) {
 			result, err := a.viewImage(ctx, in.Path)
 			return result, TextOut{}, err
 		}
-		return a.readFileWindow(ctx, ReadInput{Path: in.Path, Offset: in.Offset, Limit: in.Limit})
+		return a.readFileWindow(ctx, in)
 	})
 }
 
