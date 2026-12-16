@@ -303,7 +303,7 @@ func (a *App) registerShell(s *mcp.Server) {
 			}
 			out, failed, err := a.runArgvCommand(ctx, RunCommandInput{
 				Command: in.Command, Args: in.Args, Timeout: timeout,
-				Workdir: in.Workdir,
+				Workdir: in.Workdir, MaxOutputTokens: in.MaxOutputTokens,
 			})
 			if err != nil {
 				return nil, CommandOutput{}, err

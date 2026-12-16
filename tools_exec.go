@@ -10,10 +10,11 @@ import (
 )
 
 type RunCommandInput struct {
-	Command string   `json:"command"`
-	Args    []string `json:"args,omitempty"`
-	Timeout int      `json:"timeout,omitempty"`
-	Workdir string   `json:"workdir,omitempty" jsonschema:"Optional working directory; defaults to default_workdir."`
+	Command         string   `json:"command"`
+	Args            []string `json:"args,omitempty"`
+	Timeout         int      `json:"timeout,omitempty"`
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
+	Workdir         string   `json:"workdir,omitempty" jsonschema:"Optional working directory; defaults to default_workdir."`
 }
 
 func (a *App) runArgvCommand(ctx context.Context, in RunCommandInput) (CommandOutput, bool, error) {
@@ -23,6 +24,9 @@ func (a *App) runArgvCommand(ctx context.Context, in RunCommandInput) (CommandOu
 	}
 	if in.Timeout < 0 {
 		return CommandOutput{}, false, errors.New("timeout must be nonnegative")
+	}
+	if in.MaxOutputTokens < 0 {
+		return CommandOutput{}, false, errors.New("max_output_tokens must be nonnegative")
 	}
 	if int64(in.Timeout) > int64(c.CommandTimeoutSec)*1000 {
 		return CommandOutput{}, false, errors.New("timeout exceeds config maximum")
@@ -54,7 +58,7 @@ func (a *App) runArgvCommand(ctx context.Context, in RunCommandInput) (CommandOu
 	cmd := executionCommand(childCtx, binary, in.Args...)
 	cmd.Dir = workdir
 	cmd.Env = executionEnvironment(c)
-	b := &boundedBuffer{limit: c.MaxOutputBytes}
+	b := newShellBuffer(c.MaxOutputBytes, in.MaxOutputTokens)
 	cmd.Stdout = b
 	cmd.Stderr = b
 	started := time.Now()

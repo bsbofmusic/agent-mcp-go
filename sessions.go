@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type boundedBuffer struct {
@@ -21,28 +22,82 @@ type boundedBuffer struct {
 	b         bytes.Buffer
 	limit     int
 	truncated bool
+	keepTail  bool // Shell only. Search diagnostics retain just the prefix.
+	tailStart int
+}
+
+func newShellBuffer(global, tokens int) *boundedBuffer {
+	limit := min(global, 32<<10)
+	if tokens > 0 {
+		limit = global
+		if tokens <= global/4 { // Check before multiplying to avoid overflow.
+			limit = tokens * 4
+		}
+	}
+	return &boundedBuffer{limit: limit, keepTail: true}
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := len(p)
-	left := b.limit - b.b.Len()
-	if left > 0 {
-		if left > n {
-			left = n
-		}
-		_, _ = b.b.Write(p[:left])
+	left := min(n, max(0, b.limit-b.b.Len()))
+	b.b.Write(p[:left])
+	if left == n {
+		return n, nil
 	}
-	if left < n {
-		b.truncated = true
+	b.truncated = true
+	if b.keepTail && b.limit > 0 {
+		// Once full, keep the first fifth fixed and overwrite the rest in a ring.
+		tail := b.b.Bytes()[b.limit/5:]
+		p = p[max(left, n-len(tail)):]
+		written := copy(tail[b.tailStart:], p)
+		copy(tail, p[written:])
+		b.tailStart = (b.tailStart + len(p)) % len(tail)
 	}
 	return n, nil
 }
+
+func (b *boundedBuffer) textLocked() string {
+	if !b.keepTail || !b.truncated || b.limit == 0 {
+		return b.b.String()
+	}
+	marker := "\n[... omitted ...]\n"
+	if b.limit < 2*len(marker) {
+		marker = "…"
+	}
+	if b.limit < len(marker) {
+		return ""
+	}
+	data := b.b.Bytes()
+	available := b.limit - len(marker)
+	h := available / 5
+	tailBytes := available - h
+	// Trim partial runes at both sides of the gap, not at write boundaries.
+	for h > 0 && !utf8.RuneStart(data[h]) {
+		h--
+	}
+	tail := data[b.limit/5:]
+	start := (b.tailStart + len(tail) - tailBytes) % len(tail)
+	for start != b.tailStart && !utf8.RuneStart(tail[start]) {
+		start = (start + 1) % len(tail)
+	}
+	var out strings.Builder
+	out.Grow(b.limit)
+	out.Write(data[:h])
+	out.WriteString(marker)
+	if start > b.tailStart {
+		out.Write(tail[start:])
+		start = 0
+	}
+	out.Write(tail[start:b.tailStart])
+	return out.String()
+}
+
 func (b *boundedBuffer) Snapshot() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.b.String(), b.truncated
+	return b.textLocked(), b.truncated
 }
 
 // Resident-command polls drain output incrementally. Resetting the bounded
@@ -51,9 +106,10 @@ func (b *boundedBuffer) Snapshot() (string, bool) {
 func (b *boundedBuffer) Drain() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	text := b.b.String()
+	text := b.textLocked()
 	truncated := b.truncated
 	b.b.Reset()
+	b.tailStart = 0
 	b.truncated = false
 	return text, truncated
 }
@@ -232,11 +288,7 @@ func (m *SessionManager) startForOwner(c Config, in CommandInput, owner string) 
 	}
 	cmd.Dir = path
 	cmd.Env = executionEnvironment(c)
-	limit := c.MaxOutputBytes
-	if in.MaxOutputTokens > 0 && in.MaxOutputTokens <= limit/4 {
-		limit = in.MaxOutputTokens * 4
-	}
-	writer := &boundedBuffer{limit: limit}
+	writer := newShellBuffer(c.MaxOutputBytes, in.MaxOutputTokens)
 	cmd.Stdout = writer
 	cmd.Stderr = writer
 	stdin, err := cmd.sessionStdinPipe()
