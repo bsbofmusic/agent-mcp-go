@@ -611,6 +611,8 @@ func (t *TransferManager) handler(a *App) http.Handler {
 }
 func commitTransferFile(parent *os.Root, staged, destination string, overwrite bool) error {
 	if overwrite {
+		workspacePublish.Lock()
+		defer workspacePublish.Unlock()
 		return replaceRootFile(parent, staged, destination)
 	}
 	if err := parent.Link(staged, destination); err != nil {

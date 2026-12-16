@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 )
 
 // errFileTooLarge is the shared rejection for a read or rewrite that exceeds
@@ -17,6 +18,10 @@ import (
 var errFileTooLarge = errors.New("file too large: use file_transfer(action=prepare) for large binary files")
 
 var errReplacementACL = errors.New("Windows requires matching file permissions for replacement")
+
+// Serialize only the final snapshot check and publication across AMG writers.
+// External processes do not participate. Reads, staging and sync stay parallel.
+var workspacePublish sync.Mutex
 
 // workspaceRelativePath validates lexical containment before any filesystem IO.
 // os.Root then enforces containment while resolving symlinks, including races.
@@ -163,6 +168,8 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 		return err
 	}
 	defer parent.Remove(staged)
+	workspacePublish.Lock()
+	defer workspacePublish.Unlock()
 	return replaceRootFile(parent, staged, name)
 }
 
@@ -313,6 +320,8 @@ func editWorkspaceText(c Config, path string, edits []TextEdit) error {
 		return err
 	}
 	defer parent.Remove(staged)
+	workspacePublish.Lock()
+	defer workspacePublish.Unlock()
 	// Immediately before the rename, re-check the entry the rename would
 	// replace: a file swapped, resized, chmod-ed, re-touched, or deleted after
 	// the read must not be clobbered or resurrected.

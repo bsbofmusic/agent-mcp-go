@@ -61,7 +61,8 @@ read failed steps on demand. Overflow keeps the head and tail, not a replayable 
 .gif .webp .bmp` return an image block, everything else numbered text. Binary content (a NUL byte
 or mostly control characters near the start) is refused with an error; fetch such a file with
 `file_transfer`. `offset` is zero-based, text only. Follow the returned cursor, including
-`byte_offset` for split lines, rather than skipping to the next line.
+both `offset` and `byte_offset` unchanged for split lines. The line label comes from `offset`.
+Restart from the beginning if the file changes between reads.
 
 **`edit_file`** — `{"mode":"write","path":"…","content":"…"}` replaces one file atomically and takes
 **complete** content, not a fragment; `"content":""` writes an empty file, while omitting `content`

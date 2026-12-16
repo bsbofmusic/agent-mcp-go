@@ -6,7 +6,8 @@
 - `read_file` defaults to 64 KiB of text, reports file size on partial reads and supports `byte_offset` continuation within long lines. Use `max_bytes` for a larger page.
 - `shell` keeps both ends of overflowing output (32 KiB by default). Set `max_output_tokens` on `exec` or `argv` to change the buffer size. Save full logs at the source when every byte matters.
 - `search` now defaults to 50 matching lines (files for `files_only`); pass `max_results: 0` for the previous count behavior. `grouped: true` prints each path once. Existing time and byte limits remain.
-- Shorter tool descriptions point to `brief(sections=config)` for live settings. Bootstrap failures include path guidance; configured MCP errors distinguish cancellations and timeouts without forwarding private upstream details.
+- Shorter tool descriptions keep live settings available via `brief(sections=config)`. Bootstrap failures include path guidance. Configured MCP errors distinguish cancellations and timeouts without forwarding private upstream details.
+- Concurrent replacements within one AMG process serialize their final check and rename. External writers still require coordination.
 
 ## 4.3.0
 

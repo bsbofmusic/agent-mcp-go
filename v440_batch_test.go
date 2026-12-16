@@ -4,8 +4,38 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
+
+func TestV440ConcurrentEditsKeepAcknowledgedChanges(t *testing.T) {
+	root := t.TempDir()
+	c := Config{WorkRoot: root, MaxFileBytes: 1024}
+	path := filepath.Join(root, "shared")
+	const original = "abcdefghijklmnop"
+	for range 12 {
+		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		want := []byte(original)
+		for i, ch := range original {
+			wg.Go(func() {
+				<-start
+				next := strings.ToUpper(string(ch))
+				if err := editWorkspaceText(c, path, []TextEdit{{OldText: string(ch), NewText: next}}); err == nil {
+					want[i] = next[0]
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		if got, err := os.ReadFile(path); err != nil || string(got) != string(want) || string(got) == original {
+			t.Fatalf("got %s, acknowledged %s (%v)", got, want, err)
+		}
+	}
+}
 
 func TestV440Batch(t *testing.T) {
 	app, _, _ := testApp(t)
