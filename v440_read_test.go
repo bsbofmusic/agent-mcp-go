@@ -92,3 +92,17 @@ func TestV440ReadInvalidUTF8(t *testing.T) {
 		t.Fatalf("malformed text needs a clear error, got %.150s", toolText(res))
 	}
 }
+
+func TestV440ReadImpossibleCursor(t *testing.T) {
+	app, server := coreBoundaryServer(t)
+	client := contractClient(t, server)
+	path := filepath.Join(app.config.Get().WorkRoot, "cursor.txt")
+	if err := os.WriteFile(path, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []map[string]any{{"path": path, "byte_offset": 4}, {"path": path, "byte_offset": 1, "offset": 2}} {
+		if !coreBoundaryCall(t, client, "read_file", args).IsError {
+			t.Error("accepted impossible cursor", args)
+		}
+	}
+}

@@ -31,12 +31,6 @@ type TextOut struct {
 	Output string `json:"output"`
 }
 
-type ReadInput struct {
-	Path   string `json:"path"`
-	Offset int    `json:"offset,omitempty" jsonschema:"Zero-based starting line."`
-	Limit  int    `json:"limit,omitempty" jsonschema:"Optional number of lines; omitted or zero reads until the configured output budget."`
-}
-
 type SettingsInput struct {
 	MaxFileBytes               *int64    `json:"max_file_bytes,omitempty" jsonschema:"File size cap."`
 	MaxOutputBytes             *int      `json:"max_output_bytes,omitempty" jsonschema:"Text output ceiling."`
@@ -356,17 +350,17 @@ func (a *App) registerShell(s *mcp.Server) {
 // ---- read_file -----------------------------------------------------------
 
 type ReadFileInput struct {
-	Path       string `json:"path" jsonschema:"File to read; absolute, or relative to the configured default working directory."`
-	Offset     int    `json:"offset,omitempty" jsonschema:"Zero-based first line for text files."`
-	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum lines for text files; omitted reads until the output budget."`
-	ByteOffset int64  `json:"byte_offset,omitempty" jsonschema:"Absolute byte position for a split text line. Supply both byte_offset and offset from the hint; offset then labels the line instead of skipping lines."`
-	MaxBytes   int    `json:"max_bytes,omitempty" jsonschema:"Text output budget including pagination, minimum 256 bytes, default 65536, capped by max_output_bytes."`
+	Path       string `json:"path"`
+	Offset     int    `json:"offset,omitempty" jsonschema:"Zero-based line."`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Line count."`
+	ByteOffset int64  `json:"byte_offset,omitempty" jsonschema:"Split-line cursor, paired with returned offset."`
+	MaxBytes   int    `json:"max_bytes,omitempty" jsonschema:"Text budget (min 256, default 65536)."`
 }
 
 func (a *App) registerReadFile(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "read_file", Title: "Read",
-		Description: "Read a text file as numbered lines, or an image as a native MCP image block. The kind is chosen from the file extension.",
+		Description: "Read numbered text or a native image by extension.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ReadFileInput) (*mcp.CallToolResult, TextOut, error) {
 		if strings.TrimSpace(in.Path) == "" {
 			return nil, TextOut{}, errors.New("read_file requires path")
@@ -390,17 +384,17 @@ type TextEdit struct {
 type EditFileInput struct {
 	Mode    string     `json:"mode" jsonschema:"write, replace or batch."`
 	Path    string     `json:"path" jsonschema:"Target file inside work_root."`
-	Content string     `json:"content,omitempty" jsonschema:"Complete new content, not a fragment, for mode=write. An empty string writes an empty file; omitting is an error."`
-	OldText string     `json:"old_text,omitempty" jsonschema:"Exact literal text to replace for mode=replace; must match exactly once."`
-	NewText string     `json:"new_text,omitempty" jsonschema:"Replacement text for mode=replace; empty string deletes the match, omitting is an error."`
-	Edits   []TextEdit `json:"edits,omitempty" jsonschema:"For batch: 1-64 disjoint replacements, each matching the original exactly once."`
+	Content string     `json:"content,omitempty" jsonschema:"write: full file, empty clears."`
+	OldText string     `json:"old_text,omitempty" jsonschema:"replace: unique literal."`
+	NewText string     `json:"new_text,omitempty" jsonschema:"replace: required, empty deletes."`
+	Edits   []TextEdit `json:"edits,omitempty" jsonschema:"batch: 1-64 disjoint replacements."`
 }
 
 func (a *App) registerEditFile(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "edit_file", Title: "Edit",
 		InputSchema: strictSchemaFor[EditFileInput](),
-		Description: "Atomically change one workspace file. mode=write sets complete content (empty string clears). mode=replace swaps one literal old_text for new_text. mode=batch applies edits together. Each old_text must be nonempty and unique in the original regular file. Matches cannot overlap. Explicit empty new_text deletes.",
+		Description: "Atomic single-file edit. Each old_text must match the original exactly once.",
 	}, func(_ context.Context, req *mcp.CallToolRequest, in EditFileInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Mode {
 		case "write":

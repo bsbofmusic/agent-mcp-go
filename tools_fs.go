@@ -101,6 +101,9 @@ func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallTo
 	var source io.Reader = io.MultiReader(bytes.NewReader(sample), f)
 	pos, line := in.ByteOffset, 0
 	if pos > 0 {
+		if pos >= info.Size() || int64(in.Offset) > pos {
+			return nil, TextOut{}, errors.New("invalid continuation; restart from a line offset")
+		}
 		if _, err := f.Seek(pos, io.SeekStart); err != nil {
 			return nil, TextOut{}, err
 		}

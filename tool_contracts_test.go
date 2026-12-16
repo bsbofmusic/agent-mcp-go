@@ -83,7 +83,7 @@ func assertContractOutput(t *testing.T, cs *mcp.ClientSession, name string, resu
 
 func TestToolContractsTextAndErrors(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "contract", Version: "1"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "read_file"}, func(_ context.Context, _ *mcp.CallToolRequest, in ReadInput) (*mcp.CallToolResult, TextOut, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "read_file"}, func(_ context.Context, _ *mcp.CallToolRequest, in ReadFileInput) (*mcp.CallToolResult, TextOut, error) {
 		if in.Path == "absent" {
 			return nil, TextOut{}, errors.New("file absent")
 		}
