@@ -475,8 +475,7 @@ func TestV400ShellTailNotSuppressedByPayload(t *testing.T) {
 	}
 }
 
-// The edit_file description is the host's only guide to the two live modes,
-// so it must stay compact, name both modes, and carry none of the retired
+// The edit_file description must stay compact, name every mode and omit retired
 // patch grammar or dry_run wording.
 func TestV400EditFileDescriptionStaysCompactAndComplete(t *testing.T) {
 	_, srv, token := testApp(t)
@@ -485,7 +484,7 @@ func TestV400EditFileDescriptionStaysCompactAndComplete(t *testing.T) {
 	if len(description) > 350 {
 		t.Errorf("edit_file description = %d chars, want a compact guide", len(description))
 	}
-	for _, mode := range []string{"write", "replace"} {
+	for _, mode := range []string{"write", "replace", "batch"} {
 		if !strings.Contains(description, mode) {
 			t.Errorf("edit_file description omits mode=%s", mode)
 		}

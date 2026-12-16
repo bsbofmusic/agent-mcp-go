@@ -382,7 +382,7 @@ type TextEdit struct {
 }
 
 type EditFileInput struct {
-	Mode    string     `json:"mode" jsonschema:"write, replace or batch."`
+	Mode    string     `json:"mode"`
 	Path    string     `json:"path" jsonschema:"Target file inside work_root."`
 	Content string     `json:"content,omitempty" jsonschema:"write: full file, empty clears."`
 	OldText string     `json:"old_text,omitempty" jsonschema:"replace: unique literal."`
@@ -394,7 +394,7 @@ func (a *App) registerEditFile(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "edit_file", Title: "Edit",
 		InputSchema: strictSchemaFor[EditFileInput](),
-		Description: "Atomic single-file edit. Each old_text must match the original exactly once.",
+		Description: "Atomic write, replace or batch on one file. Each old_text must match the original exactly once.",
 	}, func(_ context.Context, req *mcp.CallToolRequest, in EditFileInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Mode {
 		case "write":
