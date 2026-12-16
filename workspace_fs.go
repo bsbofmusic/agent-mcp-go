@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 )
 
 // errFileTooLarge is the shared rejection for a read or rewrite that exceeds
@@ -175,7 +175,50 @@ func sameRegularFileSnapshot(a, b os.FileInfo) bool {
 		a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// replaceWorkspaceText performs one literal replacement inside an existing
+func replaceWorkspaceText(c Config, path, oldText, newText string) error {
+	return editWorkspaceText(c, path, []TextEdit{{OldText: oldText, NewText: newText}})
+}
+
+const maxTextEdits = 64
+
+func applyTextEdits(data []byte, path string, edits []TextEdit, size int64) ([]byte, error) {
+	type match struct {
+		start, end  int
+		replacement string
+	}
+	matches := make([]match, 0, len(edits))
+	for i, edit := range edits {
+		old := []byte(edit.OldText)
+		first := bytes.Index(data, old)
+		if first < 0 {
+			return nil, fmt.Errorf("edits[%d]: old_text not found in %s", i, path)
+		}
+		// Searching from the next byte catches overlapping occurrences too.
+		if bytes.Contains(data[first+1:], old) {
+			if count := bytes.Count(data, old); count > 1 {
+				return nil, fmt.Errorf("edits[%d]: old_text matched %d times in %s; provide more surrounding context for a unique match", i, count, path)
+			}
+			return nil, fmt.Errorf("edits[%d]: old_text matched multiple overlapping times in %s; provide more surrounding context for a unique match", i, path)
+		}
+		matches = append(matches, match{first, first + len(old), edit.NewText})
+	}
+	sort.Slice(matches, func(i, j int) bool { return matches[i].start < matches[j].start })
+	for i := 1; i < len(matches); i++ {
+		if matches[i].start < matches[i-1].end {
+			return nil, errors.New("edit_file: old_text matches overlap")
+		}
+	}
+	updated := make([]byte, 0, size)
+	cursor := 0
+	for _, m := range matches {
+		updated = append(updated, data[cursor:m.start]...)
+		updated = append(updated, m.replacement...)
+		cursor = m.end
+	}
+	return append(updated, data[cursor:]...), nil
+}
+
+// editWorkspaceText performs all literal replacements inside an existing
 // file. The parent directory is pinned once and the leaf is opened through it
 // and validated as a regular file after the open, so a symlink is never
 // followed out of work_root, a FIFO cannot block the read, and a parent
@@ -183,7 +226,21 @@ func sameRegularFileSnapshot(a, b os.FileInfo) bool {
 // file is renamed over the leaf only after a last-moment identity re-check,
 // so a concurrent replacement is refused instead of clobbered, and
 // parent.Remove(staged) cleans up without resurrecting a deleted file.
-func replaceWorkspaceText(c Config, path, oldText, newText string) error {
+func editWorkspaceText(c Config, path string, edits []TextEdit) error {
+	if len(edits) == 0 || len(edits) > maxTextEdits {
+		return fmt.Errorf("edit_file requires 1-%d edits", maxTextEdits)
+	}
+	var removed, added int64
+	for i, e := range edits {
+		if e.OldText == "" {
+			return fmt.Errorf("edits[%d]: old_text must not be empty", i)
+		}
+		removed += int64(len(e.OldText))
+		added += int64(len(e.NewText))
+		if removed > c.MaxFileBytes || added > c.MaxFileBytes {
+			return errFileTooLarge
+		}
+	}
 	root, rel, err := openWorkspaceRoot(c, path)
 	if err != nil {
 		return err
@@ -193,7 +250,7 @@ func replaceWorkspaceText(c Config, path, oldText, newText string) error {
 	parent, err := root.OpenRoot(directory)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("edit_file mode=replace: %s does not exist", path)
+			return fmt.Errorf("edit_file: %s does not exist", path)
 		}
 		return err
 	}
@@ -201,12 +258,12 @@ func replaceWorkspaceText(c Config, path, oldText, newText string) error {
 	info, err := parent.Lstat(name)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("edit_file mode=replace: %s does not exist", path)
+			return fmt.Errorf("edit_file: %s does not exist", path)
 		}
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("edit_file mode=replace: %s is not a regular file", path)
+		return fmt.Errorf("edit_file: %s is not a regular file", path)
 	}
 	if info.Size() > c.MaxFileBytes {
 		return errFileTooLarge
@@ -217,7 +274,7 @@ func replaceWorkspaceText(c Config, path, oldText, newText string) error {
 	}
 	if opened.Size() != info.Size() {
 		_ = file.Close()
-		return fmt.Errorf("edit_file mode=replace: %s changed during read", path)
+		return fmt.Errorf("edit_file: %s changed during read", path)
 	}
 	data, err := io.ReadAll(io.LimitReader(file, c.MaxFileBytes+1))
 	end, statErr := file.Stat()
@@ -235,26 +292,15 @@ func replaceWorkspaceText(c Config, path, oldText, newText string) error {
 	// and its directory entry still name the version that was read before the
 	// staged rewrite can publish over a newer one.
 	if !sameRegularFileSnapshot(info, end) || end.Size() != int64(len(data)) {
-		return fmt.Errorf("edit_file mode=replace: %s changed during read", path)
+		return fmt.Errorf("edit_file: %s changed during read", path)
 	}
-	content := string(data)
-	first := strings.Index(content, oldText)
-	if first < 0 {
-		return fmt.Errorf("old_text not found in %s", path)
-	}
-	// Any second match — overlapping or not — makes the target ambiguous.
-	// Report the non-overlapping count when there is more than one, so a plain
-	// repeat still reads "matched 2 times", and the overlapping case keeps its
-	// own distinct message.
-	if strings.Index(content[first+1:], oldText) >= 0 {
-		if count := strings.Count(content, oldText); count > 1 {
-			return fmt.Errorf("old_text matched %d times in %s; provide more surrounding context for a unique match", count, path)
-		}
-		return fmt.Errorf("old_text matched multiple overlapping times in %s; provide more surrounding context for a unique match", path)
-	}
-	updated := []byte(content[:first] + newText + content[first+len(oldText):])
-	if int64(len(updated)) > c.MaxFileBytes {
+	size := int64(len(data)) - removed + added
+	if size > c.MaxFileBytes {
 		return errFileTooLarge
+	}
+	updated, err := applyTextEdits(data, path, edits, size)
+	if err != nil {
+		return err
 	}
 	staged, _, err := stageRootFile(parent, ".agent-mcp-write-", info.Mode().Perm(), func(f *os.File) error {
 		if err := checkReplacementACL(parent, name, f); err != nil {
@@ -272,7 +318,7 @@ func replaceWorkspaceText(c Config, path, oldText, newText string) error {
 	// the read must not be clobbered or resurrected.
 	entry, err := parent.Lstat(name)
 	if err != nil || !sameRegularFileSnapshot(info, entry) {
-		return fmt.Errorf("edit_file mode=replace: %s changed during edit", path)
+		return fmt.Errorf("edit_file: %s changed during edit", path)
 	}
 	return replaceRootFile(parent, staged, name)
 }

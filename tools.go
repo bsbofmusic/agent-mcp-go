@@ -381,18 +381,26 @@ func (a *App) registerReadFile(s *mcp.Server) {
 
 // ---- edit_file -----------------------------------------------------------
 
+// Both fields are required strings by schema. Only explicit "" deletes.
+type TextEdit struct {
+	OldText string `json:"old_text"`
+	NewText string `json:"new_text"`
+}
+
 type EditFileInput struct {
-	Mode    string `json:"mode" jsonschema:"write (whole file) or replace (unique literal text)."`
-	Path    string `json:"path" jsonschema:"Target file inside work_root."`
-	Content string `json:"content,omitempty" jsonschema:"Complete new content, not a fragment, for mode=write. An empty string writes an empty file; omitting is an error."`
-	OldText string `json:"old_text,omitempty" jsonschema:"Exact literal text to replace for mode=replace; must match exactly once."`
-	NewText string `json:"new_text,omitempty" jsonschema:"Replacement text for mode=replace; empty string deletes the match, omitting is an error."`
+	Mode    string     `json:"mode" jsonschema:"write, replace or batch."`
+	Path    string     `json:"path" jsonschema:"Target file inside work_root."`
+	Content string     `json:"content,omitempty" jsonschema:"Complete new content, not a fragment, for mode=write. An empty string writes an empty file; omitting is an error."`
+	OldText string     `json:"old_text,omitempty" jsonschema:"Exact literal text to replace for mode=replace; must match exactly once."`
+	NewText string     `json:"new_text,omitempty" jsonschema:"Replacement text for mode=replace; empty string deletes the match, omitting is an error."`
+	Edits   []TextEdit `json:"edits,omitempty" jsonschema:"For batch: 1-64 disjoint replacements, each matching the original exactly once."`
 }
 
 func (a *App) registerEditFile(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "edit_file", Title: "Edit",
-		Description: "Change one workspace file inside os.Root. mode=write atomically replaces the file from complete content (empty string writes an empty file). mode=replace atomically swaps one unique literal old_text for new_text in an existing regular file (empty new_text deletes the match; 0 or >1 matches fail).",
+		InputSchema: strictSchemaFor[EditFileInput](),
+		Description: "Atomically change one workspace file. mode=write sets complete content (empty string clears). mode=replace swaps one literal old_text for new_text. mode=batch applies edits together. Each old_text must be nonempty and unique in the original regular file. Matches cannot overlap. Explicit empty new_text deletes.",
 	}, func(_ context.Context, req *mcp.CallToolRequest, in EditFileInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Mode {
 		case "write":
@@ -413,28 +421,34 @@ func (a *App) registerEditFile(s *mcp.Server) {
 				return nil, TextOut{}, err
 			}
 			return nil, TextOut{fmt.Sprintf("written %d bytes to %s", len(in.Content), path)}, nil
-		case "replace":
-			// A replace is one surgical edit inside an existing file: the
-			// literal must be unique and the rewrite is atomic and confined.
-			// An explicit "" new_text deletes the match; an omitted one is an
-			// incomplete call.
-			if strings.TrimSpace(in.Path) == "" || in.OldText == "" {
-				return nil, TextOut{}, errors.New("edit_file mode=replace requires path and a non-empty old_text")
-			}
-			if !argumentPresent(req, "new_text") {
-				return nil, TextOut{}, errors.New("edit_file mode=replace requires new_text; an empty string deletes the match")
+		case "replace", "batch":
+			if in.Mode == "replace" {
+				if strings.TrimSpace(in.Path) == "" || in.OldText == "" {
+					return nil, TextOut{}, errors.New("edit_file mode=replace requires path and a non-empty old_text")
+				}
+				if !argumentPresent(req, "new_text") {
+					return nil, TextOut{}, errors.New("edit_file mode=replace requires new_text; an empty string deletes the match")
+				}
+			} else if strings.TrimSpace(in.Path) == "" {
+				return nil, TextOut{}, errors.New("edit_file mode=batch requires path")
 			}
 			c := a.config.Get()
 			path, err := resolveConfigPath(c, in.Path)
 			if err != nil {
 				return nil, TextOut{}, err
 			}
+			if in.Mode == "batch" {
+				if err := editWorkspaceText(c, path, in.Edits); err != nil {
+					return nil, TextOut{}, err
+				}
+				return nil, TextOut{fmt.Sprintf("applied %d edits to %s", len(in.Edits), path)}, nil
+			}
 			if err = replaceWorkspaceText(c, path, in.OldText, in.NewText); err != nil {
 				return nil, TextOut{}, err
 			}
 			return nil, TextOut{fmt.Sprintf("replaced %d bytes with %d bytes in %s", len(in.OldText), len(in.NewText), path)}, nil
 		default:
-			return nil, TextOut{}, errors.New("edit_file mode must be write or replace")
+			return nil, TextOut{}, errors.New("edit_file mode must be write or replace or batch")
 		}
 	})
 }
