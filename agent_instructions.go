@@ -606,7 +606,7 @@ func (a *App) appendBootstrapFilesBudgeted(out *strings.Builder, cfg Config, rem
 		}
 		f, err := openWorkspaceFile(cfg, resolved)
 		if err != nil {
-			appendBounded(&section, fmt.Sprintf("(unavailable: %v)\n", err), remaining)
+			appendBounded(&section, fmt.Sprintf("(unavailable: %v; check the real path under work_root or use a contained relative symlink)\n", err), remaining)
 			continue
 		}
 		fi, statErr := f.Stat()

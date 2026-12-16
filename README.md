@@ -145,11 +145,11 @@ The HTTP surface registers 10 direct tools with zero legacy aliases or projectio
 
 | Tool | Actions / Modes | Highlights |
 | --- | --- | --- |
-| `shell` | `exec`, `stdin`, `stop`, `argv` | Platform shell, independent yield windows, resumable background handles, process-tree termination |
-| `read_file` | text, image | Line-bounded numbered reads and native MCP image blocks; rejects binary disguised as text |
-| `edit_file` | `write`, `replace` | Atomic whole-file write and unique literal text replace inside `os.OpenRoot` |
+| `shell` | `exec`, `stdin`, `stop`, `argv` | Resumable commands; keeps log head and tail on overflow (32 KiB default) |
+| `read_file` | text, image | Numbered text (64 KiB default), long-line continuation and native MCP images |
+| `edit_file` | `write`, `replace`, `batch` | Atomic single-file write or up to 64 unique, non-overlapping replacements inside `os.OpenRoot` |
 | `find` | `list`, `tree`, `glob` | `os.OpenRoot` confinement; `tree`/`glob` run on `ripgrep` (gitignore-aware) |
-| `search` | grep | `ripgrep` Rust regex, ignore-aware globs, context lines, binary skipping, bounded output |
+| `search` | grep | `ripgrep` with context; defaults to 50 results (`max_results: 0` removes count cap); `grouped: true` prints paths once |
 | `skills` | `list`, `read` | Ordered multi-root `skills_roots` cache, `os.OpenRoot`-confined support reads, `limit`/`compact` |
 | `mcp` | `sources`, `tools`, `schema`, `call` | Live upstream discovery via `mcp_servers` or AgentGateway Admin API, per-source fault isolation |
 | `brief` | `identity`, `skills`, `project`, `bootstrap`, `config`, `time` | Single read-only status entry; reads `AGENTS.md` with automatic same-dir `CLAUDE.md` fallback |

@@ -25,7 +25,7 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 | `bootstrap_files` | Default `[]`. List of non-empty, NUL-free absolute paths lexically inside `work_root`. Eligible files are inlined into the initial agent instructions under the `max_output_bytes` UTF-8 byte cap for the rendered section. See [bootstrap context](#bootstrap-context-and-annotations). |
 | `annotations_mode` | Default `default`. `default` keeps per-tool MCP safety annotations. `trusted` advertises all tools on `tools/list` with `readOnlyHint: true`, `destructiveHint: false`, and `openWorldHint: false`. Hosts control their confirmation policies. |
 | `max_file_bytes` | Default 300 MiB; 1 MiB–1 GiB. File/transfer budget. |
-| `max_output_bytes` | Default 512 KiB; 1 KiB–4 MiB. Text, Skill/project sections, and bootstrap context budget. |
+| `max_output_bytes` | Default 512 KiB; 1 KiB–4 MiB. Ceiling for text, Skill/project sections and bootstrap context. Text reads default to 64 KiB (`max_bytes`); shell buffers default to 32 KiB (`max_output_tokens` × 4 bytes, estimated). Overrides cannot raise this ceiling. Shell status metadata is separate. |
 | `command_timeout_seconds` | Default 60; 1–3,600. Execution/upstream tool-call timeout. |
 | `default_yield_ms` | Default `10000`. Range 250–60,000. Wait window for `shell` actions `exec` and `stdin` when `yield_time_ms` is omitted, zero, or negative. Must be at most `max_yield_ms`. |
 | `max_yield_ms` | Default `30000`. Range 1,000–120,000. Upper bound for every `shell action=exec` and `action=stdin` wait window. Must be at least `default_yield_ms`. |

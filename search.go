@@ -576,6 +576,7 @@ type GrepInput struct {
 	IgnoreCase bool   `json:"ignoreCase,omitempty"`
 	Include    string `json:"include,omitempty"`
 	MaxResults int    `json:"maxResults,omitempty"`
+	Grouped    bool   `json:"grouped,omitempty"`
 }
 
 const (
@@ -782,6 +783,7 @@ type grepCollector struct {
 	maxResults  int
 	context     int
 	filesOnly   bool
+	grouped     bool
 	display     string // fixed display name for single-file search
 
 	out     strings.Builder
@@ -822,7 +824,14 @@ func (g *grepCollector) add(line string) bool {
 
 func (g *grepCollector) format(sep string, m *rgMessage) string {
 	text := strings.TrimSuffix(m.Data.Lines.String(), "\n")
-	return g.path + sep + strconv.Itoa(m.Data.LineNumber) + sep + text + "\n"
+	prefix := g.path + sep
+	if g.grouped {
+		prefix = ""
+		if g.pending.Len() == 0 {
+			prefix = g.path + "\n"
+		}
+	}
+	return prefix + strconv.Itoa(m.Data.LineNumber) + sep + text + "\n"
 }
 
 func (g *grepCollector) handle(m *rgMessage) (stop bool) {
@@ -950,7 +959,7 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 	}
 	g := &grepCollector{
 		maxBytes: c.MaxOutputBytes, noteReserve: noteReserve,
-		maxResults: in.MaxResults, context: in.Context, filesOnly: in.FilesOnly,
+		maxResults: in.MaxResults, context: in.Context, filesOnly: in.FilesOnly, grouped: in.Grouped,
 	}
 	if single {
 		g.display = target.name

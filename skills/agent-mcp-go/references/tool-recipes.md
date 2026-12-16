@@ -48,13 +48,19 @@ Notes that matter in practice:
 - A `session_id` belongs to the MCP session. A stateless client that reconnects may not be able to
   resume the same handle; prefer short `yield_time_ms` cycles over assuming continuation.
 - `timeout_seconds` bounds the whole command, not one poll. It is capped by configuration.
-- `max_output_tokens` bounds the returned text only; it does not stop the process writing.
+- `max_output_tokens` on `exec` or `argv` sizes the buffer (4 bytes per token, 32 KiB default). Overflow keeps both ends. For CI, prefer `gh run watch RUN_ID --compact --interval 15 --exit-status >/dev/null` on POSIX, then inspect the conclusion or failed logs, not every refresh.
 - `action=argv` takes `command` plus `args` and performs no shell expansion. Use it
   whenever an argument contains `$`, `*`, spaces or quotes.
 - `shell` (the binary override) applies to `exec` only.
 - When a command yields, truncates, or exits non-zero, the text block ends with a minimal status tail (`[running session_id=…; …]`, `[truncated]`, `[exit_code=N]`) so text-first hosts never miss the handle or exit status.
 
-## `edit_file` — write and unique replace
+## `edit_file` — write, unique replace and batch
+
+```json
+{"mode":"batch","path":"colors.css","edits":[{"old_text":"--fg: black","new_text":"--fg: navy"},{"old_text":"--bg: white","new_text":"--bg: ivory"}]}
+```
+
+All 1–64 edits match the same original file, not each other's output. Missing, ambiguous or overlapping matches abort the batch before publication.
 
 ```json
 {"mode": "replace", "path": "pkg/app.go", "old_text": "func Run() error {\n\treturn nil\n}", "new_text": "func Run() error {\n\treturn runAll()\n}"}
@@ -65,7 +71,7 @@ Notes that matter in practice:
 
 - `mode=replace` takes `path`, non-empty `old_text`, and `new_text` (`""` deletes the match) and rewrites an existing regular file atomically only when `old_text` matches uniquely (zero, multiple, or overlapping matches fail explicitly without modifying the file).
 - `mode=write` is a full atomic replacement: read the current file first, then send the whole new body. `"content": ""` writes an empty file; omitting `content` is an error.
-- Both modes stay confined to `os.Root` and refuse symlink escapes; two agents editing the same repo need separate `git worktree` checkouts.
+- All modes stay confined to `os.Root` and refuse symlink escapes; two agents editing the same repo need separate `git worktree` checkouts.
 
 ## `find` + `search` — bounded inspection
 

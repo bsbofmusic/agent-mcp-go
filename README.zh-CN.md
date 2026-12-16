@@ -145,11 +145,11 @@ HTTP 模式直接注册 10 个原生工具，无遗留别名或中间映射层�
 
 | 工具 | 动作 / 模式 | 核心能力 |
 | --- | --- | --- |
-| `shell` | `exec`、`stdin`、`stop`、`argv` | 原生宿主机 Shell、独立 yield 窗口、可恢复后台会话句柄、进程树强杀 |
-| `read_file` | 文本、图片 | 带行号有界读取与原生 MCP 图片块；自动拦截伪装成文本的二进制文件 |
-| `edit_file` | `write`、`replace` | `os.OpenRoot` 内原子整文件写入与唯一字面量精确替换 |
+| `shell` | `exec`、`stdin`、`stop`、`argv` | 可恢复后台会话，输出超限时保留日志头尾（默认 32 KiB） |
+| `read_file` | 文本、图片 | 带行号分页（默认 64 KiB），支持超长行续读和原生 MCP 图片块 |
+| `edit_file` | `write`、`replace`、`batch` | 在 `os.OpenRoot` 内原子写入单文件，或一次替换最多 64 处唯一且不重叠的原文 |
 | `find` | `list`、`tree`、`glob` | `os.OpenRoot` 沙箱边界；`tree`/`glob` 走原生 `ripgrep`（遵守 `.gitignore`） |
-| `search` | grep | `ripgrep` Rust 正则、忽略规则过滤、上下文行、跳过二进制与输出封顶 |
+| `search` | grep | `ripgrep` 正则与上下文行，默认 50 条；`max_results: 0` 取消条数限制，`grouped: true` 按文件分组 |
 | `skills` | `list`、`read` | 有序多目录 `skills_roots` 缓存、`os.OpenRoot` 附属文件读取与紧凑分页 |
 | `mcp` | `sources`、`tools`、`schema`、`call` | 支持直连 `mcp_servers` 或 AgentGateway 发现、原生结果透传与单源故障隔离 |
 | `brief` | `identity`、`skills`、`project`、`bootstrap`、`config`、`time` | 唯一只读状态入口；优先读 `AGENTS.md`，缺失时自动回退同目录 `CLAUDE.md` |

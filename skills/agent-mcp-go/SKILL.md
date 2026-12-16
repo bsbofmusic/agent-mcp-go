@@ -54,18 +54,21 @@ cover: builds, tests, `git`, long processes.
 `{"action":"stdin","session_id":4821,"chars":"y\n"}` · `{"action":"stop","session_id":4821}`
 `exec` returns a **session handle** when the command outlives `yield_time_ms`; poll it with `stdin`
 (empty `chars` polls), never by re-running the command. `argv` skips shell parsing, so it is the
-safe choice for arguments with spaces or globs. Neither grants privilege.
+safe choice for arguments with spaces or globs. Neither grants privilege. Prefer quiet commands and
+read failed steps on demand. Overflow keeps the head and tail, not a replayable full log.
 
 **`read_file`** — `{"path":"/srv/app/main.go","offset":0,"limit":200}`. No mode: `.png .jpg .jpeg
 .gif .webp .bmp` return an image block, everything else numbered text. Binary content (a NUL byte
 or mostly control characters near the start) is refused with an error; fetch such a file with
-`file_transfer`. `offset` is zero-based, text only.
+`file_transfer`. `offset` is zero-based, text only. Follow the returned cursor, including
+`byte_offset` for split lines, rather than skipping to the next line.
 
 **`edit_file`** — `{"mode":"write","path":"…","content":"…"}` replaces one file atomically and takes
 **complete** content, not a fragment; `"content":""` writes an empty file, while omitting `content`
 is an error. `{"mode":"replace","path":"…","old_text":"…","new_text":"…"}` swaps one unique literal
 match inside an existing file atomically (0 or >1 matches fail explicitly; `"new_text":""` deletes
-the match). Both modes stay strictly inside `os.Root` and refuse symlink escapes.
+the match). For several changes use `mode=batch` with `edits` of `old_text`/`new_text` pairs.
+Each must match uniquely in the original without overlap. All modes stay inside `os.Root`.
 
 **`find`** — locate files without a shell. `{"mode":"list","path":"/srv/app"}` ·
 `{"mode":"tree","path":"…","depth":3}` · `{"mode":"glob","pattern":"**/*.go","path":"…"}`. `list`
@@ -77,7 +80,7 @@ pattern is an error, never an empty result.
 **`search`** — regex over contents. `{"pattern":"func main","include":"*.go","context":2,
 "max_results":50}`; also `files_only`, `ignore_case`, `path`. Runs on ripgrep (Rust regex syntax);
 skips binary and ignored files, and an invalid regex is an error. Paths in the output are relative to
-`path`. Prefer it over `grep` in a shell call.
+`path`. Use `grouped:true` for repeated paths. Default 50 results; `max_results:0` removes the count cap.
 
 **`skills`** — search and read the catalogue. `{"action":"list","search":"release","limit":10,
 "compact":true}` · `{"action":"read","name":"some-skill","resource":"SKILL.md","max_lines":200}`.

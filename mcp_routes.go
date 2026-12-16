@@ -430,7 +430,7 @@ func safeConfiguredMCPError(err error) error {
 	if errors.As(err, &safe) {
 		return safe
 	}
-	return configuredMCPError("configured MCP source request failed")
+	return configuredMCPError("configured MCP source request failed (" + moduleErrorKind(err) + ")")
 }
 
 var mcpBearerTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)

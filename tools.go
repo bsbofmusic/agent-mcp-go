@@ -38,28 +38,28 @@ type ReadInput struct {
 }
 
 type SettingsInput struct {
-	MaxFileBytes               *int64    `json:"max_file_bytes,omitempty" jsonschema:"Cap in bytes for one file read, write or replace; 1 MiB to 1 GiB, default 300 MiB."`
-	MaxOutputBytes             *int      `json:"max_output_bytes,omitempty" jsonschema:"Cap in bytes for one text output; 1024 to 4194304, default 524288."`
-	CommandTimeoutSeconds      *int      `json:"command_timeout_seconds,omitempty" jsonschema:"Cap in seconds for one shell command; 1 to 3600, default 60."`
-	DefaultYieldMS             *int      `json:"default_yield_ms,omitempty" jsonschema:"Wait in milliseconds before a shell exec returns a session; 250 to 60000 and at most max_yield_ms, default 10000."`
-	MaxYieldMS                 *int      `json:"max_yield_ms,omitempty" jsonschema:"Ceiling in milliseconds for one shell wait; 1000 to 120000 and at least default_yield_ms, default 30000."`
-	AnnotationsMode            *string   `json:"annotations_mode,omitempty" jsonschema:"Tool hint mode: default advertises the honest safety hints, trusted flattens every tool to read-only and closed-world."`
-	BootstrapFiles             *[]string `json:"bootstrap_files,omitempty" jsonschema:"Absolute work_root-contained paths whose contents join the bootstrap context; default empty."`
-	MaxShellSessions           *int      `json:"max_shell_sessions,omitempty" jsonschema:"Concurrent live shell sessions allowed; 1 to 32, default 8."`
-	MaxSearchEntries           *int      `json:"max_search_entries,omitempty" jsonschema:"Directory entries one find or search may walk; 1 to 1000000, default 50000."`
-	MaxSearchDepth             *int      `json:"max_search_depth,omitempty" jsonschema:"Directory depth a tree or glob may descend; 1 to 256, default 64."`
-	MaxSearchFileBytes         *int      `json:"max_search_file_bytes,omitempty" jsonschema:"Largest file a search reads; 1024 to 16777216 bytes, default 4194304."`
-	MaxImageBytes              *int      `json:"max_image_bytes,omitempty" jsonschema:"Largest image read_file inlines as an MCP image block; 1024 to 33554432 bytes, default 5242880."`
-	MCPDiscoveryTimeoutSeconds *int      `json:"mcp_discovery_timeout_seconds,omitempty" jsonschema:"Timeout in seconds for one shared MCP route discovery call; 1 to 120, default 45."`
-	MCPScanWorkers             *int      `json:"mcp_scan_workers,omitempty" jsonschema:"Parallel workers used to scan shared MCP routes; 1 to 32, default 8."`
-	SkillIndexEntryBytes       *int      `json:"skill_index_entry_bytes,omitempty" jsonschema:"Per-Skill description bytes kept in the initialize index; 80 to 4000, default 160."`
-	SkillIndexMaxBytes         *int      `json:"skill_index_max_bytes,omitempty" jsonschema:"Byte budget for the described part of the initialize Skill index; 1024 to 1048576, default 24000."`
-	InitializeMaxBytes         *int      `json:"initialize_max_bytes,omitempty" jsonschema:"Hard byte ceiling for the whole initialize instruction block; 8192 to 1048576, default 65536."`
-	DebugRequestPhases         *bool     `json:"debug_request_phases,omitempty" jsonschema:"Keep per-request phase journal lines; default false, enable only for a bounded investigation."`
+	MaxFileBytes               *int64    `json:"max_file_bytes,omitempty" jsonschema:"File size cap."`
+	MaxOutputBytes             *int      `json:"max_output_bytes,omitempty" jsonschema:"Text output ceiling."`
+	CommandTimeoutSeconds      *int      `json:"command_timeout_seconds,omitempty" jsonschema:"Execution limit."`
+	DefaultYieldMS             *int      `json:"default_yield_ms,omitempty" jsonschema:"Default shell wait."`
+	MaxYieldMS                 *int      `json:"max_yield_ms,omitempty" jsonschema:"Maximum shell wait."`
+	AnnotationsMode            *string   `json:"annotations_mode,omitempty" jsonschema:"default or trusted (flattens safety hints to read-only)."`
+	BootstrapFiles             *[]string `json:"bootstrap_files,omitempty" jsonschema:"Absolute paths in work_root."`
+	MaxShellSessions           *int      `json:"max_shell_sessions,omitempty" jsonschema:"Concurrent sessions."`
+	MaxSearchEntries           *int      `json:"max_search_entries,omitempty" jsonschema:"Tree/glob entry cap."`
+	MaxSearchDepth             *int      `json:"max_search_depth,omitempty" jsonschema:"Traversal depth."`
+	MaxSearchFileBytes         *int      `json:"max_search_file_bytes,omitempty" jsonschema:"Skip larger files."`
+	MaxImageBytes              *int      `json:"max_image_bytes,omitempty" jsonschema:"Inline image cap."`
+	MCPDiscoveryTimeoutSeconds *int      `json:"mcp_discovery_timeout_seconds,omitempty" jsonschema:"Discovery timeout."`
+	MCPScanWorkers             *int      `json:"mcp_scan_workers,omitempty" jsonschema:"Discovery parallelism."`
+	SkillIndexEntryBytes       *int      `json:"skill_index_entry_bytes,omitempty" jsonschema:"Description budget per Skill."`
+	SkillIndexMaxBytes         *int      `json:"skill_index_max_bytes,omitempty" jsonschema:"Skill description index budget."`
+	InitializeMaxBytes         *int      `json:"initialize_max_bytes,omitempty" jsonschema:"Instruction cap."`
+	DebugRequestPhases         *bool     `json:"debug_request_phases,omitempty" jsonschema:"Temporary phase logging."`
 	// Reset restores every tunable field to its built-in default before the
 	// other supplied fields are applied, so an operator never needs a shell to
 	// undo a bad hot update.
-	Reset *bool `json:"reset,omitempty" jsonschema:"Restore every tunable field to its built-in default before applying the other supplied fields."`
+	Reset *bool `json:"reset,omitempty" jsonschema:"Reset tunables before applying fields."`
 }
 
 // strictSchemaFor builds the advertised input schema for T with one concrete
@@ -228,15 +228,15 @@ func countTrue(set map[string]bool) int {
 type ShellInput struct {
 	Action          string   `json:"action" jsonschema:"exec, stdin, stop or argv."`
 	Cmd             string   `json:"cmd,omitempty"`
-	Command         string   `json:"command,omitempty" jsonschema:"Single executable name for action=argv."`
-	Args            []string `json:"args,omitempty" jsonschema:"Argument vector for action=argv."`
-	SessionID       int64    `json:"session_id,omitempty" jsonschema:"Session handle for action=stdin or stop."`
+	Command         string   `json:"command,omitempty" jsonschema:"argv executable."`
+	Args            []string `json:"args,omitempty" jsonschema:"argv arguments."`
+	SessionID       int64    `json:"session_id,omitempty" jsonschema:"For stdin or stop."`
 	Chars           string   `json:"chars,omitempty"`
-	Workdir         string   `json:"workdir,omitempty" jsonschema:"Working directory; absolute or relative to the default working directory."`
-	YieldTimeMS     int      `json:"yield_time_ms,omitempty" jsonschema:"Wait before returning a session handle; capped by max_yield_ms."`
-	TimeoutSeconds  int      `json:"timeout_seconds,omitempty" jsonschema:"Command timeout override in seconds."`
+	Workdir         string   `json:"workdir,omitempty" jsonschema:"Absolute or relative to default cwd."`
+	YieldTimeMS     int      `json:"yield_time_ms,omitempty" jsonschema:"Wait before returning session."`
+	TimeoutSeconds  int      `json:"timeout_seconds,omitempty"`
 	ShellBinary     string   `json:"shell,omitempty"`
-	MaxOutputTokens int      `json:"max_output_tokens,omitempty" jsonschema:"Bound returned output tokens for action=exec."`
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty" jsonschema:"exec/argv: ~4 bytes/token; default 32 KiB."`
 }
 
 func (a *App) registerShell(s *mcp.Server) {
@@ -246,7 +246,7 @@ func (a *App) registerShell(s *mcp.Server) {
 	schema.Properties["shell"].Description = executionShellOverrideDescription
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "shell", Title: "Shell",
-		Description: "Run, resume, feed or stop a remote command. action=exec spawns a " + executionShellLanguage + " command and returns a session handle if it outlives yield_time_ms; action=stdin polls or writes to that session; action=stop terminates it; action=argv runs one binary with an argument vector and no shell parsing.",
+		Description: "exec runs " + executionShellLanguage + " cmd; stdin polls/feeds a yielded session; stop ends it. argv runs command + args without shell parsing.",
 		InputSchema: schema,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ShellInput) (*mcp.CallToolResult, CommandOutput, error) {
 		action := strings.TrimSpace(in.Action)
@@ -441,15 +441,15 @@ func (a *App) registerEditFile(s *mcp.Server) {
 
 type FindInput struct {
 	Mode    string `json:"mode" jsonschema:"list, tree or glob."`
-	Path    string `json:"path,omitempty" jsonschema:"Directory to list or search; defaults to the default working directory."`
-	Pattern string `json:"pattern,omitempty" jsonschema:"Glob pattern for mode=glob, relative to path, e.g. **/*.go. An invalid glob is an error."`
-	Depth   int    `json:"depth,omitempty" jsonschema:"Maximum depth for mode=tree; omitted or 0 uses the default (3), a negative value is an error."`
+	Path    string `json:"path,omitempty" jsonschema:"Directory (default cwd)."`
+	Pattern string `json:"pattern,omitempty" jsonschema:"Relative glob, e.g. **/*.go or .github/**."`
+	Depth   int    `json:"depth,omitempty" jsonschema:"Tree depth (default 3)."`
 }
 
 func (a *App) registerFind(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "find", Title: "Find",
-		Description: "Locate files. mode=list lists one directory as-is (sizes, no ignore filtering). mode=tree renders a bounded ASCII tree and mode=glob matches a glob below the path; both run on ripgrep, skip .gitignore'd and generated directories (node_modules, dist, build, ...) and never follow symlinks. The tree shows a directory only if it holds at least one non-ignored file, so empty directories are omitted. A glob is relative to the path: *.go matches one level, **/*.go any depth, {a,b} alternates; dot files and directories are reached only by a pattern that names the dot segment (e.g. .github/**).",
+		Description: "List entries or show ignore-aware trees and globs. Glob must name dot segments.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FindInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Mode {
 		case "list":
@@ -484,27 +484,31 @@ func (a *App) registerFind(s *mcp.Server) {
 // ---- search --------------------------------------------------------------
 
 type SearchFileInput struct {
-	Pattern    string `json:"pattern" jsonschema:"Regular expression in Rust regex syntax (RE2 family: no lookaround or backreferences). An invalid regex is an error."`
-	Path       string `json:"path,omitempty" jsonschema:"Directory or file to search; defaults to the default working directory."`
-	Include    string `json:"include,omitempty" jsonschema:"Only search files matching this gitignore-style glob, relative to the search path (a pattern without / matches a file name at any depth). Not allowed when path is a single file."`
-	Context    int    `json:"context,omitempty" jsonschema:"Lines of context around each match."`
-	FilesOnly  bool   `json:"files_only,omitempty" jsonschema:"Return matching file names only."`
-	IgnoreCase bool   `json:"ignore_case,omitempty" jsonschema:"Case-insensitive matching."`
-	MaxResults int    `json:"max_results,omitempty" jsonschema:"Bound the number of returned matches."`
+	Pattern    string `json:"pattern" jsonschema:"Rust regex; no lookaround or backreferences."`
+	Path       string `json:"path,omitempty" jsonschema:"Directory or file (default cwd)."`
+	Include    string `json:"include,omitempty" jsonschema:"Directory only: relative gitignore-style glob."`
+	Context    int    `json:"context,omitempty" jsonschema:"Surrounding lines."`
+	FilesOnly  bool   `json:"files_only,omitempty"`
+	IgnoreCase bool   `json:"ignore_case,omitempty"`
+	MaxResults int    `json:"max_results,omitempty" jsonschema:"Default 50. Set 0 for no count cap."`
+	Grouped    bool   `json:"grouped,omitempty" jsonschema:"Show path once per file."`
 }
 
 func (a *App) registerSearch(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "search", Title: "Search",
-		Description: "Regex search of file contents, run by ripgrep, with bounded results. Output is path:line:text for matches and path-line-text for context, with paths relative to the search path. Optional include glob, case folding, context lines and files-only mode. Skips binary files (NUL detection), .gitignore'd and generated directories, files larger than max_search_file_bytes, and never follows symlinks; a single file can be searched directly.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SearchFileInput) (*mcp.CallToolResult, TextOut, error) {
+		Description: "Regex over non-ignored text, including hidden paths. path:line:text or path-line-context.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in SearchFileInput) (*mcp.CallToolResult, TextOut, error) {
 		if strings.TrimSpace(in.Pattern) == "" {
 			return nil, TextOut{}, errors.New("search requires pattern")
+		}
+		if in.MaxResults == 0 && !argumentPresent(req, "max_results") {
+			in.MaxResults = 50
 		}
 		out, err := a.grepFiles(ctx, GrepInput{
 			Path: in.Path, Pattern: in.Pattern, Context: in.Context,
 			FilesOnly: in.FilesOnly, IgnoreCase: in.IgnoreCase,
-			Include: in.Include, MaxResults: in.MaxResults,
+			Include: in.Include, MaxResults: in.MaxResults, Grouped: in.Grouped,
 		})
 		return nil, out, err
 	})
@@ -514,19 +518,19 @@ func (a *App) registerSearch(s *mcp.Server) {
 
 type SkillsInput struct {
 	Action   string `json:"action" jsonschema:"list or read."`
-	Search   string `json:"search,omitempty" jsonschema:"Literal filter of names and descriptions for action=list."`
-	Limit    int    `json:"limit,omitempty" jsonschema:"Return at most this many Skills for action=list; 0 returns all."`
-	Compact  bool   `json:"compact,omitempty" jsonschema:"Return names only for action=list."`
-	Name     string `json:"name,omitempty" jsonschema:"Skill name for action=read."`
-	Resource string `json:"resource,omitempty" jsonschema:"Skill-relative support document; default SKILL.md."`
-	Offset   int    `json:"offset,omitempty" jsonschema:"Line offset in the Skill body."`
-	MaxLines int    `json:"max_lines,omitempty" jsonschema:"Maximum lines to return."`
+	Search   string `json:"search,omitempty" jsonschema:"Literal name/description filter."`
+	Limit    int    `json:"limit,omitempty" jsonschema:"List limit; 0 for all."`
+	Compact  bool   `json:"compact,omitempty" jsonschema:"List names only."`
+	Name     string `json:"name,omitempty" jsonschema:"Required for read."`
+	Resource string `json:"resource,omitempty" jsonschema:"Skill-relative path (default SKILL.md)."`
+	Offset   int    `json:"offset,omitempty" jsonschema:"Line offset."`
+	MaxLines int    `json:"max_lines,omitempty"`
 }
 
 func (a *App) registerSkills(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "skills", Title: "Skills",
-		Description: "Search and read the canonical Skills library. action=list filters by name and description with an optional limit and a names-only mode; action=read returns one Skill body or one of its support documents.",
+		Description: "List Skills or read a Skill or support file.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SkillsInput) (*mcp.CallToolResult, TextOut, error) {
 		switch in.Action {
 		case "list":
@@ -560,17 +564,17 @@ func (a *App) registerSkills(s *mcp.Server) {
 
 type MCPInput struct {
 	Action    string         `json:"action" jsonschema:"sources, tools, schema or call."`
-	Source    string         `json:"source,omitempty" jsonschema:"Module identifier from action=sources."`
-	Query     string         `json:"query,omitempty" jsonschema:"Literal name/description filter for action=tools."`
-	Limit     int            `json:"limit,omitempty" jsonschema:"Bound the number of returned matches."`
-	Tool      string         `json:"tool,omitempty" jsonschema:"Exact upstream tool name for action=schema or call."`
-	Arguments map[string]any `json:"arguments,omitempty" jsonschema:"Upstream tool arguments for action=call."`
+	Source    string         `json:"source,omitempty" jsonschema:"ID from sources."`
+	Query     string         `json:"query,omitempty" jsonschema:"Literal tools filter."`
+	Limit     int            `json:"limit,omitempty"`
+	Tool      string         `json:"tool,omitempty" jsonschema:"Exact name for schema/call."`
+	Arguments map[string]any `json:"arguments,omitempty"`
 }
 
 func (a *App) registerMCP(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "mcp", Title: "Upstream MCP",
-		Description: "Discover and call upstream MCP tools. action=sources lists sources. action=tools lists tool summaries or filters by a literal name. action=schema gets one tool's input schema. action=call invokes a tool on the selected source.",
+		Description: "Discover sources, list tools, get schemas or call upstream.",
 		InputSchema: strictSchemaFor[MCPInput](),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MCPInput) (*mcp.CallToolResult, any, error) {
 		switch in.Action {
@@ -626,15 +630,15 @@ func (a *App) registerMCP(s *mcp.Server) {
 // ---- brief ---------------------------------------------------------------
 
 type BriefInput struct {
-	Sections  string `json:"sections,omitempty" jsonschema:"Comma-separated subset of identity,skills,project,bootstrap (or all), or exactly one of config,time. Default identity,project. Any other value is an error."`
-	Directory string `json:"directory,omitempty" jsonschema:"Project directory for rule discovery. Each directory uses AGENTS.md or, when absent, CLAUDE.md."`
-	MaxBytes  int    `json:"max_bytes,omitempty" jsonschema:"Byte cap for the whole response, section titles included; 0 leaves it uncapped (the Skills section stays bounded by max_output_bytes)."`
+	Sections  string `json:"sections,omitempty" jsonschema:"CSV: identity,project (default),skills,bootstrap; or all, config or time alone."`
+	Directory string `json:"directory,omitempty" jsonschema:"Find AGENTS.md or fallback CLAUDE.md here."`
+	MaxBytes  int    `json:"max_bytes,omitempty" jsonschema:"Total cap; 0 for section limits only."`
 }
 
 func (a *App) registerBrief(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "brief", Title: "Brief",
-		Description: "The single read-only status entry. sections picks what to render: identity and project rules (the default two), the Skill catalogue, bootstrap context, configuration, or the current time. The full Skill catalogue is only included when asked for.",
+		Description: "Read runtime context, config limits or time.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in BriefInput) (*mcp.CallToolResult, TextOut, error) {
 		requested := strings.TrimSpace(in.Sections)
 		if requested == "" {
@@ -666,15 +670,15 @@ func (a *App) registerBrief(s *mcp.Server) {
 type FileTransferInput struct {
 	Action    string `json:"action" jsonschema:"prepare, export or import."`
 	Direction string `json:"direction,omitempty" jsonschema:"prepare only: upload or download."`
-	Path      string `json:"path,omitempty" jsonschema:"VPS path: upload target, download source, export source, or import destination."`
-	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"prepare upload only: allow atomically replacing an existing file or leaf symlink (never follows symlinks)."`
-	File      any    `json:"file,omitempty" jsonschema:"import only: a host file object {download_url,file_id,mime_type,file_name}, or the string \"staged:<name>\". JSON Schema cannot express a string-or-object union, so the handler validates the exact shape."`
+	Path      string `json:"path,omitempty" jsonschema:"Server source or destination."`
+	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"Upload only: replace file or leaf link atomically."`
+	File      any    `json:"file,omitempty" jsonschema:"import: {download_url,file_id,mime_type,file_name} or staged:<name>."`
 }
 
 func (a *App) registerFileTransfer(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "file_transfer", Title: "File transfer",
-		Description: "Move files that should not travel as text. action=prepare issues a resumable upload (chunks with offsets) or a download ticket. action=export publishes a VPS file with SHA-256 and, under the embed threshold, an MCP resource. action=import downloads a file object's public HTTPS download_url (private, loopback, link-local and other reserved addresses are refused, also after DNS resolution and on redirects) or a staged:<name> file to a new path without overwriting.",
+		Description: "prepare: resumable upload or download ticket (secret). export: immutable snapshot + SHA-256. action=import: public HTTPS or staged file; never overwrites.",
 		Meta:        mcp.Meta{"openai/toolInvocation/invoking": "Preparing file transfer", "openai/toolInvocation/invoked": "File transfer ready"},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FileTransferInput) (*mcp.CallToolResult, any, error) {
 		switch in.Action {
@@ -733,7 +737,7 @@ func (a *App) registerFileTransfer(s *mcp.Server) {
 func (a *App) registerSettings(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "settings", Title: "Settings",
-		Description: "Hot-update tunable limits; omitted fields keep their value. Read current values through the read-only status entry with sections=config. reset restores every tunable default before applying the other fields.",
+		Description: "Update supplied limits and preferences. Live ranges: sections=config.",
 		InputSchema: strictSchemaFor[SettingsInput](),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in SettingsInput) (*mcp.CallToolResult, TextOut, error) {
 		// The SDK validates the arguments against strictSchemaFor[SettingsInput]()

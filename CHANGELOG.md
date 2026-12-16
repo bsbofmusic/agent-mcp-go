@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.4.0
+
+- `edit_file(mode=batch)` validates 1–64 disjoint, unique literal edits against the original file and publishes one atomic replacement. A failed match leaves the file unchanged.
+- `read_file` defaults to 64 KiB of text, reports file size on partial reads and supports `byte_offset` continuation within long lines. Use `max_bytes` for a larger page.
+- `shell` keeps both ends of overflowing output (32 KiB by default). Set `max_output_tokens` on `exec` or `argv` to change the buffer size. Save full logs at the source when every byte matters.
+- `search` now defaults to 50 matching lines (files for `files_only`); pass `max_results: 0` for the previous count behavior. `grouped: true` prints each path once. Existing time and byte limits remain.
+- Shorter tool descriptions point to `brief(sections=config)` for live settings. Bootstrap failures include path guidance; configured MCP errors distinguish cancellations and timeouts without forwarding private upstream details.
+
 ## 4.3.0
 
 - **Bootstrap-first `initialize` instructions (`agent_instructions.go`):** Removed the hardcoded 2,352-character `nativeAgentBrief` boilerplate and reordered `initialize` output to `Bootstrap context` (`bootstrap_files`, e.g. `AGENTS.md`) → `Environment` → `Project instructions` → `Available Skills`. Concise operator rules and host environment now fit cleanly inside Gemini Web's exact 2,048-character `initialize.instructions` truncation cap without dropping core directives.
