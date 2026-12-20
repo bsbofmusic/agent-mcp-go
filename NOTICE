@@ -1,6 +1,6 @@
 AMG — Agent MCP Go
 
-Original Go code is distributed under the MIT License; see LICENSE.
+Original Go code is distributed under the MIT + NO CLAUDE License (MITNC-1.0); see LICENSE.
 
 Adapted execution/patch compatibility work includes material from Codex Free
 v1.9.1:

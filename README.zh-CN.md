@@ -6,7 +6,7 @@
     <a href="https://github.com/bsbofmusic/agent-mcp-go/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bsbofmusic/agent-mcp-go/ci.yml?branch=main&style=flat-square&label=CI" alt="CI 状态"></a>
     <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/bsbofmusic/agent-mcp-go?style=flat-square&color=0F172A" alt="Go 版本"></a>
     <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-1E293B?style=flat-square" alt="支持平台">
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/bsbofmusic/agent-mcp-go?style=flat-square&color=16A34A" alt="MIT 许可证"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg?style=flat-square" alt="MIT + NO CLAUDE 许可证 (MITNC-1.0)"></a>
   </p>
   <p>
     <a href="README.md">English</a> · <strong>简体中文</strong>
@@ -234,4 +234,4 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ## 文档导航与许可证
 
 - [配置参考](docs/configuration.md) · [客户端与生态接入](docs/integrations.md) · [安全模型](docs/security.md) · [安全策略](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [变更日志](CHANGELOG.md)
-- 基于 [MIT 许可证](LICENSE) 开源。补丁语法与工作空间工具语义参考了 [Codex Free](https://github.com/hypnguyen1209/codex-free)（MIT 许可），详见 [NOTICE](NOTICE)。
+- 基于 [MIT + NO CLAUDE 许可证 (MITNC-1.0)](LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）发布。补丁语法与工作空间工具语义参考了 [Codex Free](https://github.com/hypnguyen1209/codex-free)（MIT 许可），详见 [NOTICE](NOTICE)。

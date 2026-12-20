@@ -6,7 +6,7 @@
     <a href="https://github.com/bsbofmusic/agent-mcp-go/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bsbofmusic/agent-mcp-go/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
     <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/bsbofmusic/agent-mcp-go?style=flat-square&color=0F172A" alt="Go Version"></a>
     <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-1E293B?style=flat-square" alt="Platforms">
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/bsbofmusic/agent-mcp-go?style=flat-square&color=16A34A" alt="MIT License"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg?style=flat-square" alt="MIT + NO CLAUDE License (MITNC-1.0)"></a>
   </p>
   <p>
     <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
@@ -234,4 +234,4 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ## Documentation & License
 
 - [Configuration reference](docs/configuration.md) · [Client & ecosystem integrations](docs/integrations.md) · [Security model](docs/security.md) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
-- Released under the [MIT License](LICENSE). Patch grammar and workspace tool semantics draw inspiration from [Codex Free](https://github.com/hypnguyen1209/codex-free) (MIT); see [NOTICE](NOTICE).
+- Released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`). Patch grammar and workspace tool semantics draw inspiration from [Codex Free](https://github.com/hypnguyen1209/codex-free) (MIT); see [NOTICE](NOTICE).
