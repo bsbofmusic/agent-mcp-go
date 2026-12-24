@@ -38,7 +38,7 @@ Each client has its own process and Shell sessions. stdin/stdout carry MCP, and 
 | `/mcp/stateless` | Stateless Streamable HTTP for clients that do not retain the session header. Uses JSON responses; standalone GET/SSE is unsupported. |
 | `/healthz` | Unauthenticated GET, body `ok\n`. Indicates HTTP availability only. |
 | `/transfer/…` | Short-lived capability URLs created by authenticated tools for file movement. |
-| `/.well-known/oauth-protected-resource` | OAuth protected resource metadata (RFC 9728); the `/mcp` and `/mcp/stateless` variants name the same resource. |
+| `/.well-known/oauth-protected-resource` | OAuth protected resource metadata (RFC 9728). The base path and its `/mcp` variant advertise `<public_url>/mcp` as `resource`. The `/mcp/stateless` variant advertises `<public_url>/mcp/stateless`. |
 | `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration` | Authorization server metadata (RFC 8414) and OIDC discovery, whichever a hosted client probes. |
 | `/oauth/authorize` | Owner consent page; issues a single-use authorization code bound to the client and PKCE challenge. |
 | `/oauth/token` | Authorization-code + PKCE exchange and refresh-token grant. |
@@ -118,7 +118,7 @@ Use the [HTTPS and OAuth setup below](#gemini-web-and-oauth-clients) with `/mcp/
 
 ## Gemini Web and OAuth clients
 
-Hosted clients such as Google Gemini Web Connected Apps and Claude Web sign in through a browser and cannot attach a static `Authorization` header. AMG ships an OAuth 2.1 authorization server as an optional entry point for these hosts: it is disabled by default, and every field is documented in [configuration](configuration.md#oauth-authorization-server). *(Note: active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued.)*
+Google Gemini Web Connected Apps and other clients that use browser sign-in can connect through AMG's optional OAuth 2.1 authorization server. It is disabled by default. See [configuration](configuration.md#oauth-authorization-server) for the available settings. [Claude remote MCP connectors](#claude-remote-mcp-connectors) that offer **API key** can also send a static `Authorization` header. Active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued.
 
 Point `public_url` at a stable HTTPS origin first, then enable OAuth and restart:
 
@@ -198,7 +198,11 @@ Some hosts require pre-provisioned credentials, including the Gemini client ID a
 
 The consent page shows the client name, client ID, callback, and scopes. Approval requires the owner Bearer token as the authorization password; on success AMG returns a 303 redirect to the callback with a single-use authorization code valid for five minutes, bound to the client, `redirect_uri`, and PKCE `code_verifier`.
 
-Both token lifetimes come from `access_token_ttl_seconds` and `refresh_token_ttl_days`, and both default to `0`, which means the server never expires the token: the stored record carries no deadline, the sweep keeps it, and the token stays valid for the life of the state file. Set a positive value when a bounded lifetime is wanted (60–31,536,000 seconds, 1–365 days). The token response still advertises `expires_in: 31536000` when the TTL is `0`, because some MCP clients refuse a response without that field and invent a short lifetime of their own; the number is a client-side hint only and the server never enforces it. Refresh tokens do not rotate and can mint access tokens repeatedly, so a hosted client that refreshes on its own schedule never loses access. Tokens already issued keep the absolute expiry they were minted with, so changing the setting or upgrading never invalidates a live connection. The identity is recorded as `oauth:<client_id>`, so a stateful `Mcp-Session-Id` stays valid across a refresh; a different token gets 403 session user mismatch. Revoking a refresh token also revokes the access tokens it issued. Deleting `<state_dir>/oauth/state.json` while the service is stopped clears all grants and dynamic clients.
+Both token lifetimes default to `0` (no server-side expiry). Set `access_token_ttl_seconds` to 60–31,536,000 for a fixed access-token lifetime. At `0`, the response advertises `expires_in: 31536000` as a compatibility hint for clients that require the field.
+
+Each successful refresh issues a new access token and keeps the same refresh token. AMG replaces the refresh token's deadline with the current `refresh_token_ttl_days` (1–365 days from the refresh, or `0` to clear the deadline). Restarting with new settings leaves stored deadlines unchanged until a refresh. Existing access tokens keep their original deadlines.
+
+The identity is `oauth:<client_id>`, so the same client's stateful `Mcp-Session-Id` stays valid across a refresh. A different client gets a 403 session user mismatch. Revoking a refresh token also revokes the access tokens it issued. Deleting `<state_dir>/oauth/state.json` while the service is stopped clears all grants and dynamic clients.
 
 ### Tool descriptions and naming rules
 

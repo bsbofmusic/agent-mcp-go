@@ -28,6 +28,7 @@ SCOOP_MANIFEST = "agent-mcp-go.json"
 FILES = (
     "README.md",
     "README.zh-CN.md",
+    "assets/amg-hero.webp",
     "assets/amg-open-architecture.svg",
     "LICENSE",
     "NOTICE",

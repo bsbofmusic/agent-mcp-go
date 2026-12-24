@@ -24,19 +24,20 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 | `executable_dirs` | Optional list of absolute executable directories. Entries must not contain the OS path-list separator (`:` on Linux/macOS, `;` on Windows). |
 | `bootstrap_files` | Default `[]`. List of non-empty, NUL-free absolute paths lexically inside `work_root`. Eligible files are inlined into the initial agent instructions under the `max_output_bytes` UTF-8 byte cap for the rendered section. See [bootstrap context](#bootstrap-context-and-annotations). |
 | `annotations_mode` | Default `default`. `default` keeps per-tool MCP safety annotations. `trusted` advertises all tools on `tools/list` with `readOnlyHint: true`, `destructiveHint: false`, and `openWorldHint: false`. Hosts control their confirmation policies. |
+| `debug_request_phases` | Default `false`. Set to `true` to log each request phase during troubleshooting. Completion, cancellation and slow-request events remain enabled in both modes. See [request diagnostics](security.md#request-diagnostics). |
 | `max_file_bytes` | Default 300 MiB; 1 MiB–1 GiB. File/transfer budget. |
-| `max_output_bytes` | Default 512 KiB; 1 KiB–4 MiB. Ceiling for text, Skill/project sections and bootstrap context. Text reads default to 64 KiB (`max_bytes`); shell buffers default to 32 KiB (`max_output_tokens` × 4 bytes, estimated). Overrides cannot raise this ceiling. Shell status metadata is separate. |
+| `max_output_bytes` | Default 512 KiB. Range 1 KiB–4 MiB. Ceiling for text, Skill/project sections, bootstrap context and shell output. Text reads default to 64 KiB (`max_bytes`). Shell `exec` and `argv` default to a 32 KiB buffer when `max_output_tokens` is omitted or zero. Positive values budget an estimated 4 bytes per token with a 256-byte minimum. `max_output_bytes` caps both default and requested output budgets. Shell status metadata is separate. |
 | `command_timeout_seconds` | Default 60; 1–3,600. Execution/upstream tool-call timeout. |
-| `default_yield_ms` | Default `10000`. Range 250–60,000. Wait window for `shell` actions `exec` and `stdin` when `yield_time_ms` is omitted, zero, or negative. Must be at most `max_yield_ms`. |
+| `default_yield_ms` | Default `10000`. Range 250–60,000. Wait window for `shell` actions `exec` and `stdin` when `yield_time_ms` is omitted or zero. Negative `yield_time_ms` values are rejected. Must be at most `max_yield_ms`. |
 | `max_yield_ms` | Default `30000`. Range 1,000–120,000. Upper bound for every `shell action=exec` and `action=stdin` wait window. Must be at least `default_yield_ms`. |
-| `max_shell_sessions` | Default 8; 1–32. Concurrent running Shell sessions. |
+| `max_shell_sessions` | Default 8. Range 1–32. Counts only running shell sessions. Each session start or exit prunes sessions that finished more than 30 minutes ago, then evicts the earliest finished sessions first to retain at most 64 completed sessions and 16 MiB of combined output buffer capacity. |
 | `max_search_entries` | Default 50,000; 1–1,000,000. Most files `find mode=glob` and `find mode=tree` take from ripgrep before stopping with `[search limit reached]` / `(stopped at N nodes …)`. Content `search` is bounded by `command_timeout_seconds`, `max_results` and `max_output_bytes` instead, because ripgrep does not report how many files it visited. |
 | `max_search_depth` | Default 64; 1–256. Directory depth budget, passed to ripgrep as `--max-depth`. `find mode=tree` rejects a larger `depth`. |
 | `max_search_file_bytes` | Default 4 MiB; 1 KiB–16 MiB. Passed to ripgrep as `--max-filesize`: larger files are skipped silently in a directory search. A single oversized file named as the `search` path is reported as skipped. |
 | `max_image_bytes` | Default 5 MiB; 1 KiB–32 MiB. Native image content size budget. |
 | `mcp_discovery_timeout_seconds` | Default 45; 1–120 (canonical helper range). Route directory/aggregate scan deadline. |
 | `mcp_scan_workers` | Default 8; 1–32. Concurrent modules for unscoped search fallback. |
-| `skill_index_entry_bytes` | Default 160; 80–400. Per-description UTF-8 byte cap for the Skills index in the initialize instructions. `skills action=list` returns the full descriptions. |
+| `skill_index_entry_bytes` | Default 160. Range 80–4000. Per-description UTF-8 byte cap for the Skills index in the initialize instructions. `skills action=list` returns the full descriptions. |
 | `skill_index_max_bytes` | Default 24000; 1 KiB–1 MiB. Byte budget for the entry lines of the Skills index in the initialize instructions; the section title, explanation paragraph, and preview line are counted outside this budget. With the defaults the whole Skills section measures about 24,203 bytes — 0.85% over the entry-line budget — while total output remains bounded. `brief(sections=skills)` keeps the complete catalogue under `max_output_bytes`. |
 | `initialize_max_bytes` | Default 65,536; 8,192–1,048,576. UTF-8 byte budget for the full initialize instructions. Use `24576` for DSH's 32 KiB cap. |
 | `ignore` | Optional search/listing ignore configuration. See [ignore options](#ignore-options). |
@@ -124,7 +125,7 @@ Do not use `*` instead of a fixed list; `*` removes the browser-side origin rest
 Troubleshooting: on a browser CORS error, first confirm the preflight returns 204 with `Access-Control-Allow-Origin`; if the preflight returns 401, `allowed_origins` is empty (the CORS layer is not enabled) or the origin is not whitelisted.
 ## OAuth authorization server
 
-Hosted MCP clients that cannot send a static header — Google Gemini Web Connected Apps, Claude Web, ChatGPT — can authorize through AMG itself. The server is off by default:
+Hosted MCP clients such as Google Gemini Web Connected Apps can authorize through AMG itself. Some [Claude remote MCP connectors](integrations.md#claude-remote-mcp-connectors) also support a static header. The OAuth server is off by default.
 
 ```json
 {
@@ -152,22 +153,23 @@ Hosted MCP clients that cannot send a static header — Google Gemini Web Connec
 | `allowed_redirect_uris` | Optional redirect URI patterns. When empty, AMG supplies defaults for Google Gemini Web (`https://*.googleusercontent.com/*`, `https://*.google.com/*`, `https://gemini.google.com/*`), `https://claude.ai/*`, `https://*.anthropic.com/*`, `https://chatgpt.com/*`, `https://*.openai.com/*`, `http://127.0.0.1:*`, and `http://localhost:*`. Set `["https://*"]` to explicitly opt into any clean HTTPS callback. |
 | `allow_dynamic_registration` | Optional, default `true`. When `false`, `/oauth/register` answers 403 and every client must be listed in `clients`. |
 | `access_token_ttl_seconds` | Optional, default **`0` = the server never expires the token**. A positive value is the optional time limit and must be in **60–31,536,000**. |
-| `refresh_token_ttl_days` | Optional, default **`0` = the server never expires the token**. A positive value is the optional time limit and must be in **1–365**. |
+| `refresh_token_ttl_days` | Optional, default **`0` = no expiry**. A positive value (**1–365** days) sets a sliding expiry measured from issuance or the most recent successful refresh. |
 | `clients` | Optional pre-registered clients. `client_id` must be unique and non-empty; `client_secret_sha256` is the SHA-256 of the client secret in hex; `redirect_uris` further restricts that client. |
 
 A redirect URI pattern is an exact URI, a prefix wildcard ending in `/*`, or the loopback forms `http://127.0.0.1:*` and `http://localhost:*`. `https` is required everywhere except loopback. Fragments, credentials, and `..` path segments are rejected, and an unmatched `redirect_uri` produces a 400 instead of a redirect to the attacker.
 
 ### Token lifetime: never expires by default
 
-Both TTL keys default to `0`, which means **the server never expires that token**. The issued record stores the zero time as its expiry (`expires_at` is omitted from the state file rather than written as year 1), and `verifyAccessToken`, the refresh grant and the on-request sweep all treat that zero value as "no deadline". A token issued under this default stays valid for the life of the state file.
+Both TTL keys default to `0`, so newly issued tokens have **no expiry deadline**. AMG omits `expires_at` from the stored record in this case.
 
-Nothing about the bearer check changes: the token is verified on every request against its stored digest, so a revoked or deleted grant stops working immediately. A never-expiring token is therefore not a permanent credential in the security sense — it is a credential the server will not age out on its own. Three ways to end one remain:
+AMG checks the token against its stored digest on every request. To revoke OAuth access, use either of these methods.
 
-- `POST /oauth/revoke` with the access token or the refresh token (revoking a refresh token also revokes the access tokens minted from it).
-- Replacing or deleting `<state_dir>/oauth/state.json` while the service is stopped.
-- Rotating the owner Bearer token, which invalidates only the static token, not OAuth grants.
+- Send `POST /oauth/revoke` with the access token or the refresh token. Revoking a refresh token also revokes the access tokens minted from it.
+- Replace or delete `<state_dir>/oauth/state.json` while the service is stopped to clear all grants and dynamic clients.
 
-Set a positive value when a bounded lifetime is wanted. The range check is unchanged: `access_token_ttl_seconds` accepts **60–31,536,000** and `refresh_token_ttl_days` accepts **1–365**; only `0` is special-cased, and any value between `1` and the floor is rejected instead of silently rounded. Changing the setting affects newly issued tokens; tokens already in the state file keep the absolute expiry they were minted with, so an upgrade or a setting change never invalidates a live grant.
+Rotating the owner Bearer token invalidates only the static token. OAuth grants remain valid.
+
+Changing either TTL and restarting AMG leaves stored deadlines intact. Each successful refresh issues a new access token with the current `access_token_ttl_seconds` and keeps the same refresh token. AMG replaces that refresh token's deadline using the current `refresh_token_ttl_days`, counting from the refresh time. A value of `0` clears the deadline. An expired refresh token cannot be renewed.
 
 ### Why the token response still carries `expires_in`
 
@@ -201,7 +203,7 @@ The `ignore` object accepts `use_gitignore`, `use_default_patterns`, and `custom
 
 `.gitignore` handling is ripgrep's native behavior. Ignore files are read only inside a git repository (a directory with `.git`), including those of parent directories up to the repository root, and nested `.gitignore` files apply to their subtree. A working tree that is not a git repository gets only the default names and `custom_patterns`.
 
-Two further ripgrep behaviors are worth knowing. A glob given to `find mode=glob` or to `search include` is an override: it lists or searches a `.gitignore`d file that it names, although it does not re-enter a directory that is ignored and that it does not match. Hidden files and directories are searched and shown in a tree, but `find mode=glob` reaches them only through a pattern that names the dot segment (for example `.github/**`). ripgrep never follows symlinks, so a symlink inside the tree is neither listed nor entered.
+`find mode=glob` and `search include` narrow the files that pass the active ignore rules. Even an exact match cannot bring back a file excluded by `.gitignore`. Hidden files and directories are searched and shown in a tree, but `find mode=glob` reaches them only through a pattern that names the dot segment (for example `.github/**`). ripgrep never follows symlinks, so a symlink inside the tree is neither listed nor entered.
 
 Ignore rules control discovery and output; they are not access-control rules. Every search root is first resolved with `os.OpenRoot(work_root)`, so a path outside `work_root`, or a symlink that leaves it, is refused before ripgrep starts. Explicit tools and Shell remain governed by their own path and OS permissions.
 
@@ -213,7 +215,7 @@ Ignore rules control discovery and output; they are not access-control rules. Ev
 
 The next `brief` / initialize response uses the live `bootstrap_files` list and the live index settings: `skill_index_entry_bytes` and `skill_index_max_bytes` shape the initialize Skills index, while `brief(sections=skills)` keeps full descriptions under `max_output_bytes`, or under the caller's `max_bytes`, which caps the whole brief response including section titles. Each `tools/list` request uses the live `annotations_mode`, so a host that refreshes tool metadata sees the current hints.
 
-For `shell action=exec` and `action=stdin`, `waitContext` uses `default_yield_ms` when `yield_time_ms` is omitted or ≤ 0. It raises a positive value below 250 ms to 250 ms and clamps the resulting wait window at `max_yield_ms`. Each call reads the live bounds, including calls involving an already running Shell session. A command may complete before its wait window expires.
+For `shell action=exec` and `action=stdin`, AMG rejects negative `yield_time_ms` values and uses `default_yield_ms` when the field is omitted or zero. It raises a positive value below 250 ms to 250 ms and clamps the resulting wait window at `max_yield_ms`. Each call reads the live bounds, including calls involving an already running Shell session. A command may complete before its wait window expires.
 
 ## Bootstrap context and annotations
 

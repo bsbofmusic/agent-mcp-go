@@ -26,6 +26,22 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Check formatting
         run: test -z "$(gofmt -l *.go)"
+      - name: Check release coverage of README assets
+        run: |
+          python3 - <<'PY'
+          import re, runpy
+          from pathlib import Path
+
+          files = runpy.run_path("scripts/package-release.py")["FILES"]
+          asset_ref = re.compile(r'''(?:\]\(|(?:src|href)\s*=\s*["'])(?:\./)?(assets/[^"')\s?#]+)''')
+          for readme in (Path("README.md"), Path("README.zh-CN.md")):
+              assets = asset_ref.findall(readme.read_text(encoding="utf-8"))
+              if not assets:
+                  raise SystemExit(f"{readme}: no local assets found")
+              for asset in assets:
+                  if asset not in files or not Path(asset).is_file():
+                      raise SystemExit(f"{readme}: missing release asset {asset}")
+          PY
       - run: go vet ./...
       - name: Test with owner-only creation defaults
         run: |
@@ -124,6 +140,7 @@ jobs:
           git --version
           rg --version
           smoke='^Test(Tier2|NonblockingRootRegularFile$|SkillsCatalogCacheHitEmptyAndSameSizeEditInvalidation$'
+          smoke+='|ReadFileRejectsNonRegularAndRecovers$|SessionInputCancellationAndQueuedWrite$'
           smoke+='|V401ChunkLedger(RejectsSecondInstance|ClearsOnCommitAndExpiry|QuarantinesCorruptManifest)$'
           smoke+='|V401PUT(StagingIsTrackedAndCleared|FailureFlushesChunkLedger)$'
           smoke+='|FinalChunkFailureCanRetry$|ChunkRollbackFailureReleasesTicket$|ChunkFailedRemovalRetainsLedger$'

@@ -37,9 +37,9 @@ exists as an action rather than as its own tool.
 
 Two design rules this document does pin down, because they are stable rather than deployment data:
 
-1. **Unknown parameters are rejected, not ignored.** A field the resolved action does not accept
-   fails the call and names the accepted set — a silently dropped `workdir` would run your command
-   somewhere else.
+1. **Unknown keys are rejected at the tool level.** A key in the tool schema may be ignored by
+   another action or mode. `find` also rejects a nonempty `pattern` outside `glob` and a nonzero
+   `depth` outside `tree`.
 2. **Limits are runtime values.** Any number below is a built-in default, not a guarantee.
 
 ## Capability domains
@@ -73,8 +73,8 @@ Each must match uniquely in the original without overlap. All modes stay inside 
 
 **`find`** — locate files without a shell. `{"mode":"list","path":"/srv/app"}` ·
 `{"mode":"tree","path":"…","depth":3}` · `{"mode":"glob","pattern":"**/*.go","path":"…"}`. `list`
-shows a directory as it is. `tree` and `glob` run on ripgrep and respect `.gitignore` and
-generated/vendor directories, so they beat `shell` + `ls`/`find`; a tree omits directories with no
+shows a directory as it is. `tree` and `glob` run on ripgrep and respect the configured ignore
+rules. `vendor/` is included unless an ignore rule excludes it. A tree omits directories with no
 listed file. A glob is relative to `path`: `*.go` is one level, `**/*.go` any depth. An invalid glob
 pattern is an error, never an empty result.
 
@@ -158,7 +158,7 @@ an immutable checksummed artifact, `import` downloads one object in.
 
 ## Common pitfalls
 
-- **Unknown parameters fail the call** and the error names the accepted set. Do not retry the typo.
+- **Unknown tool keys fail the call.** Check the tool schema and pass only fields for the chosen action.
 - **`shell action=exec` may return a session instead of output.** Poll with `action=stdin`; repeating
   the original command starts a second one.
 - **`edit_file mode=replace` requires a unique literal match.** Zero or multiple/overlapping matches fail

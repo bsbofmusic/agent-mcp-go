@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are released on the latest minor release line (`v4.2.x`).
+Security fixes are released on the latest minor release line (`v4.4.x`).
 
 ## Security Model
 

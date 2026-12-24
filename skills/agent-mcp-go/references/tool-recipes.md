@@ -88,11 +88,10 @@ All 1–64 edits match the same original file, not each other's output. Missing,
 {"pattern": "deprecated", "path": "/srv/app", "files_only": true}
 ```
 
-Both run on ripgrep, skip `.gitignore` paths and generated/vendor directories, and `search` skips binary
-files (a NUL byte, not a file extension). An invalid glob such as `[` or an invalid regex is an error,
-not "no matches". If a
-result looks truncated, narrow the pattern or path rather than raising `max_results` first — the
-entry ceiling is a runtime setting and raising it has a cost on large trees.
+`find` in `tree` or `glob` mode and `search` use ripgrep. Glob patterns and `include` respect
+active `.gitignore` rules. `vendor/` is searched by default unless an ignore rule excludes it.
+`search` skips binary files based on their contents. An invalid glob such as `[` or an invalid
+regex produces an error. If a result looks truncated, narrow the pattern or path first.
 
 ## `skills` — catalogue reads
 
@@ -126,8 +125,8 @@ keep the listing small; `resource` addresses a support document relative to the 
 
 - `sources` is the only authority for module names.
 - `tools` returns compact `params` signatures (e.g. `query: string*, limit?: int`); call directly when those are sufficient, and use `schema` when nested/complex argument shapes need the full `inputSchema`.
-- An unscoped `{"action":"tools","query":"…"}` is a literal fallback, not ranking. `null`/omitted
-  `limit` returns all matches; a negative `limit` is rejected.
+- An unscoped `{"action":"tools","query":"…"}` uses literal matching. Set `limit` to `0` or omit
+  it to return all matches. A negative `limit` is rejected.
 - Never conclude a module has zero tools from a failed discovery; report the failure instead.
 
 ## `brief` — status, project instructions and runtime limits

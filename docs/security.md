@@ -44,7 +44,7 @@ Avoid logging `/transfer/` paths in public analytics or access logs, and use HTT
 
 ## Concurrency limits
 
-`edit_file(mode=write)` and `edit_file(mode=replace)` stage writes and rename them within a pinned `os.Root` parent directory. `mode=replace` also rechecks source identity, mode, size, and mtime immediately before rename. This check does not serialize external editors, Git commands, or other AMG instances. Atomic replacement depends on the OS and filesystem. Avoid concurrent writers to the same file or checkout and use separate `git worktree` directories for parallel agents.
+`edit_file(mode=write)`, `edit_file(mode=replace)` and `edit_file(mode=batch)` stage writes and rename them within a pinned `os.Root` parent directory. `mode=replace` and `mode=batch` also recheck source identity, mode, size, and mtime immediately before rename. This check does not serialize external editors, Git commands, or other AMG instances. Atomic replacement depends on the OS and filesystem. Avoid concurrent writers to the same file or checkout and use separate `git worktree` directories for parallel agents.
 
 On Windows, `edit_file` and transfer overwrites check the current regular file's owner, group, and DACL against the staged file before writing and again before replacement. AMG refuses a mismatch so a staged file cannot inadvertently broaden access. New files inherit the parent directory's permissions.
 
@@ -54,7 +54,9 @@ Authenticated MCP traffic emits server-generated request identifiers, parent cor
 
 An active recognized RPC that exceeds two seconds emits at most one `slow` event with `level: WARN` and its current server-owned stage. File stages distinguish open from read; shell stages distinguish start from output wait. Shared MCP stages distinguish route discovery and upstream connect/list/call/close. Concurrent fallback workers retain a single parent scan stage without logging dynamic target identities. HTTP streams and unknown notification methods do not get this warning. The warning never cancels or replays an operation, and completion still records the outcome and elapsed time.
 
-These events omit commands, arguments, paths, client identifiers, headers, request bodies, results and raw exception text. Unknown method/tool labels become `other`. Transfer capability URLs are never included. Logging does not retry a command or establish the root cause of an earlier timeout. Retention and access control follow your existing process-log or journal policy; no separate log database is created.
+`amg_request` events omit commands, arguments, paths, client identifiers, headers, request bodies, results and raw exception text. Unknown method/tool labels become `other`. Transfer capability URLs are never included.
+
+Successful HTTPS file imports emit a separate `amg_file_import` event with the final request's hostname after redirects (`host`), the supplied workspace destination (`path`) and the byte count (`bytes`). The signed download URL and query are omitted. Restrict access to the process log or journal because destination paths may be sensitive. Your existing log retention policy applies.
 
 ## Reporting a vulnerability
 
