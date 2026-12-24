@@ -504,16 +504,16 @@ func (a *App) connectUpstreamRoute(parent, callCtx context.Context, source Upstr
 	return conn, cleanup, nil
 }
 
-// visitRouteToolPages walks the live route directory until the visitor stops
-// or pagination ends.
-func (a *App) visitRouteToolPages(parent context.Context, source UpstreamSource, visit func([]*mcp.Tool) bool) error {
+// visitRouteToolPages reports why pagination stopped early. Listings can use
+// partial results, but an exact schema miss needs the reason for truncation.
+func (a *App) visitRouteToolPages(parent context.Context, source UpstreamSource, visit func([]*mcp.Tool) bool) (truncated string, err error) {
 	cfg := a.config.Get()
 	// An upstream negotiation must not inherit inbound MCP protocol values.
 	ctx, cancel := upstreamContext(parent, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
 	defer cancel()
 	conn, cleanup, err := a.connectUpstreamRoute(parent, ctx, source)
 	if err != nil {
-		return &moduleDirectoryError{err}
+		return "", &moduleDirectoryError{err}
 	}
 	defer cleanup()
 	logRequestPhase(parent, "upstream_list")
@@ -527,43 +527,46 @@ func (a *App) visitRouteToolPages(parent context.Context, source UpstreamSource,
 			} else if source.configured {
 				err = safeConfiguredMCPError(err)
 			}
-			return &moduleDirectoryError{err}
+			return "", &moduleDirectoryError{err}
 		}
 		if !visit(result.Tools) || result.NextCursor == "" {
-			return nil
+			return "", nil
 		}
 		next := result.NextCursor
 		if seen[next] {
-			return &moduleDirectoryError{configuredMCPError("tools/list returned a repeated nextCursor")}
+			return "tools/list returned a repeated nextCursor", nil
 		}
 		seen[next] = true
 		cursor = next
 	}
-	return &moduleDirectoryError{configuredMCPError(fmt.Sprintf("tools/list still has a nextCursor after %d pages", maxRouteToolPages))}
+	return fmt.Sprintf("tools/list still has a nextCursor after %d pages", maxRouteToolPages), nil
 }
 
-func (a *App) fetchRouteTools(parent context.Context, source UpstreamSource) ([]*mcp.Tool, error) {
-	tools := []*mcp.Tool{}
-	err := a.visitRouteToolPages(parent, source, func(page []*mcp.Tool) bool {
-		tools = append(tools, page...)
+type routeToolList struct {
+	tools      []*mcp.Tool
+	incomplete bool
+}
+
+func (a *App) fetchRouteTools(parent context.Context, source UpstreamSource) (routeToolList, error) {
+	var list routeToolList
+	reason, err := a.visitRouteToolPages(parent, source, func(page []*mcp.Tool) bool {
+		list.tools = append(list.tools, page...)
 		return true
 	})
-	if err != nil {
-		return nil, err
-	}
-	return tools, nil
+	list.incomplete = reason != ""
+	return list, err
 }
 
 // The fallback inventory belongs only to this request; selected modules skip it.
-func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSource, list func(context.Context, UpstreamSource) ([]*mcp.Tool, error)) (SearchMCPOut, error) {
+func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSource, list func(context.Context, UpstreamSource) (routeToolList, error)) (SearchMCPOut, error) {
 	if err := parent.Err(); err != nil {
 		return SearchMCPOut{}, err
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(cfg.MCPDiscoveryTimeoutSec)*time.Second)
 	defer cancel()
 	type result struct {
-		source  string
-		tools   []*mcp.Tool
+		source string
+		routeToolList
 		err     error
 		elapsed time.Duration
 	}
@@ -610,6 +613,7 @@ func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSourc
 			out.SourceFailures = append(out.SourceFailures, CatalogSourceFailure{found.source, "tools_list", moduleErrorKind(found.err), found.elapsed.Milliseconds()})
 			continue
 		}
+		out.Incomplete = out.Incomplete || found.incomplete
 		out.Matches = append(out.Matches, moduleSummaries(found.source, found.tools)...)
 	}
 	for _, source := range sources {
@@ -620,7 +624,7 @@ func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSourc
 	}
 	sort.Strings(out.UnavailableSources)
 	sort.Slice(out.SourceFailures, func(i, j int) bool { return out.SourceFailures[i].Source < out.SourceFailures[j].Source })
-	out.Incomplete = len(out.UnavailableSources) > 0
+	out.Incomplete = out.Incomplete || len(out.UnavailableSources) > 0
 	return out, nil
 }
 
@@ -846,11 +850,12 @@ func (a *App) searchRouteTools(ctx context.Context, in SearchMCPInput) (SearchMC
 		if err != nil {
 			return SearchMCPOut{}, err
 		}
-		tools, err := a.fetchRouteTools(ctx, source)
+		list, err := a.fetchRouteTools(ctx, source)
 		if err != nil {
 			return SearchMCPOut{}, err
 		}
-		out.Matches = moduleSummaries(source.ID, tools)
+		out.Matches = moduleSummaries(source.ID, list.tools)
+		out.Incomplete = list.incomplete
 	} else {
 		sources, err := a.listSources(ctx)
 		if err != nil {
@@ -918,7 +923,7 @@ func (a *App) mcpToolSchema(ctx context.Context, sourceID, tool string) (*mcp.Ca
 		return nil, GetMCPOut{}, err
 	}
 	var found *mcp.Tool
-	err = a.visitRouteToolPages(ctx, source, func(page []*mcp.Tool) bool {
+	reason, err := a.visitRouteToolPages(ctx, source, func(page []*mcp.Tool) bool {
 		for _, candidate := range page {
 			if candidate != nil && candidate.Name == tool && candidate.InputSchema != nil {
 				found = candidate
@@ -929,6 +934,9 @@ func (a *App) mcpToolSchema(ctx context.Context, sourceID, tool string) (*mcp.Ca
 	})
 	if err != nil {
 		return nil, GetMCPOut{}, err
+	}
+	if reason != "" {
+		return nil, GetMCPOut{}, &moduleDirectoryError{configuredMCPError(reason)}
 	}
 	if found == nil {
 		return nil, GetMCPOut{}, errors.New("tool schema not found in selected source")

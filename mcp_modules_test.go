@@ -380,9 +380,9 @@ func TestMCPModuleFallbackBoundedCancellation(t *testing.T) {
 	defer cancel()
 	var active, peak atomic.Int32
 	started := make(chan struct{}, len(sources))
-	fetch := func(ctx context.Context, source UpstreamSource) ([]*mcp.Tool, error) {
+	fetch := func(ctx context.Context, source UpstreamSource) (routeToolList, error) {
 		if source.ID == "00" {
-			return []*mcp.Tool{{Name: "ready"}}, nil
+			return routeToolList{tools: []*mcp.Tool{{Name: "ready"}}}, nil
 		}
 		n := active.Add(1)
 		defer active.Add(-1)
@@ -394,7 +394,7 @@ func TestMCPModuleFallbackBoundedCancellation(t *testing.T) {
 		}
 		started <- struct{}{}
 		<-ctx.Done()
-		return nil, ctx.Err()
+		return routeToolList{}, ctx.Err()
 	}
 	type response struct {
 		out SearchMCPOut
@@ -581,7 +581,17 @@ func TestRouteToolsRepeatedCursor(t *testing.T) {
 	if _, _, err := f.app.mcpToolSchema(t.Context(), "fixture", "third"); err != nil {
 		t.Fatalf("matching schema should stop before following the cursor: %v", err)
 	}
-	_, err := f.app.searchRouteTools(t.Context(), SearchMCPInput{Source: "fixture"})
+	for _, in := range []SearchMCPInput{{Source: "fixture"}, {Query: "first"}} {
+		out, err := f.app.searchRouteTools(t.Context(), in)
+		want := 3
+		if in.Query != "" {
+			want = 1
+		}
+		if err != nil || !out.Incomplete || out.Total != want || len(out.Matches) != want || out.Matches[0].Name != "first" || len(out.UnavailableSources) != 0 || len(out.SourceFailures) != 0 {
+			t.Errorf("repeated cursor lost tools: %+v err=%v", out, err)
+		}
+	}
+	_, _, err := f.app.mcpToolSchema(t.Context(), "fixture", "missing")
 	if err == nil || !strings.Contains(err.Error(), "repeated nextCursor") || strings.Contains(err.Error(), "private-") {
 		t.Fatalf("expected a safe, explicit repeated cursor error, got %v", err)
 	}
@@ -593,16 +603,27 @@ func TestRouteToolsPageLimit(t *testing.T) {
 		tools = append(tools, routeTool(fmt.Sprintf("tool%02d", i), ""))
 	}
 	u := newRouteUpstreamOptions(t, 1, nil, tools...)
-	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"path": "/mcp/fixture", "url": u.url()}}})
-	_, err := f.app.searchRouteTools(t.Context(), SearchMCPInput{Source: "fixture"})
-	if err == nil || !strings.Contains(err.Error(), "50 pages") || u.lists.Load() != 50 {
-		t.Fatalf("incomplete listing: pages=%d err=%v", u.lists.Load(), err)
+	other := newRouteUpstream(t, routeTool("tool99", ""))
+	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{
+		{"path": "/mcp/fixture", "url": u.url()},
+		{"path": "/mcp/other", "url": other.url()},
+	}})
+	out, err := f.app.searchRouteTools(t.Context(), SearchMCPInput{Source: "fixture", Limit: 1})
+	if err != nil || u.lists.Load() != 50 || !out.Incomplete || out.Total != 50 || len(out.Matches) != 1 || out.Matches[0].Name != "tool01" {
+		t.Errorf("limited listing: pages=%d out=%+v err=%v", u.lists.Load(), out, err)
+	}
+	out, err = f.app.searchRouteTools(t.Context(), SearchMCPInput{Query: "tool"})
+	if err != nil || !out.Incomplete || out.Total != 51 || len(out.Matches) != 51 || out.Matches[49].Name != "tool50" || out.Matches[50].Name != "tool99" || len(out.UnavailableSources) != 0 || len(out.SourceFailures) != 0 {
+		t.Errorf("cross-source listing: total=%d incomplete=%v unavailable=%v err=%v", out.Total, out.Incomplete, out.UnavailableSources, err)
 	}
 	if _, _, err := f.app.mcpToolSchema(t.Context(), "fixture", "tool50"); err != nil {
 		t.Fatalf("schema found on page 50: %v", err)
 	}
+	if _, _, err := f.app.mcpToolSchema(t.Context(), "fixture", "tool51"); err == nil || !strings.Contains(err.Error(), "50 pages") {
+		t.Fatalf("missing schema at page limit must report truncation: %v", err)
+	}
 	u.setTools(tools[:50]...)
-	if out, err := f.app.searchRouteTools(t.Context(), SearchMCPInput{Source: "fixture"}); err != nil || out.Total != 50 {
+	if out, err := f.app.searchRouteTools(t.Context(), SearchMCPInput{Source: "fixture"}); err != nil || out.Total != 50 || out.Incomplete {
 		t.Fatalf("complete listing: total=%d err=%v", out.Total, err)
 	}
 }
