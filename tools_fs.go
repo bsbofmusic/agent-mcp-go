@@ -504,15 +504,7 @@ func (a *App) exportFile(ctx context.Context, in ExportInput) (ExportOutput, err
 	if e != nil || !fi.Mode().IsRegular() || fi.Size() > c.MaxFileBytes {
 		return ExportOutput{}, errors.New("export source is not a regular in-limit file")
 	}
-	state, e := os.OpenRoot(c.StateDir)
-	if e != nil {
-		return ExportOutput{}, e
-	}
-	defer state.Close()
-	if e = state.MkdirAll("exports", 0700); e != nil {
-		return ExportOutput{}, e
-	}
-	snapshots, e := state.OpenRoot("exports")
+	snapshots, e := openExportRoot(c.StateDir, true)
 	if e != nil {
 		return ExportOutput{}, e
 	}
@@ -522,30 +514,23 @@ func (a *App) exportFile(ctx context.Context, in ExportInput) (ExportOutput, err
 			_ = snapshots.Close()
 		}
 	}()
-	total, e := pruneExportSnapshots(snapshots, 30*time.Minute)
+	tmp, name, e := a.transfers.prepareExport(snapshots, fi.Size())
 	if e != nil {
 		return ExportOutput{}, e
 	}
-	if total+fi.Size() > 1024*1024*1024 {
-		return ExportOutput{}, errors.New("snapshot cache 1 GiB limit exceeded")
-	}
-	tmp, name, e := createTransferStage(snapshots, "snapshot-")
-	if e != nil {
-		return ExportOutput{}, e
-	}
-	defer tmp.Close()
 	defer func() {
 		if !retain {
+			_ = tmp.Close()
 			_ = snapshots.Remove(name)
 		}
 	}()
 	hasher := sha256.New()
-	n, e := io.CopyN(io.MultiWriter(tmp, hasher), source, c.MaxFileBytes+1)
-	if e != nil && e != io.EOF {
+	n, e := io.CopyN(io.MultiWriter(tmp, hasher), source, fi.Size())
+	if e != nil {
 		return ExportOutput{}, e
 	}
-	if n > c.MaxFileBytes {
-		return ExportOutput{}, errors.New("source changed beyond configured size")
+	if current, err := source.Stat(); err != nil || current.Size() != n {
+		return ExportOutput{}, errors.New("source size changed during export")
 	}
 	if e = ctx.Err(); e != nil {
 		return ExportOutput{}, e
@@ -697,17 +682,71 @@ func (a *App) importHostFile(ctx context.Context, in HostImportInput, client *ht
 	return a.importChatGPTFile(ctx, ChatGPTImportInput{File: file, Path: in.Path}, client)
 }
 
-func cleanupOrphanExports(stateDir string) error {
+// Startup skips a missing or non-directory entry. Only an export may create it.
+func openExportRoot(stateDir string, create bool) (*os.Root, error) {
 	state, err := os.OpenRoot(stateDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer state.Close()
-	snapshots, err := state.OpenRoot("exports")
+	info, err := state.Lstat("exports")
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		if !create {
+			return nil, nil
+		}
+		if err := state.MkdirAll("exports", 0700); err != nil {
+			return nil, err
+		}
+		info, err = state.Lstat("exports")
 	}
 	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		if !create {
+			return nil, nil
+		}
+		return nil, errors.New("exports must be a directory, not a symlink or file")
+	}
+	snapshots, err := state.OpenRoot("exports")
+	if err != nil {
+		return nil, err
+	}
+	opened, err := snapshots.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		snapshots.Close()
+		return nil, errors.New("exports directory identity changed")
+	}
+	return snapshots, nil
+}
+
+func (t *TransferManager) prepareExport(snapshots *os.Root, size int64) (*os.File, string, error) {
+	t.exportMu.Lock()
+	defer t.exportMu.Unlock()
+	total, err := pruneExportSnapshots(snapshots, 30*time.Minute)
+	if err != nil {
+		return nil, "", err
+	}
+	if size > 1<<30-total {
+		return nil, "", errors.New("snapshot cache 1 GiB limit exceeded")
+	}
+	// Reserve the entire length on disk before other exports count this file.
+	// Copying and hashing can then proceed concurrently, bounded by that length.
+	f, name, err := createTransferStage(snapshots, "snapshot-")
+	if err != nil {
+		return nil, "", err
+	}
+	if err := f.Truncate(size); err != nil {
+		f.Close()
+		_ = snapshots.Remove(name)
+		return nil, "", err
+	}
+	return f, name, nil
+}
+
+func cleanupOrphanExports(stateDir string) error {
+	snapshots, err := openExportRoot(stateDir, false)
+	if err != nil || snapshots == nil {
 		return err
 	}
 	defer snapshots.Close()

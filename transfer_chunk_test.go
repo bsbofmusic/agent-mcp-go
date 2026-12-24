@@ -120,6 +120,84 @@ func TestFinalChunkFailureCanRetry(t *testing.T) {
 	}
 }
 
+func TestChunkRollbackFailureReleasesTicket(t *testing.T) {
+	a, cs := boundaryApp(t)
+	dest := filepath.Join(a.config.Get().WorkRoot, "chunk")
+	id, ok := boundaryPrepare(t, cs, "upload", dest)
+	if !ok {
+		t.Fatal("prepare failed")
+	}
+	if w := boundaryRequest(a, id, "PATCH", 0, 6, strings.NewReader("abc")); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	item, _ := a.transfers.get(id)
+	stage := item.resource.stagedPath
+	// Close after Seek so both the failed write and rollback hit a closed FD.
+	body := &boundarySwitchReader{Reader: strings.NewReader("def"), fn: func() {
+		if err := item.resource.file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	w := boundaryRequest(a, id, "PATCH", 3, 6, body)
+	if w.Code != 413 || w.Header().Get("Upload-Offset") != "" {
+		t.Fatalf("unrecoverable chunk reported a retry offset or wrong status: %d", w.Code)
+	}
+	if _, ok := a.transfers.get(id); ok || item.resource.parent != nil {
+		t.Fatal("unrecoverable upload retained its ticket or directory")
+	}
+	for _, path := range []string{stage, dest} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("unrecoverable chunk left a file")
+		}
+	}
+}
+
+func TestChunkFailedRemovalRetainsLedger(t *testing.T) {
+	for _, method := range []string{"PATCH", "PUT"} {
+		t.Run(method, func(t *testing.T) {
+			testFailedStageRemoval(t, method)
+		})
+	}
+}
+
+func testFailedStageRemoval(t *testing.T, method string) {
+	state, root := t.TempDir(), t.TempDir()
+	m, err := NewTransferManagerWithState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.close)
+	id, err := m.create("upload", filepath.Join(root, "file"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{transfers: m}
+	item, _ := m.get(id)
+	var stage string
+	body := &boundarySwitchReader{Reader: transferReadFailure{}, fn: func() {
+		stage = item.resource.stagedPath
+		if err := item.resource.parent.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if w := boundaryRequest(a, id, method, 0, 6, body); w.Code != 413 {
+		t.Fatal(w.Body.String())
+	}
+	m.forget(id)
+	m.close()
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatal("fixture did not exercise a failed removal")
+	}
+	restarted, err := NewTransferManagerWithState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.close()
+	if _, err := os.Stat(stage); !os.IsNotExist(err) {
+		t.Fatal("failed removal was forgotten before restart recovery")
+	}
+}
+
 func TestTransferBoundaryTicketLimitClosesRejectedAuthority(t *testing.T) {
 	a, _ := boundaryApp(t)
 	cfg := a.config.Get()

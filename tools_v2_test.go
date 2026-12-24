@@ -91,7 +91,9 @@ func TestV2CatalogShape(t *testing.T) {
 // v2ToolMetaKeys is the complete host metadata each tool publishes. A tool
 // absent from the map publishes none. Pinning the exact key set means a host
 // contract cannot reappear on the catalogue without this table changing.
-var v2ToolMetaKeys = map[string][]string{}
+var v2ToolMetaKeys = map[string][]string{
+	"file_transfer": {"openai/toolInvocation/invoked", "openai/toolInvocation/invoking"},
+}
 
 // assertToolMetaKeys requires every advertised tool's _meta key set to equal
 // v2ToolMetaKeys exactly.

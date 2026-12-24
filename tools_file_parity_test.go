@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/png"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -106,7 +109,8 @@ func TestImageToolOverMCP(t *testing.T) {
 }
 
 func TestStaticExportResourceCapabilities(t *testing.T) {
-	a, _, _ := testApp(t)
+	a := newTestAppWithConfig(t, baseTestConfig(t, t.TempDir(), ""))
+	t.Cleanup(a.transfers.close)
 	httpSession := contractClient(t, a.mcpServer(true))
 	caps := httpSession.InitializeResult().Capabilities
 	if caps.Resources == nil || caps.Resources.ListChanged || caps.Resources.Subscribe {
@@ -123,21 +127,11 @@ func TestStaticExportResourceCapabilities(t *testing.T) {
 }
 
 func TestMCPExportResourceSnapshot(t *testing.T) {
-	a, _, _ := testApp(t)
+	a, session := boundaryApp(t)
 	p := filepath.Join(a.config.Get().WorkRoot, "source.txt")
 	if e := os.WriteFile(p, []byte("immutable"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "resource-test", Version: "1"}, nil)
-	a.registerAllTools(server)
-	t1, t2 := mcp.NewInMemoryTransports()
-	go server.Run(context.Background(), t1)
-	client := mcp.NewClient(&mcp.Implementation{Name: "resource-client", Version: "1"}, nil)
-	session, e := client.Connect(context.Background(), t2, nil)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer session.Close()
 	res, e := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "file_transfer", Arguments: map[string]any{"action": "export", "path": p}})
 	if e != nil || res.IsError {
 		t.Fatalf("export failed: %v", e)
@@ -208,6 +202,12 @@ func TestExportOnlyPrunesExpiredRegularSnapshots(t *testing.T) {
 func TestOrphanExportCleanupIsScoped(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "exports")
+	if err := cleanupOrphanExports(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatal("startup created the export directory")
+	}
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		t.Fatal(e)
 	}
@@ -231,14 +231,161 @@ func TestOrphanExportCleanupIsScoped(t *testing.T) {
 }
 
 func TestOrphanExportCleanupStaysUnderStateRoot(t *testing.T) {
-	root, outside := t.TempDir(), t.TempDir()
-	keep := filepath.Join(outside, "snapshot-outside")
-	boundaryWrite(t, keep, "keep")
-	if err := os.Symlink(outside, filepath.Join(root, "exports")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
+	for _, kind := range []string{"relative", "absolute", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg := baseTestConfig(t, t.TempDir(), "")
+			if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(cfg.StateDir, "exports")
+			keep := dir
+			if kind == "file" {
+				boundaryWrite(t, dir, "keep")
+			} else {
+				target := t.TempDir()
+				link := target
+				if kind == "relative" {
+					link = "staged"
+					target = filepath.Join(cfg.StateDir, link)
+					if err := os.Mkdir(target, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				keep = filepath.Join(target, "snapshot-report")
+				boundaryWrite(t, keep, "keep")
+				if err := os.Symlink(link, dir); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
+			if err := cleanupOrphanExports(cfg.StateDir); err != nil {
+				t.Fatalf("non-directory must not block startup: %v", err)
+			}
+			a := newTestAppWithConfig(t, cfg)
+			t.Cleanup(a.transfers.close)
+			w := httptest.NewRecorder()
+			a.handler().ServeHTTP(w, httptest.NewRequest("HEAD", "/healthz", nil))
+			if w.Code != 200 {
+				t.Fatalf("HTTP startup failed, health status %d", w.Code)
+			}
+			src := writeTreeFixture(t, cfg.WorkRoot, "file", "source")
+			if out, err := a.exportFile(t.Context(), ExportInput{Path: src}); err == nil {
+				a.transfers.forget(filepath.Base(out.URL))
+				t.Error("export accepted a non-directory or symlink")
+			}
+			if b, err := os.ReadFile(keep); err != nil || string(b) != "keep" {
+				t.Fatal("cleanup changed an unrelated file")
+			}
+		})
 	}
-	_ = cleanupOrphanExports(root)
-	if _, err := os.Stat(keep); err != nil {
-		t.Fatal("startup cleanup escaped the state root")
+}
+
+func TestOrphanExportCleanupFIFO(t *testing.T) {
+	root := t.TempDir()
+	fifo := filepath.Join(root, "exports")
+	if err := makeTestFIFO(t, fifo); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cleanupOrphanExports(root) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		// Unblock a regressed reader before unwinding the test.
+		if f, err := os.OpenFile(fifo, os.O_WRONLY|nonblockReadFlag, 0); err == nil {
+			f.Close()
+		}
+		t.Fatal("startup blocked opening a FIFO without a writer")
+	}
+}
+
+func TestConcurrentExportCacheLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("large sparse fixture requires Unix truncate semantics")
+	}
+	a, _ := boundaryApp(t)
+	c := a.config.Get()
+	const size = 8 << 20
+	filler := writeTreeFixture(t, c.StateDir, "exports/snapshot-existing", "")
+	src := writeTreeFixture(t, c.WorkRoot, "file", "")
+	if err := os.Truncate(filler, 1<<30-size); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(src, size); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			_, err := a.exportFile(t.Context(), ExportInput{Path: src})
+			done <- err
+		}()
+	}
+	close(start)
+	var accepted int
+	for range 2 {
+		if err := <-done; err == nil {
+			accepted++
+		} else if !strings.Contains(err.Error(), "1 GiB") {
+			t.Error(err)
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("cache had space for one export, accepted %d", accepted)
+	}
+}
+
+func TestExportReceiptBoundariesAndDiagnostics(t *testing.T) {
+	cfg := baseTestConfig(t, t.TempDir(), "")
+	cfg.DebugRequestPhases = testPointer(true)
+	a := newTestAppWithConfig(t, cfg)
+	t.Cleanup(a.transfers.close)
+	var logs diagnosticBuffer
+	a.requestLogger = newRequestLogger(&logs)
+	srv := httptest.NewServer(a.handler())
+	t.Cleanup(srv.Close)
+	cs := handoverHTTPClient(t, t.Context(), a, srv, string(a.token), "/mcp")
+	for _, size := range []int64{0, 32 << 20, 32<<20 + 1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			p := writeTreeFixture(t, cfg.WorkRoot, "export.bin", "")
+			if err := os.Truncate(p, size); err != nil {
+				t.Fatal(err)
+			}
+			res := mcpCall(t, cs, "file_transfer", map[string]any{"action": "export", "path": p})
+			fields, _ := contractObject(res.StructuredContent)
+			url, _ := fields["url"].(string)
+			id := filepath.Base(url)
+			if res.IsError || len(id) != 40 || fields["bytes"] != float64(size) || fields["expiresInMs"] != float64(1200000) {
+				t.Fatal("invalid structured export receipt")
+			}
+			defer a.transfers.forget(id)
+			var link *mcp.ResourceLink
+			var text string
+			for _, block := range res.Content {
+				switch b := block.(type) {
+				case *mcp.ResourceLink:
+					link = b
+				case *mcp.TextContent:
+					text = b.Text
+				}
+			}
+			if size <= 32<<20 {
+				if link == nil || link.URI != "agentmcp://artifact/"+id || link.Size == nil || *link.Size != size || !strings.Contains(text, url) {
+					t.Fatal("compact text and resource must share the issued ticket")
+				}
+			} else if link != nil || !strings.Contains(text, url) {
+				t.Fatal("large export must use the HTTP ticket only")
+			}
+			if w := boundaryRequest(a, id, "HEAD", 0, 0, nil); w.Code != 200 || w.Header().Get("Content-Length") != fmt.Sprint(size) {
+				t.Fatal("issued ticket does not serve the snapshot")
+			}
+			if log := logs.text(); !strings.Contains(log, `"tool":"file_transfer"`) || strings.Contains(log, id) || strings.Contains(log, "/transfer/") {
+				t.Fatal("missing diagnostics or exposed transfer capability")
+			}
+		})
 	}
 }

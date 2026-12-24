@@ -674,6 +674,7 @@ func (a *App) registerFileTransfer(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "file_transfer", Title: "File transfer",
 		Description: "prepare: resumable upload or download ticket (secret). export: immutable snapshot + SHA-256. action=import: public HTTPS or staged file; never overwrites.",
+		Meta:        mcp.Meta{"openai/toolInvocation/invoking": "Preparing file transfer", "openai/toolInvocation/invoked": "File transfer ready"},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FileTransferInput) (*mcp.CallToolResult, any, error) {
 		switch in.Action {
 		case "prepare":
@@ -693,7 +694,7 @@ func (a *App) registerFileTransfer(s *mcp.Server) {
 			if base == "" {
 				base = "http://" + c.Listen
 			}
-			return nil, TransferOutput{Method: method, URL: base + "/transfer/" + id, MaxBytes: c.MaxFileBytes, ExpiresMinutes: 20, Note: "Treat the ticket URL as a secret. For uploads over 16 MiB use sequential PATCH chunks of at most 16 MiB with Upload-Offset and Upload-Length; a mismatch returns 409 with the authoritative offset. The server computes SHA-256 and returns it in the receipt (no client-supplied checksum is accepted). Downloads support HTTP Range, bind to the prepared file identity and reject replacement while allowing in-place content changes. Use action=export for an immutable snapshot."}, nil
+			return nil, TransferOutput{Method: method, URL: base + "/transfer/" + id, MaxBytes: c.MaxFileBytes, ExpiresMinutes: int(transferTicketTTL / time.Minute), Note: "Treat the ticket URL as a secret. For uploads over 16 MiB use sequential PATCH chunks of at most 16 MiB with Upload-Offset and Upload-Length; a mismatch returns 409 with the authoritative offset. The server computes SHA-256 and returns it in the receipt (no client-supplied checksum is accepted). Downloads support HTTP Range, bind to the prepared file identity and reject replacement while allowing in-place content changes. Use action=export for an immutable snapshot."}, nil
 		case "export":
 			if strings.TrimSpace(in.Path) == "" {
 				return nil, nil, errors.New("file_transfer action=export requires path")

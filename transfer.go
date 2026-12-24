@@ -53,28 +53,31 @@ type transferResource struct {
 	stagedPath   string // Absolute path of a chunk staging file, for the crash-recovery ledger.
 	file         *os.File
 	removeTarget bool
-	// onStageRemoved is called with stagedPath after a chunk staging entry is
-	// removed, committed, or abandoned, so the in-flight ledger can drop it.
+	// Keep failed removals in the ledger for recovery on the next startup.
 	onStageRemoved func(string)
+}
+
+func (r *transferResource) closeStage() {
+	if r.file != nil {
+		_ = r.file.Close()
+		r.file = nil
+	}
+	if r.parent != nil && r.staged != "" {
+		err := r.parent.Remove(r.staged)
+		if (err == nil || errors.Is(err, os.ErrNotExist)) && r.onStageRemoved != nil && r.stagedPath != "" {
+			r.onStageRemoved(r.stagedPath)
+		}
+		r.staged = ""
+		r.stagedPath = ""
+	}
 }
 
 func (r *transferResource) close() {
 	if r == nil {
 		return
 	}
-	if r.file != nil {
-		_ = r.file.Close()
-		r.file = nil
-	}
+	r.closeStage()
 	if r.parent != nil {
-		if r.staged != "" {
-			_ = r.parent.Remove(r.staged)
-			if r.onStageRemoved != nil && r.stagedPath != "" {
-				r.onStageRemoved(r.stagedPath)
-			}
-			r.staged = ""
-			r.stagedPath = ""
-		}
 		if r.removeTarget {
 			_ = r.parent.Remove(r.target)
 		}
@@ -85,6 +88,7 @@ func (r *transferResource) close() {
 
 type TransferManager struct {
 	mu                sync.Mutex
+	exportMu          sync.Mutex // Serialize cache accounting and snapshot reservations only.
 	tickets           map[string]ticket
 	uploadLocks       map[string]*sync.Mutex
 	uploadIdleTimeout time.Duration // 0 uses transferUploadIdleTimeout
@@ -520,20 +524,10 @@ func (t *TransferManager) handler(a *App) http.Handler {
 		resource.file = f
 		resource.staged = staged
 		resource.stagedPath = stagedPath
-		parent := resource.parent
 		defer func() {
-			_ = parent.Remove(staged)
-			t.removeChunkEntry(stagedPath)
+			resource.closeStage()
 			t.flushChunkLedger()
-			if resource.staged == staged {
-				resource.staged = ""
-				resource.stagedPath = ""
-				if resource.file == f {
-					resource.file = nil
-				}
-			}
 		}()
-		defer f.Close()
 		h := sha256.New()
 		body := t.newUploadBodyReader(w, r.Body, item.maxBytes)
 		n, err := io.Copy(io.MultiWriter(f, h), body)
@@ -561,8 +555,6 @@ func (t *TransferManager) handler(a *App) http.Handler {
 			}
 			return
 		}
-		// Remove before closing the authority root; the deferred Remove is harmless.
-		_ = resource.parent.Remove(staged)
 		t.forgetLocked(id)
 		w.Header().Set("Content-Type", "text/plain")
 		fmt.Fprintf(w, "saved_bytes=%d sha256=%s\n", n, hex.EncodeToString(h.Sum(nil)))
