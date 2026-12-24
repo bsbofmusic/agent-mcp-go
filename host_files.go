@@ -54,8 +54,11 @@ var reservedDownloadNetworks = []netip.Prefix{
 }
 
 func publicDownloadIP(ip netip.Addr) bool {
+	if ip.Zone() != "" {
+		return false
+	}
 	ip = ip.Unmap()
-	if ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return false
 	}
 	if ip.Is6() && !globalDownloadIPv6.Contains(ip) {

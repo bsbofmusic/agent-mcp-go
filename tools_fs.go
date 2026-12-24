@@ -99,10 +99,23 @@ func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallTo
 		return nil, TextOut{}, fmt.Errorf("%s is binary content (NUL or control bytes in its first 8 KiB) and read_file returns text only; fetch the bytes with file_transfer(action=export) or file_transfer(action=prepare, direction=download). Images with an image extension are returned as image blocks", path)
 	}
 	var source io.Reader = io.MultiReader(bytes.NewReader(sample), f)
+	const invalidCursor = "invalid UTF-8; check byte_offset or use file_transfer for raw bytes"
 	pos, line := in.ByteOffset, 0
 	if pos > 0 {
 		if pos >= info.Size() || int64(in.Offset) > pos {
 			return nil, TextOut{}, errors.New("invalid continuation; restart from a line offset")
+		}
+		// Only a valid multibyte rune can straddle the cursor. DecodeRune
+		// consumes a single byte on malformed input, which remains readable.
+		start := max(int64(0), pos-(utf8.UTFMax-1))
+		probe := make([]byte, min(info.Size()-start, pos-start+utf8.UTFMax))
+		if _, err := f.ReadAt(probe, start); err != nil {
+			return nil, TextOut{}, err
+		}
+		for i := range int(pos - start) {
+			if _, width := utf8.DecodeRune(probe[i:]); i+width > int(pos-start) {
+				return nil, TextOut{}, errors.New(invalidCursor)
+			}
 		}
 		if _, err := f.Seek(pos, io.SeekStart); err != nil {
 			return nil, TextOut{}, err
@@ -164,8 +177,8 @@ func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallTo
 			break
 		}
 		text = text[:rawLen]
-		if (partial && len(text) == 0) || (in.ByteOffset > 0 && !valid) {
-			return nil, TextOut{}, errors.New("invalid UTF-8; check byte_offset or use file_transfer for raw bytes")
+		if partial && len(text) == 0 {
+			return nil, TextOut{}, errors.New(invalidCursor)
 		}
 		b.WriteString(prefix)
 		if valid {

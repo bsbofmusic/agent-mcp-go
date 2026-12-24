@@ -127,8 +127,8 @@ type adminBind struct {
 // errors.Is(context.DeadlineExceeded/Canceled).
 func unwrapURLError(err error) error {
 	var ue *url.Error
-	if errors.As(err, &ue) && ue.Err != nil {
-		return ue.Err
+	for errors.As(err, &ue) && ue.Err != nil {
+		err = ue.Err
 	}
 	return err
 }
@@ -219,7 +219,7 @@ func sourcesFromAdminDump(dump adminDump) []UpstreamSource {
 	found := make(map[string]UpstreamSource)
 	// The first bind advertising a path wins, regardless of dump order.
 	binds := slices.Clone(dump.Binds)
-	slices.SortFunc(binds, func(a, b adminBind) int { return strings.Compare(a.Address, b.Address) })
+	slices.SortStableFunc(binds, func(a, b adminBind) int { return strings.Compare(a.Address, b.Address) })
 	for _, bind := range binds {
 		host, port, err := net.SplitHostPort(bind.Address)
 		if err != nil || port == "" {

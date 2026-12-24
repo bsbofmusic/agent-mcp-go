@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestEmbeddedResourceReadErrors(t *testing.T) {
@@ -64,5 +66,48 @@ func TestEmbeddedResourceReadSlots(t *testing.T) {
 	read, err := a.readExportResource(t.Context(), uri, slots)
 	if err != nil || len(read.Contents) != 1 || string(read.Contents[0].Blob) != "data" || len(slots) != 0 {
 		t.Fatalf("reading after cancellation: %v, %v, slots held %d", read, err, len(slots))
+	}
+}
+
+func TestEmbeddedResourceRejectsBusyUploadBeforeQueueing(t *testing.T) {
+	a, _ := boundaryApp(t)
+	id, err := a.transfers.create("upload", filepath.Join(a.config.Get().WorkRoot, "out"), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, ok := a.transfers.lockUpload(id)
+	if !ok {
+		t.Fatal("missing upload ticket")
+	}
+	uri := "agentmcp://artifact/" + id
+	slots := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := a.readExportResource(t.Context(), uri, slots); err == nil || err.Error() != mcp.ResourceNotFoundError(uri).Error() {
+			t.Errorf("busy upload returned as a resource: %v", err)
+		}
+		if _, _, err := a.transfers.openDownload(id); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("busy upload returned as a download: %v", err)
+		}
+	}()
+	select {
+	case <-done:
+		defer unlock()
+		if len(slots) != 0 {
+			t.Fatal("busy upload retained a read slot")
+		}
+	case <-time.After(time.Second):
+		held := len(slots)
+		unlock()
+		<-done
+		t.Fatalf("resource read blocked on upload, slots held %d", held)
+	}
+	// Even a full queue must not delay rejection of an invalid resource.
+	slots <- struct{}{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := a.readExportResource(ctx, uri, slots); err == nil || err.Error() != mcp.ResourceNotFoundError(uri).Error() {
+		t.Fatalf("upload queued for a read slot: %v", err)
 	}
 }

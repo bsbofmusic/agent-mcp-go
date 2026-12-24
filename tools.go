@@ -330,9 +330,15 @@ func (a *App) registerShell(s *mcp.Server) {
 				return nil, CommandOutput{}, err
 			}
 			session.stop()
+			finished := CommandOutput{Output: "termination requested", Finished: true}
 			select {
 			case <-session.done:
-				return nil, CommandOutput{Output: "termination requested", Finished: true}, nil
+				return nil, finished, nil
+			default:
+			}
+			select {
+			case <-session.done:
+				return nil, finished, nil
 			case <-time.After(500 * time.Millisecond):
 			case <-ctx.Done():
 			}

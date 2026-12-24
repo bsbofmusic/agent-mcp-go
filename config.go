@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"net/url"
 	"os"
@@ -736,6 +737,15 @@ func atomicFile(path string, data []byte, perm os.FileMode) error {
 		return closeErr
 	}
 	return os.Rename(f.Name(), path)
+}
+
+func readBoundedTokenFile(f *os.File) ([]byte, error) {
+	const maxBytes = 16 << 10
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if len(data) > maxBytes {
+		return nil, errors.New("bearer token file exceeds 16 KiB")
+	}
+	return data, err
 }
 
 func readBearerToken(path string) ([]byte, error) {

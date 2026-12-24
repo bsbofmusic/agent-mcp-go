@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"unsafe"
 
@@ -134,7 +133,7 @@ func readPrivateTokenFile(path string) ([]byte, error) {
 	if err := checkTokenACL(windows.Handle(f.Fd())); err != nil {
 		return nil, fmt.Errorf("bearer token file must be owned by the server account with a private ACL: %w", err)
 	}
-	return io.ReadAll(f)
+	return readBoundedTokenFile(f)
 }
 
 // Check the same handle we will read. Windows' FileMode cannot show ACLs.

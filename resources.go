@@ -38,6 +38,13 @@ func (a *App) readExportResource(ctx context.Context, raw string, slots chan str
 	if len(id) != 40 || strings.Contains(id, "/") {
 		return nil, mcp.ResourceNotFoundError(raw)
 	}
+	expectedDir := filepath.Join(a.config.Get().StateDir, "exports")
+	isExport := func(item ticket) bool {
+		return item.direction == "download" && item.tempPath != "" && filepath.Dir(item.path) == expectedDir
+	}
+	if item, ok := a.transfers.get(id); !ok || !isExport(item) {
+		return nil, mcp.ResourceNotFoundError(raw)
+	}
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
@@ -52,11 +59,7 @@ func (a *App) readExportResource(ctx context.Context, raw string, slots chan str
 		return nil, mcp.ResourceNotFoundError(raw)
 	}
 	defer f.Close()
-	if ticket.direction != "download" || ticket.tempPath == "" {
-		return nil, mcp.ResourceNotFoundError(raw)
-	}
-	expectedDir := filepath.Join(a.config.Get().StateDir, "exports")
-	if filepath.Dir(ticket.path) != expectedDir {
+	if !isExport(ticket) {
 		return nil, mcp.ResourceNotFoundError(raw)
 	}
 	b, e := readResourceBlob(f)

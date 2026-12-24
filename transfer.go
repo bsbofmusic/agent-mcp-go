@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -174,7 +175,7 @@ func uploadReadStatus(err error, oversized, empty bool) int {
 	switch {
 	case oversized || errors.As(err, &tooLarge):
 		return http.StatusRequestEntityTooLarge
-	case errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+	case errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
 		return http.StatusRequestTimeout
 	case empty || err != nil:
 		return http.StatusBadRequest
@@ -456,6 +457,13 @@ func openTransferDownload(item ticket) (*os.File, error) {
 // The caller owns the returned descriptor. Root cleanup cannot close it and
 // concurrent ranges have separate seek cursors. Only opening takes the lock.
 func (t *TransferManager) openDownload(id string) (*os.File, ticket, error) {
+	// A download must never queue behind a streaming upload.
+	t.mu.Lock()
+	download := t.tickets[id].direction == "download"
+	t.mu.Unlock()
+	if !download {
+		return nil, ticket{}, os.ErrNotExist
+	}
 	unlock, ok := t.lockUpload(id)
 	if !ok {
 		return nil, ticket{}, os.ErrNotExist

@@ -4,7 +4,6 @@ package main
 
 import (
 	"errors"
-	"io"
 	"os"
 	"syscall"
 )
@@ -69,10 +68,5 @@ func readPrivateTokenFile(path string) ([]byte, error) {
 	if fi.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("bearer token file must be owner-only (0600)")
 	}
-	const maxBytes = 16 << 10
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if len(data) > maxBytes {
-		return nil, errors.New("bearer token file exceeds 16 KiB")
-	}
-	return data, err
+	return readBoundedTokenFile(f)
 }

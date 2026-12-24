@@ -87,5 +87,20 @@ func TestV442ReadInvalidUTF8(t *testing.T) {
 		if !strings.HasPrefix(got, "1\tx"+strings.Repeat("�", 30)+"\n\n(") || !strings.Contains(got, "byte_offset=31 for more") {
 			t.Fatalf("replacement budget did not advance: %q", got)
 		}
+		for _, pos := range []int{31, 62} {
+			got = read(t, 0, pos)
+			if !strings.HasPrefix(got, "1\t"+strings.Repeat("�", 31)+"\n\n(") || !strings.Contains(got, fmt.Sprintf("byte_offset=%d for more", pos+31)) {
+				t.Fatalf("continuation at %d did not advance: %q", pos, got)
+			}
+		}
+	})
+	t.Run("bad byte on a later line", func(t *testing.T) {
+		write(t, strings.Repeat("a", 100)+"\nx\xe9y\n")
+		if got := read(t, 0, 0); !strings.Contains(got, "byte_offset=93 for more") {
+			t.Fatalf("expected split line: %q", got)
+		}
+		if got := read(t, 0, 93); got != "1\taaaaaaa\n2\tx�y\n" {
+			t.Fatalf("unexpected continuation: %q", got)
+		}
 	})
 }

@@ -448,7 +448,10 @@ func (a *App) canonicalSkillItems(roots []string) ([]SkillInfo, error) {
 		statKeys.WriteByte('\n')
 		statsOK = statsOK && ok
 	}
-	stats := statKeys.String()
+	var stats string
+	if statsOK {
+		stats = statKeys.String()
+	}
 
 	cache := &a.skillsCache
 	cache.mu.Lock()
@@ -475,7 +478,9 @@ func (cache *skillCatalogCache) refresh(generation uint64, roots []string, stats
 		cache.hits++
 		if generation > cache.published {
 			cache.published = generation
-			cache.stats = stats
+			if stats != "" {
+				cache.stats = stats
+			}
 		}
 		items := cache.items
 		cache.mu.Unlock()

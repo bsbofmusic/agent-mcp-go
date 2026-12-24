@@ -158,8 +158,12 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 	defer parent.Remove(staged)
 	workspacePublish.Lock()
 	defer workspacePublish.Unlock()
-	if _, err := workspaceWriteMode(parent, name); err != nil {
+	newMode, err := workspaceWriteMode(parent, name)
+	if err != nil {
 		return err
+	}
+	if newMode != mode {
+		return errors.New("write target permissions changed during write")
 	}
 	return replaceRootFile(parent, staged, name)
 }
