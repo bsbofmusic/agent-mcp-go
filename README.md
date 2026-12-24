@@ -101,17 +101,17 @@ curl -fsS http://127.0.0.1:3100/healthz              # verifies X-AMG-Version
 
 ## Highlights
 
-- **Upstream-Standard Core:** Built directly on the official [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) (Streamable HTTP, `StdioTransport`, OAuth 2.1 discovery) and Go stdlib `os.OpenRoot` confinement. Zero bespoke protocols, zero Docker requirement.
+- **Upstream-Standard Core:** Built directly on the official [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) (Streamable HTTP, `IOTransport` for stdio, OAuth 2.1 discovery) and Go stdlib `os.OpenRoot` confinement. AMG defines its own HTTP `PATCH` framing for resumable uploads. Docker is optional.
 - **One Workspace, Any Client:** Connect Gemini Web, Claude, Codex, Cursor, DSH, or any standard MCP client to the same workspace with bounded on-demand context (`AGENTS.md` / `CLAUDE.md`, Skills index, live upstream MCP discovery).
 - **Production Hardened:** Concurrent multi-agent `git worktree` support, independent Shell yield windows, process-tree termination with zero orphans, 16 MiB chunked uploads with SHA-256 & `409` no-clobber, and hot-tunable limits via `settings`.
 
 ## Benchmarks
 
-Measured on a single Linux `amd64` host against the release binary (`CGO_ENABLED=0`, 16-dimension adversarial & concurrency suite):
+These historical results were [first published](https://github.com/bsbofmusic/agent-mcp-go/commit/acad54fd647fec24af7a8e17e081ef5924c33b01) on the **v4.2.0** codebase. The 16 adversarial and concurrency tests ran on a single Linux `amd64` host with a `CGO_ENABLED=0` release binary. The search benchmark requires `ripgrep` (`rg`) on `PATH`.
 
 | Metric | Measured Result | Notes |
 | --- | --- | --- |
-| Static binary size | **~19 MB** | Zero CGO, zero external runtime |
+| Static binary size | **~19 MB** | Excludes external tools such as `rg` |
 | 16-worker concurrency storm (320 mixed calls) | **0.19s total · P50 7.8 ms · P99 20.7 ms** | 320/320 succeeded over `/mcp/stateless` |
 | Resident memory & FDs after full stress suite | **13.8 MB → 21.0 MB RSS · 8 → 8 FDs** | Zero descriptor or goroutine leak |
 | 6.4 MB `ripgrep` match flood | **45.1 ms** (bounded to 1 MiB cap) | Prevents context blowup & OOM |
@@ -188,8 +188,8 @@ AMG prefers upstream standards over local code. Each adapter below will be retir
 
 | # | Current Adapter | Retirement Condition & Upstream Tracking |
 | --- | --- | --- |
-| 1 | AgentGateway dump & `# agw-desc` parsing | Stable runtime API returning active route IDs, paths, and descriptions without initializing backends. [AgentGateway #4724](https://github.com/agentgateway/agentgateway/issues/4724) · [Draft PR #4808](https://github.com/agentgateway/agentgateway/pull/4808) |
-| 2 | `initialize` Skills index & local `skills` tool | `go-sdk/extensions/skills` (SEP-2640) is merged; retire once stable and supported end-to-end by target clients such as Gemini and Claude. [ext-skills](https://github.com/modelcontextprotocol/ext-skills) · [Go SDK #1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238) · [Go SDK #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
+| 1 | AgentGateway dump & `# agw-desc` parsing | Stable runtime API returning active route IDs, paths, and descriptions without initializing backends. [AgentGateway #4724](https://github.com/agentgateway/agentgateway/issues/4724) · [PR #4808](https://github.com/agentgateway/agentgateway/pull/4808) |
+| 2 | `initialize` Skills index & local `skills` tool | [Skills protocol support](https://github.com/modelcontextprotocol/go-sdk/pull/1238) (SEP-2640) merged into Go SDK `main`. The [v1.9.1 release](https://github.com/modelcontextprotocol/go-sdk/tree/v1.9.1) does not include it. Retire the local tool once a stable release and target clients such as Gemini and Claude support it end to end. [ext-skills](https://github.com/modelcontextprotocol/ext-skills) · [Filesystem provider PR #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
 | 3 | Progressive upstream MCP discovery | Stable open-source gateway or SDK offers on-demand list/schema/call, native passthrough, and per-route fault isolation (closed-source Enterprise modes excluded). [AgentGateway #1239](https://github.com/agentgateway/agentgateway/issues/1239) · [Tool modes](https://docs.solo.io/agentgateway/standalone/latest/mcp/tool-mode/) |
 | 4 | Built-in OAuth 2.1 issuer & DCR | Open-source gateway + lightweight IdP handles target clients with CIMD & `iss` validation (RFC 7591 DCR is deprecated in `2026-07-28`); owner bearer checks stay in AMG. [2026-07-28 Changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog) · [SEP-2468](https://modelcontextprotocol.io/seps/2468-recommend-issuer-claim-for-auth) · [AgentGateway #4807](https://github.com/agentgateway/agentgateway/issues/4807) |
 | 5 | Non-interactive Shell task polling | Stable `io.modelcontextprotocol/tasks` ([SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension), replacing legacy SEP-1686) in Go SDK & target clients covers polling, cancellation, and recovery; interactive `stdin` and process trees stay in AMG. [Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559) · [Go SDK #1335](https://github.com/modelcontextprotocol/go-sdk/issues/1335) |
@@ -202,7 +202,7 @@ Prioritized upgrade checklist for keeping AMG a single-binary, zero-bloat core w
 | Priority | Capabilities & Standards | Why & When to Adopt |
 | --- | --- | --- |
 | **1 · Adopt Next** *(pure upstream, zero new tools)* | **Stateless core** (SEP-2575 / SEP-2567 + `server/discover`), **list cache hints** (SEP-2549 `ttlMs` / `cacheScope`), **HTTP routing headers** (SEP-2243 `Mcp-Method` / `Mcp-Name`) & **W3C Trace Context** (SEP-414), **OAuth CIMD + `iss`** ([SEP-2468](https://modelcontextprotocol.io/seps/2468-recommend-issuer-claim-for-auth)), inline **`notifications/progress`** ([Progress spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress)) | Already supported in [`go-sdk v1.7.0+`](https://github.com/modelcontextprotocol/go-sdk) and [MCP `2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28/changelog). Unifies stateless transport, cuts repeated schema traffic, improves proxy observability, and emits progress whenever a client passes `progressToken`. |
-| **2 · Replace Local Code** *(official extensions)* | **Skills** (`io.modelcontextprotocol/skills`, [SEP-2640](https://github.com/modelcontextprotocol/ext-skills)), **Tasks** (`io.modelcontextprotocol/tasks`, [SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)), **Stateless Multi-Round-Trip `input_required`** (SEP-2322) | `go-sdk/extensions/skills` is already merged; Tasks is landing via [Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559). Adopt once Go SDK & target clients stabilize to delete AMG's local adapters and support standard confirmation flows. |
+| **2 · Replace Local Code** *(official extensions)* | **Skills** (`io.modelcontextprotocol/skills`, [SEP-2640](https://github.com/modelcontextprotocol/ext-skills)), **Tasks** (`io.modelcontextprotocol/tasks`, [SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)), **Stateless Multi-Round-Trip `input_required`** (SEP-2322) | `go-sdk/extensions/skills` is on `main` and absent from AMG's pinned SDK v1.9.1. Track Tasks in [Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559). Adopt once Go SDK & target clients stabilize to delete AMG's local adapters and support standard confirmation flows. |
 | **3 · Watchlist** | **Events extension** ([SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)) | Finalized Oct 2026 for async build/test/file-change subscriptions; wait for Go SDK and host support instead of building a custom event bus. |
 | **4 · Explicitly Skipped** | Deprecated **Roots / Sampling / Logging** (SEP-2577); UI-centric **MCP Apps** (SEP-1865); **custom batch file DSLs**; **mandatory AgentGateway dependency** | Keep AMG lean: clients already parallelize `tools/call` (or use `shell` for bulk edits), and AgentGateway remains an optional outer multi-server gateway rather than a required runtime base. |
 
@@ -213,7 +213,7 @@ Prioritized upgrade checklist for keeping AMG a single-binary, zero-bloat core w
 
 | Capability | Source | Responsibility |
 | --- | --- | --- |
-| MCP protocol & transports | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server, `StdioTransport`, Streamable HTTP, `auth.RequireBearerToken`, OAuth metadata |
+| MCP protocol & transports | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server, `IOTransport` for stdio, Streamable HTTP, `auth.RequireBearerToken`, OAuth metadata |
 | Tool JSON Schema | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | Deriving and validating tool schemas from Go structs |
 | YAML frontmatter | [`go.yaml.in/yaml/v3`](https://github.com/yaml/go-yaml) | Parsing `SKILL.md` frontmatter |
 | Rate limiting & Windows APIs | `golang.org/x/time/rate`, `golang.org/x/sys/windows` | OAuth rate limits; Job Objects, `LockFileEx`, stdin pipes, token ACLs |
@@ -223,7 +223,7 @@ Prioritized upgrade checklist for keeping AMG a single-binary, zero-bloat core w
 
 ## Build from Source
 
-Requires **Go 1.26+**:
+Build with **Go 1.26+**. Install `ripgrep` and make sure `rg` is on `PATH` before running the test suite.
 
 ```sh
 CGO_ENABLED=0 go test -count=1 ./...
@@ -234,4 +234,4 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ## Documentation & License
 
 - [Configuration reference](docs/configuration.md) · [Client & ecosystem integrations](docs/integrations.md) · [Security model](docs/security.md) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
-- Released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`). Patch grammar and workspace tool semantics draw inspiration from [Codex Free](https://github.com/hypnguyen1209/codex-free) (MIT); see [NOTICE](NOTICE).
+- [AMG v4.4.0](https://github.com/bsbofmusic/agent-mcp-go/blob/v4.4.0/LICENSE) was released under MIT. The `main` branch uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`). Patch grammar and workspace tool semantics draw inspiration from [Codex Free](https://github.com/hypnguyen1209/codex-free) (MIT). See [NOTICE](NOTICE).

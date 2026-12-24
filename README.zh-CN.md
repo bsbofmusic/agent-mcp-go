@@ -101,17 +101,17 @@ curl -fsS http://127.0.0.1:3100/healthz              # 校验服务状态与 X-A
 
 ## 核心特点
 
-- **公版底座，零重造轮子：** 直接基于官方 [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk)（Streamable HTTP、`StdioTransport`、OAuth 2.1 发现）与 Go 标准库 `os.OpenRoot` 沙箱构建，无自定义协议、无 Docker 依赖。
+- **官方 SDK 与标准库：** 直接基于官方 [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk)（Streamable HTTP、用于 stdio 的 `IOTransport`、OAuth 2.1 发现）与 Go 标准库 `os.OpenRoot` 沙箱构建。断点续传使用 AMG 定义的 HTTP `PATCH` 分片格式。运行 AMG 无需 Docker。
 - **一台工作主机，任意客户端接入：** Gemini 网页版、Claude、Codex、Cursor、DSH 等任意标准 MCP 客户端共用同一套工作区，握手期按需下发有界上下文（`AGENTS.md` / `CLAUDE.md`、Skills 索引与上游 MCP 发现）。
 - **生产级稳定性与并发：** 原生适配多 Agent 并行 `git worktree`、独立 Shell yield 窗口、进程树强杀零孤儿、16 MiB 分片续传（SHA-256 + `409` 防覆盖）以及免重启 `settings` 热调参。
 
 ## 实测性能与稳定性
 
-在单台 Linux `amd64` 主机上对正式发布二进制（`CGO_ENABLED=0`）执行 10 维度 16 项对抗与高并发压测的实测数据：
+下表是 **v4.2.0** 代码版本的[历史压测记录](https://github.com/bsbofmusic/agent-mcp-go/commit/acad54fd647fec24af7a8e17e081ef5924c33b01)。10 个维度的 16 项对抗与高并发测试在单台 Linux `amd64` 主机上使用 `CGO_ENABLED=0` 的发布版二进制执行。检索压测需要在 `PATH` 中提供 `ripgrep`（`rg`）。
 
 | 指标 | 实测结果 | 说明 |
 | --- | --- | --- |
-| 单静态二进制体积 | **约 19 MB** | 零 CGO，零外部运行时依赖 |
+| 单静态二进制体积 | **约 19 MB** | 不含 `rg` 等外部工具 |
 | 16 并发 320 次混合风暴 | **总耗时 0.19s · P50 7.8 ms · P99 20.7 ms** | `/mcp/stateless` 320/320 全过 |
 | 全量压测前后内存与句柄 | **RSS 13.8 MB → 21.0 MB · FD 8 → 8** | 零句柄与协程泄漏 |
 | 6.4 MB `ripgrep` 命中洪水 | **45.1 ms**（自动截断在 1 MiB 上限内） | 防止上下文撑爆与 OOM |
@@ -188,8 +188,8 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 
 | # | 当前自研适配 | 退役验收条件与上游跟踪 |
 | --- | --- | --- |
-| 1 | AgentGateway dump 与 `# agw-desc` 解析 | 稳定版运行时 API 直接返回活跃路由 ID、路径与描述且不初始化后端。[AgentGateway #4724](https://github.com/agentgateway/agentgateway/issues/4724) · [Draft PR #4808](https://github.com/agentgateway/agentgateway/pull/4808) |
-| 2 | `initialize` Skills 摘要与本地 `skills` 工具 | `go-sdk/extensions/skills`（SEP-2640）已合入；待稳定且 Gemini、Claude 等目标客户端端到端跑通后退役本地工具。[ext-skills](https://github.com/modelcontextprotocol/ext-skills) · [Go SDK #1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238) · [Go SDK #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
+| 1 | AgentGateway dump 与 `# agw-desc` 解析 | 稳定版运行时 API 直接返回活跃路由 ID、路径与描述且不初始化后端。[AgentGateway #4724](https://github.com/agentgateway/agentgateway/issues/4724) · [PR #4808](https://github.com/agentgateway/agentgateway/pull/4808) |
+| 2 | `initialize` Skills 摘要与本地 `skills` 工具 | [Skills 协议支持](https://github.com/modelcontextprotocol/go-sdk/pull/1238)（SEP-2640）已合入 Go SDK 主干，[v1.9.1](https://github.com/modelcontextprotocol/go-sdk/tree/v1.9.1) 发布包尚未包含。待稳定版发布且 Gemini、Claude 等目标客户端端到端跑通后退役本地工具。[ext-skills](https://github.com/modelcontextprotocol/ext-skills) · [文件系统提供方 PR #1240](https://github.com/modelcontextprotocol/go-sdk/pull/1240) |
 | 3 | 上游 MCP 渐进式发现与转发 | 开源网关或 SDK 稳定支持按需 list/schema/call、原生结果透传与单源故障隔离（闭源企业版不计入）。[AgentGateway #1239](https://github.com/agentgateway/agentgateway/issues/1239) · [Tool modes](https://docs.solo.io/agentgateway/standalone/latest/mcp/tool-mode/) |
 | 4 | 内置 OAuth 2.1 签发器与 DCR | 开源网关配合轻量 IdP 支持 CIMD 与 `iss` 校验（RFC 7591 DCR 在 `2026-07-28` 已标记废弃）；本机 Bearer 守门保留在 AMG。[2026-07-28 变更日志](https://modelcontextprotocol.io/specification/2026-07-28/changelog) · [SEP-2468](https://modelcontextprotocol.io/seps/2468-recommend-issuer-claim-for-auth) · [AgentGateway #4807](https://github.com/agentgateway/agentgateway/issues/4807) |
 | 5 | 非交互 Shell 长任务轮询与回执 | Go SDK 与目标客户端稳定支持 `io.modelcontextprotocol/tasks`（[SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)，取代旧版 SEP-1686）；交互 `stdin` 与进程树管理保留在 AMG。[Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559) · [Go SDK #1335](https://github.com/modelcontextprotocol/go-sdk/issues/1335) |
@@ -202,7 +202,7 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 | 优先级 | 公版能力与规范 | 演进策略与落地时机 |
 | --- | --- | --- |
 | **1 · 优先白嫖** *(纯公版、零新增工具)* | **无状态核心协议**（SEP-2575 / SEP-2567 + `server/discover`）、**列表缓存提示**（SEP-2549 `ttlMs` / `cacheScope`）、**HTTP 标准路由头**（SEP-2243 `Mcp-Method` / `Mcp-Name`）与 **W3C Trace Context**（SEP-414）、**OAuth CIMD + `iss`**（[SEP-2468](https://modelcontextprotocol.io/seps/2468-recommend-issuer-claim-for-auth)）、内联 **`notifications/progress`**（[Progress 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress)） | [`go-sdk v1.7.0+`](https://github.com/modelcontextprotocol/go-sdk) 与 [MCP `2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28/changelog) 已就绪。可统一无状态入口、减少重复拉取 schema 的开销、增强反代观测与限流，并在客户端携带 `progressToken` 时原生推送长命令进度。 |
-| **2 · 用公版做减法** *(官方扩展)* | **Skills 扩展**（`io.modelcontextprotocol/skills`，[SEP-2640](https://github.com/modelcontextprotocol/ext-skills)）、**Tasks 扩展**（`io.modelcontextprotocol/tasks`，[SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)）、**无状态多轮交互 MRTR**（SEP-2322 `input_required`） | `go-sdk/extensions/skills` 已合入，Tasks 正在 [Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559) 收口。待 Go SDK 与主流宿主稳定后接入，直接退役本地适配层并获得标准二次确认流。 |
+| **2 · 用公版做减法** *(官方扩展)* | **Skills 扩展**（`io.modelcontextprotocol/skills`，[SEP-2640](https://github.com/modelcontextprotocol/ext-skills)）、**Tasks 扩展**（`io.modelcontextprotocol/tasks`，[SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)）、**无状态多轮交互 MRTR**（SEP-2322 `input_required`） | `go-sdk/extensions/skills` 已合入主干，AMG 固定使用的 SDK v1.9.1 尚未包含。Tasks 进展见 [Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559)。待 Go SDK 与主流宿主稳定后接入，直接退役本地适配层并获得标准二次确认流。 |
 | **3 · 持续观望** | **Events 扩展**（[SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)） | 2026 年 10 月定稿，用于构建完成或文件变更等异步事件订阅；等 Go SDK 与宿主跟进，不提前自研事件总线。 |
 | **4 · 明确不做** | 已废弃的 **Roots / Sampling / Logging**（SEP-2577）、偏前端卡片的 **MCP Apps**（SEP-1865）、**自研批量文件 DSL**、**强绑定 AgentGateway 为必选底座** | 守住小钢炮边界：多文件操作靠客户端并行 `tools/call` 或 `shell`；AgentGateway 保持为可选的多服聚合外挂网关，不破坏单二进制独立运行。 |
 
@@ -213,7 +213,7 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 
 | 能力 | 公版来源 | 用途 |
 | --- | --- | --- |
-| MCP 协议与传输 | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server、`StdioTransport`、Streamable HTTP、`auth.RequireBearerToken`、OAuth 元数据 |
+| MCP 协议与传输 | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server、用于 stdio 的 `IOTransport`、Streamable HTTP、`auth.RequireBearerToken`、OAuth 元数据 |
 | 工具契约 Schema | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | 从 Go 结构体派生并校验工具输入输出 Schema |
 | YAML 解析 | [`go.yaml.in/yaml/v3`](https://github.com/yaml/go-yaml) | 解析 `SKILL.md` frontmatter |
 | 限流与 Windows 系统调用 | `golang.org/x/time/rate`、`golang.org/x/sys/windows` | OAuth 令牌桶限流；Job Objects、`LockFileEx`、stdin 管道与 ACL 校验 |
@@ -223,7 +223,7 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 
 ## 从源码构建
 
-需要 **Go 1.26+**：
+构建需要 **Go 1.26+**。运行测试前请安装 `ripgrep`，并确认 `PATH` 中可以找到 `rg`。
 
 ```sh
 CGO_ENABLED=0 go test -count=1 ./...
@@ -234,4 +234,4 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ## 文档导航与许可证
 
 - [配置参考](docs/configuration.md) · [客户端与生态接入](docs/integrations.md) · [安全模型](docs/security.md) · [安全策略](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [变更日志](CHANGELOG.md)
-- 基于 [MIT + NO CLAUDE 许可证 (MITNC-1.0)](LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）发布。补丁语法与工作空间工具语义参考了 [Codex Free](https://github.com/hypnguyen1209/codex-free)（MIT 许可），详见 [NOTICE](NOTICE)。
+- [AMG v4.4.0](https://github.com/bsbofmusic/agent-mcp-go/blob/v4.4.0/LICENSE) 按 MIT 许可证发布。`main` 主干使用 [MIT + NO CLAUDE 许可证 (MITNC-1.0)](LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）。补丁语法与工作空间工具语义参考了 [Codex Free](https://github.com/hypnguyen1209/codex-free)（MIT 许可），详见 [NOTICE](NOTICE)。

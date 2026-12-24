@@ -112,7 +112,9 @@ Use the [HTTPS and OAuth setup below](#gemini-web-and-oauth-clients) with `/mcp/
 
 ## Gemini Web and OAuth clients
 
-Hosted clients such as Google Gemini Web Connected Apps and Claude Web sign in through a browser and cannot attach a static `Authorization` header. AMG ships an OAuth 2.1 authorization server as an optional entry point for these hosts: it is disabled by default, and every field is documented in [configuration](configuration.md#oauth-authorization-server). *(Note: active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued.)*
+Hosted clients such as Google Gemini Web Connected Apps and Claude Web can sign in through a browser. AMG ships an OAuth 2.1 authorization server as an optional entry point for these hosts: it is disabled by default, and every field is documented in [configuration](configuration.md#oauth-authorization-server). *(Note: active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued.)*
+
+[Claude remote MCP connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) also support static request headers. For AMG, select **API key**, enter the raw token from `token_file`, and choose **Authorization: Bearer** under **Send as**. Claude adds the `Bearer` prefix automatically.
 
 Point `public_url` at a stable HTTPS origin first, then enable OAuth and restart:
 
