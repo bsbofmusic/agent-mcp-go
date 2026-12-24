@@ -319,7 +319,8 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	resource := item.resource
-	if resource.staged == "" {
+	createdStage := resource.staged == ""
+	if createdStage {
 		f, name, path, err := t.createChunkStage(item)
 		if err != nil {
 			if errors.Is(err, errReplacementACL) {
@@ -338,28 +339,38 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 		t.mu.Unlock()
 	}
 	f := resource.file
-	if _, err := f.Seek(off, io.SeekStart); err != nil {
-		http.Error(w, "staging unavailable", 500)
-		return
-	}
 	rollback := func() {
-		if err := f.Truncate(off); err != nil {
+		if createdStage {
+			// No bytes accepted yet. Release the stage and length so this
+			// ticket can retry with a different Upload-Length or a PUT.
+			resource.closeStage()
+			t.flushChunkLedger()
+			item.total = 0
+			t.mu.Lock()
+			t.tickets[id] = item
+			t.mu.Unlock()
+		} else if err := f.Truncate(off); err != nil {
 			t.forgetLocked(id)
 			return
 		}
 		w.Header().Set("Upload-Offset", strconv.FormatInt(off, 10))
 	}
-	body := t.newUploadBodyReader(w, r.Body, chunkLimit)
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		rollback()
+		http.Error(w, "staging unavailable", 500)
+		return
+	}
+	body := t.newUploadBodyReader(w, r.Body, min(chunkLimit, total-off))
 	n, err := io.Copy(f, body)
 	if err == nil {
 		body.clear()
 	}
-	if err != nil || n == 0 || n > total-off {
+	if status := uploadReadStatus(err, n > total-off, n == 0); status != http.StatusOK {
 		rollback()
 		if err != nil {
 			w.Header().Set("Connection", "close")
 		}
-		http.Error(w, "chunk interrupted, oversized or empty", 413)
+		http.Error(w, "chunk interrupted, oversized or empty", status)
 		return
 	}
 	if err = f.Sync(); err != nil {
@@ -367,6 +378,7 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "disk sync failed", 500)
 		return
 	}
+	createdStage = false // Publication failures still retry from the last acknowledged offset.
 	if off+n < item.total {
 		item.offset = off + n
 		item.expiry = time.Now().Add(transferTicketTTL)
@@ -408,10 +420,16 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 	fmt.Fprintf(w, "saved_bytes=%d sha256=%s", item.total, hex.EncodeToString(h.Sum(nil)))
 }
 func (t *TransferManager) sweepExpired() {
+	var expired []*transferResource
 	t.mu.Lock()
 	for id, item := range t.tickets {
-		t.expireLocked(id, item)
+		if _, resource := t.expireLocked(id, item); resource != nil {
+			expired = append(expired, resource)
+		}
 	}
 	t.mu.Unlock()
+	for _, resource := range expired {
+		resource.close()
+	}
 	t.flushChunkLedger()
 }

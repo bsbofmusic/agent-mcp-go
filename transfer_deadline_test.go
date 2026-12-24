@@ -185,7 +185,7 @@ func TestTransferUploadIdleTimeoutAbortsStalledStreamAndRollsBack(t *testing.T) 
 		}
 		body2, _ := io.ReadAll(resp2.Body)
 		resp2.Body.Close()
-		if resp2.StatusCode != http.StatusRequestEntityTooLarge {
+		if resp2.StatusCode != http.StatusRequestTimeout {
 			t.Fatalf("stalled chunk status=%d body=%s", resp2.StatusCode, body2)
 		}
 		if !resp2.Close {
@@ -266,7 +266,7 @@ func TestTransferUploadIdleTimeoutAbortsStalledStreamAndRollsBack(t *testing.T) 
 		}
 		_, _ = io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		if resp.StatusCode != http.StatusRequestTimeout {
 			t.Fatalf("stalled PUT status=%d", resp.StatusCode)
 		}
 		if !resp.Close {
@@ -356,7 +356,7 @@ func TestTransferUploadMaxDurationCapsSlowDrip(t *testing.T) {
 	}
 	_, _ = io.ReadAll(resp2.Body)
 	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusRequestEntityTooLarge {
+	if resp2.StatusCode != http.StatusRequestTimeout {
 		t.Fatalf("slow-drip status=%d elapsed=%s", resp2.StatusCode, elapsed)
 	}
 	if !resp2.Close {

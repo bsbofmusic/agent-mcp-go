@@ -30,22 +30,23 @@ func TestTransferBoundaryChunkFailureRetainsOffsetAndDescriptor(t *testing.T) {
 	if !ok {
 		t.Fatal("prepare failed")
 	}
-	bad := io.MultiReader(strings.NewReader("bad"), transferReadFailure{})
-	if w := boundaryRequest(a, id, "PATCH", 0, 6, bad); w.Code != 413 {
-		t.Fatalf("interrupted chunk: %d %s", w.Code, w.Body.String())
-	}
-	item, ok := a.transfers.get(id)
-	if !ok || item.offset != 0 || item.resource.file == nil {
-		t.Fatal("failed chunk lost retry state")
-	}
-	fi, e := item.resource.file.Stat()
-	if e != nil || fi.Size() != 0 {
-		t.Fatalf("failed chunk did not roll back: %v %v", fi, e)
-	}
 	if w := boundaryRequest(a, id, "PATCH", 0, 6, strings.NewReader("abc")); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	stageFD := item.resource.file
+	first, _ := a.transfers.get(id)
+	stageFD := first.resource.file
+	bad := io.MultiReader(strings.NewReader("bad"), transferReadFailure{})
+	if w := boundaryRequest(a, id, "PATCH", 3, 6, bad); w.Code != 400 || w.Header().Get("Upload-Offset") != "3" {
+		t.Fatalf("interrupted chunk: %d %s", w.Code, w.Body.String())
+	}
+	item, ok := a.transfers.get(id)
+	if !ok || item.offset != 3 || item.resource.file != stageFD {
+		t.Fatal("failed chunk lost retry state")
+	}
+	fi, e := item.resource.file.Stat()
+	if e != nil || fi.Size() != 3 {
+		t.Fatalf("failed chunk did not roll back: %v %v", fi, e)
+	}
 	parent := item.resource.parent
 	w := boundaryRequest(a, id, "PATCH", 3, 6, strings.NewReader("def"))
 	sum := sha256.Sum256([]byte("abcdef"))
@@ -139,7 +140,7 @@ func TestChunkRollbackFailureReleasesTicket(t *testing.T) {
 		}
 	}}
 	w := boundaryRequest(a, id, "PATCH", 3, 6, body)
-	if w.Code != 413 || w.Header().Get("Upload-Offset") != "" {
+	if w.Code != 400 || w.Header().Get("Upload-Offset") != "" {
 		t.Fatalf("unrecoverable chunk reported a retry offset or wrong status: %d", w.Code)
 	}
 	if _, ok := a.transfers.get(id); ok || item.resource.parent != nil {
@@ -180,7 +181,7 @@ func testFailedStageRemoval(t *testing.T, method string) {
 			t.Fatal(err)
 		}
 	}}
-	if w := boundaryRequest(a, id, method, 0, 6, body); w.Code != 413 {
+	if w := boundaryRequest(a, id, method, 0, 6, body); w.Code != 400 {
 		t.Fatal(w.Body.String())
 	}
 	m.forget(id)

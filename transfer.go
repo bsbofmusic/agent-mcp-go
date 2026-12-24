@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,7 +18,6 @@ import (
 
 type TransferInput struct {
 	Direction string `json:"direction" jsonschema:"upload or download"`
-	Scope     string `json:"scope,omitempty"`
 	Path      string `json:"path" jsonschema:"VPS target path; absolute, or relative to the configured default working directory."`
 	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"For upload only: explicitly allow replacing an existing file. False by default to protect data."`
 }
@@ -168,6 +168,21 @@ func (r *uploadDeadlineReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func uploadReadStatus(err error, oversized, empty bool) int {
+	var tooLarge *http.MaxBytesError
+	var netErr net.Error
+	switch {
+	case oversized || errors.As(err, &tooLarge):
+		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+		return http.StatusRequestTimeout
+	case empty || err != nil:
+		return http.StatusBadRequest
+	default:
+		return http.StatusOK
+	}
+}
+
 func newTransferManager() *TransferManager {
 	return &TransferManager{tickets: map[string]ticket{}, uploadLocks: map[string]*sync.Mutex{}}
 }
@@ -203,21 +218,21 @@ func (t *TransferManager) flushChunkLedger() {
 	}
 }
 
-// Called with the map lock held; never wait for an active upload here.
-func (t *TransferManager) expireLocked(id string, item ticket) bool {
+// An expired ticket is unusable even while busy. Detach it only when idle,
+// and leave filesystem cleanup to the caller after it releases the map lock.
+func (t *TransferManager) expireLocked(id string, item ticket) (bool, *transferResource) {
 	if !time.Now().After(item.expiry) {
-		return false
+		return false, nil
 	}
 	if lock := t.uploadLocks[id]; lock != nil {
 		if !lock.TryLock() {
-			return true
+			return true, nil
 		}
 		defer lock.Unlock()
 	}
-	item.resource.close()
 	delete(t.tickets, id)
 	delete(t.uploadLocks, id)
-	return true
+	return true, item.resource
 }
 func (t *TransferManager) lockUpload(id string) (func(), bool) {
 	t.mu.Lock()
@@ -229,22 +244,20 @@ func (t *TransferManager) lockUpload(id string) (func(), bool) {
 	lock.Lock()
 	return lock.Unlock, true
 }
-func (t *TransferManager) addTicket(item ticket) (string, error) {
+func (t *TransferManager) addTicket(item ticket) (id string, err error) {
+	t.sweepExpired()
 	t.mu.Lock()
 	defer func() {
 		t.mu.Unlock()
-		t.flushChunkLedger()
+		if err != nil {
+			item.resource.close()
+		}
 	}()
-	for id, item := range t.tickets {
-		t.expireLocked(id, item)
-	}
 	if len(t.tickets) >= 128 {
-		item.resource.close()
 		return "", errors.New("too many pending transfers")
 	}
-	id, err := randomID()
+	id, err = randomID()
 	if err != nil {
-		item.resource.close()
 		return "", err
 	}
 	if t.tickets == nil {
@@ -364,12 +377,17 @@ func (t *TransferManager) prepareWorkspace(c Config, in TransferInput) (string, 
 func (t *TransferManager) get(id string) (ticket, bool) {
 	t.mu.Lock()
 	item, ok := t.tickets[id]
-	if !ok || t.expireLocked(id, item) {
+	if !ok {
 		t.mu.Unlock()
+		return ticket{}, false
+	}
+	expired, resource := t.expireLocked(id, item)
+	t.mu.Unlock()
+	if expired {
+		resource.close()
 		t.flushChunkLedger()
 		return ticket{}, false
 	}
-	t.mu.Unlock()
 	return item, true
 }
 
@@ -408,6 +426,8 @@ func (t *TransferManager) forgetLocked(id string) {
 	t.flushChunkLedger()
 }
 
+var errDownloadTooLarge = errors.New("file exceeds max_file_bytes")
+
 func openTransferDownload(item ticket) (*os.File, error) {
 	r := item.resource
 	if r == nil || r.parent == nil {
@@ -418,13 +438,17 @@ func openTransferDownload(item ticket) (*os.File, error) {
 		return nil, err
 	}
 	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > item.maxBytes {
+	if err != nil || !fi.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, errors.New("not a regular file or exceeds max_file_bytes")
+		return nil, errors.New("regular file unavailable")
 	}
 	if item.downloadIdentity != nil && !os.SameFile(item.downloadIdentity, fi) {
 		_ = f.Close()
 		return nil, errors.New("download file identity changed")
+	}
+	if fi.Size() > item.maxBytes {
+		_ = f.Close()
+		return nil, errDownloadTooLarge
 	}
 	return f, nil
 }
@@ -463,14 +487,22 @@ func (t *TransferManager) handler(a *App) http.Handler {
 				return
 			}
 			file, item, err := t.openDownload(id)
+			if errors.Is(err, errDownloadTooLarge) {
+				http.Error(w, errDownloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
 			if err != nil {
 				http.NotFound(w, r)
 				return
 			}
 			defer file.Close()
 			fi, err := file.Stat()
-			if err != nil || !fi.Mode().IsRegular() || fi.Size() > item.maxBytes {
-				http.Error(w, "file unavailable or above limit", 413)
+			if err != nil || !fi.Mode().IsRegular() {
+				http.NotFound(w, r)
+				return
+			}
+			if fi.Size() > item.maxBytes {
+				http.Error(w, errDownloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
 				return
 			}
 			name := item.name
@@ -533,7 +565,7 @@ func (t *TransferManager) handler(a *App) http.Handler {
 		n, err := io.Copy(io.MultiWriter(f, h), body)
 		if err != nil {
 			w.Header().Set("Connection", "close")
-			http.Error(w, "upload exceeds limit or interrupted", 413)
+			http.Error(w, "upload exceeds limit or interrupted", uploadReadStatus(err, false, false))
 			return
 		}
 		body.clear()
