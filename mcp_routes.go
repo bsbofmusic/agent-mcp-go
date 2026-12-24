@@ -217,7 +217,10 @@ func (source *UpstreamSource) setDescription(descriptions map[string]string) {
 // not a dialable target.
 func sourcesFromAdminDump(dump adminDump) []UpstreamSource {
 	found := make(map[string]UpstreamSource)
-	for _, bind := range dump.Binds {
+	// The first bind advertising a path wins, regardless of dump order.
+	binds := slices.Clone(dump.Binds)
+	slices.SortFunc(binds, func(a, b adminBind) int { return strings.Compare(a.Address, b.Address) })
+	for _, bind := range binds {
 		host, port, err := net.SplitHostPort(bind.Address)
 		if err != nil || port == "" {
 			continue
@@ -494,6 +497,8 @@ func (a *App) connectUpstreamRoute(parent, callCtx context.Context, source Upstr
 			err = callCtx.Err()
 		} else if source.configured {
 			err = safeConfiguredMCPError(err)
+		} else {
+			err = unwrapURLError(err)
 		}
 		return nil, nil, err
 	}
@@ -526,6 +531,8 @@ func (a *App) visitRouteToolPages(parent context.Context, source UpstreamSource,
 				err = ctx.Err()
 			} else if source.configured {
 				err = safeConfiguredMCPError(err)
+			} else {
+				err = unwrapURLError(err)
 			}
 			return "", &moduleDirectoryError{err}
 		}
@@ -630,10 +637,12 @@ func scanModuleTools(parent context.Context, cfg Config, sources []UpstreamSourc
 
 func moduleSummaries(source string, tools []*mcp.Tool) []SearchMatch {
 	matches := []SearchMatch{}
+	seen := map[string]bool{}
 	for _, tool := range tools {
-		if tool == nil || tool.Name == "" {
+		if tool == nil || tool.Name == "" || seen[tool.Name] {
 			continue
 		}
+		seen[tool.Name] = true
 		matches = append(matches, SearchMatch{SourceId: source, ToolId: tool.Name, Name: tool.Name, Description: tool.Description, Params: parameterSignature(tool.InputSchema), Score: 1})
 	}
 	return matches
@@ -925,7 +934,7 @@ func (a *App) mcpToolSchema(ctx context.Context, sourceID, tool string) (*mcp.Ca
 	var found *mcp.Tool
 	reason, err := a.visitRouteToolPages(ctx, source, func(page []*mcp.Tool) bool {
 		for _, candidate := range page {
-			if candidate != nil && candidate.Name == tool && candidate.InputSchema != nil {
+			if candidate != nil && candidate.Name == tool {
 				found = candidate
 				return false
 			}
@@ -940,6 +949,9 @@ func (a *App) mcpToolSchema(ctx context.Context, sourceID, tool string) (*mcp.Ca
 	}
 	if found == nil {
 		return nil, GetMCPOut{}, errors.New("tool schema not found in selected source")
+	}
+	if found.InputSchema == nil {
+		return nil, GetMCPOut{}, errors.New("tool found in selected source but missing inputSchema")
 	}
 	raw, err := json.Marshal(found)
 	if err != nil {
