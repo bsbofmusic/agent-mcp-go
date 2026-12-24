@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.4.2
+
+- Shell retains up to 64 finished sessions and 16 MiB of output buffers. Explicit output limits have a 256-byte floor within the global ceiling. Token estimates use raw command output, and `stop` returns the session ID if the process is still exiting after 500 ms.
+- A failed first upload chunk releases its staging file so clients can change `Upload-Length` or retry with PUT. Uploads distinguish invalid input (400), timeouts (408) and oversized bodies (413). MCP limits concurrent embedded file reads to four.
+- `read_file` replaces malformed UTF-8 on ordinary reads and counts continuation offsets in source bytes. Directory listings tolerate disappearing files. Search reports which limit stopped the results, and `./` in a glob keeps hidden files excluded.
+- Skills pages report how many entries fit. Concurrent catalogue refreshes parse outside the cache lock. Upstream discovery deduplicates tool names per source, omits transport URLs from errors and distinguishes missing input schemas from unknown tools.
+- Tightened attachment address checks, local token-file reads, workspace publication and request logging. Stdio reports relay failures. Release archives now include both README images.
+
 ## 4.4.1
 
 - Resumable uploads report the last confirmed offset when a final chunk fails verification or publication. A failed rollback retires the ticket. Failed staging-file deletions stay in the recovery ledger for the next startup.

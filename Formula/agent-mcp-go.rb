@@ -1,7 +1,7 @@
 class AgentMcpGo < Formula
   desc "Remote agent workspace over MCP"
   homepage "https://github.com/bsbofmusic/agent-mcp-go"
-  url "https://github.com/bsbofmusic/agent-mcp-go.git", tag: "v4.4.1"
+  url "https://github.com/bsbofmusic/agent-mcp-go.git", tag: "v4.4.2"
   license :cannot_represent # MITNC-1.0 (see LICENSE)
 
   depends_on "go" => :build
