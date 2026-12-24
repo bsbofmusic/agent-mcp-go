@@ -192,19 +192,19 @@ func TestBatch1BoundedBufferDrainReleasesWindow(t *testing.T) {
 		if _, err := b.Write([]byte(msg)); err != nil {
 			t.Fatal(err)
 		}
-		got, trunc := b.Drain()
+		got, trunc, _ := b.Drain()
 		if got != msg || trunc {
 			t.Fatalf("iteration %d: got %q trunc=%v, want %q trunc=false", i, got, trunc, msg)
 		}
 	}
 	// Overflow within a single window reports truncated=true once, then resets after Drain.
 	_, _ = b.Write([]byte(strings.Repeat("X", 50)))
-	got, trunc := b.Drain()
+	got, trunc, _ := b.Drain()
 	if len(got) != 32 || !trunc {
 		t.Fatalf("overflow drain: len=%d trunc=%v, want 32 true", len(got), trunc)
 	}
 	_, _ = b.Write([]byte("recovered"))
-	got2, trunc2 := b.Drain()
+	got2, trunc2, _ := b.Drain()
 	if got2 != "recovered" || trunc2 {
 		t.Fatalf("post-overflow drain: got %q trunc=%v, want recovered false", got2, trunc2)
 	}

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 type boundedBuffer struct {
 	mu        sync.Mutex
 	b         bytes.Buffer
+	total     int64 // Raw bytes since the last drain, including discarded output.
 	limit     int
 	truncated bool
 	keepTail  bool // Shell only. Search diagnostics retain just the prefix.
@@ -31,7 +33,7 @@ func newShellBuffer(global, tokens int) *boundedBuffer {
 	if tokens > 0 {
 		limit = global
 		if tokens <= global/4 { // Check before multiplying to avoid overflow.
-			limit = tokens * 4
+			limit = min(global, max(256, tokens*4))
 		}
 	}
 	return &boundedBuffer{limit: limit, keepTail: true}
@@ -41,6 +43,7 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := len(p)
+	b.total += int64(n)
 	left := min(n, max(0, b.limit-b.b.Len()))
 	b.b.Write(p[:left])
 	if left == n {
@@ -103,15 +106,17 @@ func (b *boundedBuffer) Snapshot() (string, bool) {
 // Resident-command polls drain output incrementally. Resetting the bounded
 // backing buffer on drain releases consumed bytes so long-lived sessions do not
 // fill to limit and drop subsequent output.
-func (b *boundedBuffer) Drain() (string, bool) {
+func (b *boundedBuffer) Drain() (string, bool, int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	text := b.textLocked()
 	truncated := b.truncated
+	tokens := int((b.total + 3) / 4)
 	b.b.Reset()
+	b.total = 0
 	b.tailStart = 0
 	b.truncated = false
-	return text, truncated
+	return text, truncated, tokens
 }
 
 type Session struct {
@@ -214,6 +219,45 @@ func (s *Session) isFinished() bool {
 	return !s.finished.IsZero()
 }
 
+// Called with m.mu held. Never acquire m.mu while holding a session or buffer lock.
+func (m *SessionManager) pruneFinishedLocked(now time.Time) (live int) {
+	type retained struct {
+		id       int64
+		finished time.Time
+		bytes    int
+	}
+	var completed []retained
+	total := 0
+	for id, s := range m.sessions {
+		s.mu.Lock()
+		finished := s.finished
+		s.mu.Unlock()
+		switch {
+		case finished.IsZero():
+			live++
+		case now.Sub(finished) > 30*time.Minute:
+			delete(m.sessions, id)
+		default:
+			s.output.mu.Lock()
+			size := s.output.b.Cap() // Reset retains the backing array.
+			s.output.mu.Unlock()
+			completed = append(completed, retained{id, finished, size})
+			total += size
+		}
+	}
+	const maxCount, maxBytes = 64, 16 << 20
+	if len(completed) > maxCount || total > maxBytes {
+		slices.SortFunc(completed, func(a, b retained) int { return a.finished.Compare(b.finished) })
+		for len(completed) > maxCount || total > maxBytes {
+			oldest := completed[0]
+			delete(m.sessions, oldest.id)
+			total -= oldest.bytes
+			completed = completed[1:]
+		}
+	}
+	return live
+}
+
 func (m *SessionManager) startForOwner(c Config, in CommandInput, owner string) (*Session, error) {
 	if in.Cmd == "" {
 		return nil, errors.New("cmd is required")
@@ -241,20 +285,7 @@ func (m *SessionManager) startForOwner(c Config, in CommandInput, owner string) 
 		m.mu.Unlock()
 		return nil, errors.New("shell sessions are shutting down")
 	}
-	for id, s := range m.sessions {
-		s.mu.Lock()
-		expired := !s.finished.IsZero() && time.Since(s.finished) > 30*time.Minute
-		s.mu.Unlock()
-		if expired {
-			delete(m.sessions, id)
-		}
-	}
-	live := 0
-	for _, s := range m.sessions {
-		if !s.isFinished() {
-			live++
-		}
-	}
+	live := m.pruneFinishedLocked(time.Now())
 	if live >= c.withTuningDefaults().MaxShellSessions {
 		m.mu.Unlock()
 		return nil, errors.New("too many active shell sessions")
@@ -320,6 +351,9 @@ func (m *SessionManager) startForOwner(c Config, in CommandInput, owner string) 
 		s.mu.Unlock()
 		stdin.Close()
 		cancel()
+		m.mu.Lock()
+		m.pruneFinishedLocked(time.Now())
+		m.mu.Unlock()
 		close(s.done)
 	}()
 	return s, nil
@@ -353,8 +387,7 @@ func (s *Session) snapshot() CommandOutput {
 		out.SessionID = s.ID
 	}
 	s.mu.Unlock()
-	out.Output, out.Truncated = s.output.Drain()
-	out.OriginalTokenCount = (len(out.Output) + 3) / 4
+	out.Output, out.Truncated, out.OriginalTokenCount = s.output.Drain()
 	return out
 }
 

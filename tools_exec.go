@@ -66,7 +66,7 @@ func (a *App) runArgvCommand(ctx context.Context, in RunCommandInput) (CommandOu
 	if err != nil && cmd.ProcessState == nil && childCtx.Err() == nil {
 		return CommandOutput{}, true, err
 	}
-	output, truncated := b.Snapshot()
+	output, truncated, tokens := b.Drain()
 	if truncated {
 		output += "\n[truncated]"
 	}
@@ -86,7 +86,7 @@ func (a *App) runArgvCommand(ctx context.Context, in RunCommandInput) (CommandOu
 		ExitCode:           exitCode,
 		Truncated:          truncated,
 		Error:              errMsg,
-		OriginalTokenCount: (len(output) + 3) / 4,
+		OriginalTokenCount: tokens,
 		WallTimeSeconds:    time.Since(started).Seconds(),
 	}, err != nil, nil
 }

@@ -330,7 +330,13 @@ func (a *App) registerShell(s *mcp.Server) {
 				return nil, CommandOutput{}, err
 			}
 			session.stop()
-			return nil, CommandOutput{Output: "termination requested", Finished: true}, nil
+			select {
+			case <-session.done:
+				return nil, CommandOutput{Output: "termination requested", Finished: true}, nil
+			case <-time.After(500 * time.Millisecond):
+			case <-ctx.Done():
+			}
+			return nil, CommandOutput{Output: "termination requested (process still exiting)", SessionID: session.ID}, nil
 		default:
 			return nil, CommandOutput{}, fmt.Errorf("shell action must be exec, stdin, stop or argv; got %q", action)
 		}
