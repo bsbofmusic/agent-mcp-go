@@ -20,26 +20,28 @@ import (
 	"unicode"
 )
 
-type ChatGPTFile struct {
+type NativeAttachmentFile struct {
 	DownloadURL string `json:"download_url"`
 	FileID      string `json:"file_id"`
 	MIMEType    string `json:"mime_type,omitempty"`
 	FileName    string `json:"file_name,omitempty"`
 }
 
-// ChatGPTImportInput is the validated native file object that
-// file_transfer(action=import) hands to importChatGPTFile.
-type ChatGPTImportInput struct {
-	File ChatGPTFile `json:"file"`
-	Path string      `json:"path"`
+// AttachmentImportInput is the validated native file object that
+// file_transfer(action=import) hands to importAttachmentFile.
+type AttachmentImportInput struct {
+	File NativeAttachmentFile `json:"file"`
+	Path string               `json:"path"`
 }
 
-type ChatGPTImportOutput struct {
+type AttachmentImportOutput struct {
 	ImportOutput
 	MimeType string `json:"mimeType,omitempty"`
 }
 
 var errFileDownloadURL = errors.New("attachment must use a public HTTPS download URL")
+
+var globalDownloadIPv6 = netip.MustParsePrefix("2000::/3")
 
 var reservedDownloadNetworks = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
@@ -54,6 +56,9 @@ var reservedDownloadNetworks = []netip.Prefix{
 func publicDownloadIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	if ip.Is6() && !globalDownloadIPv6.Contains(ip) {
 		return false
 	}
 	for _, network := range reservedDownloadNetworks {
@@ -108,60 +113,60 @@ var attachmentHTTP = &http.Client{
 	},
 }
 
-func (a *App) importChatGPTFile(ctx context.Context, in ChatGPTImportInput, client *http.Client) (ChatGPTImportOutput, error) {
+func (a *App) importAttachmentFile(ctx context.Context, in AttachmentImportInput, client *http.Client) (AttachmentImportOutput, error) {
 	file := in.File
 	if strings.TrimSpace(file.FileID) == "" || len(file.FileID) > 512 || strings.ContainsFunc(file.FileID, unicode.IsControl) ||
 		len(file.FileName) > 1024 || len(file.MIMEType) > 255 || strings.ContainsFunc(file.MIMEType, unicode.IsControl) {
-		return ChatGPTImportOutput{}, errors.New("invalid ChatGPT attachment metadata")
+		return AttachmentImportOutput{}, errors.New("invalid attachment metadata")
 	}
 	if len(file.DownloadURL) > 16384 {
-		return ChatGPTImportOutput{}, errFileDownloadURL
+		return AttachmentImportOutput{}, errFileDownloadURL
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.DownloadURL, nil)
 	if err != nil || validateAttachmentURL(req.URL) != nil {
-		return ChatGPTImportOutput{}, errFileDownloadURL
+		return AttachmentImportOutput{}, errFileDownloadURL
 	}
 	cfg := a.config.Get()
 	target, err := resolveConfigPath(cfg, in.Path)
-	if err != nil || strings.TrimSpace(in.Path) == "" ||
+	if err != nil || strings.TrimSpace(in.Path) == "" || uploadPathNamesDirectory(in.Path) ||
 		target == filepath.Clean(cfg.WorkRoot) || target == cfg.defaultWorkdir() {
-		return ChatGPTImportOutput{}, errors.New("attachment destination must be a new workspace file")
+		return AttachmentImportOutput{}, errors.New("attachment destination must be a new workspace file")
 	}
 	root, err := os.OpenRoot(cfg.WorkRoot)
 	if err != nil {
-		return ChatGPTImportOutput{}, err
+		return AttachmentImportOutput{}, err
 	}
 	defer root.Close()
 	rel, err := filepath.Rel(cfg.WorkRoot, target)
 	if err != nil {
-		return ChatGPTImportOutput{}, err
+		return AttachmentImportOutput{}, err
 	}
 	if _, err := root.Lstat(rel); !errors.Is(err, os.ErrNotExist) {
-		return ChatGPTImportOutput{}, errors.New("attachment destination exists or is inaccessible")
+		return AttachmentImportOutput{}, errors.New("attachment destination exists or is inaccessible")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		// http.Client errors may include the signed URL.
 		if errors.Is(err, errFileDownloadURL) {
-			return ChatGPTImportOutput{}, errFileDownloadURL
+			return AttachmentImportOutput{}, errFileDownloadURL
 		}
-		return ChatGPTImportOutput{}, errors.New("attachment download failed or expired")
+		return AttachmentImportOutput{}, errors.New("attachment download failed or expired")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return ChatGPTImportOutput{}, fmt.Errorf("attachment download returned HTTP %d", resp.StatusCode)
+		return AttachmentImportOutput{}, fmt.Errorf("attachment download returned HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > cfg.MaxFileBytes {
-		return ChatGPTImportOutput{}, errors.New("attachment exceeds the file size limit")
+		return AttachmentImportOutput{}, errors.New("attachment exceeds the file size limit")
 	}
 	dir, name := filepath.Split(rel)
 	dir = filepath.Clean(dir)
 	if err := root.MkdirAll(dir, 0700); err != nil {
-		return ChatGPTImportOutput{}, err
+		return AttachmentImportOutput{}, err
 	}
 	parent, err := root.OpenRoot(dir)
 	if err != nil {
-		return ChatGPTImportOutput{}, err
+		return AttachmentImportOutput{}, err
 	}
 	defer parent.Close()
 	hash := sha256.New()
@@ -175,16 +180,20 @@ func (a *App) importChatGPTFile(ctx context.Context, in ChatGPTImportInput, clie
 		return ctx.Err()
 	})
 	if err != nil {
-		return ChatGPTImportOutput{}, err
+		return AttachmentImportOutput{}, err
 	}
-	defer parent.Remove(staged)
-	if err := parent.Link(staged, name); err != nil {
-		return ChatGPTImportOutput{}, err
+	if err := commitTransferFile(parent, staged, name, false); err != nil {
+		_ = parent.Remove(staged)
+		return AttachmentImportOutput{}, err
 	}
 	// Audit the import source by host only. The signed download_url carries a
 	// credential in its query, so it is never logged.
+	host := req.URL.Hostname()
+	if resp.Request != nil && resp.Request.URL != nil {
+		host = resp.Request.URL.Hostname()
+	}
 	logEvent(a.requestLogger, slog.LevelInfo, eventFileImport,
-		slog.String("host", req.URL.Hostname()),
+		slog.String("host", host),
 		slog.String("path", in.Path),
 		slog.Int64("bytes", n),
 	)
@@ -192,7 +201,7 @@ func (a *App) importChatGPTFile(ctx context.Context, in ChatGPTImportInput, clie
 	if mimeType == "" {
 		mimeType = resp.Header.Get("Content-Type")
 	}
-	return ChatGPTImportOutput{ImportOutput: ImportOutput{
+	return AttachmentImportOutput{ImportOutput: ImportOutput{
 		Path: in.Path, Bytes: n, Sha256: "sha256:" + hex.EncodeToString(hash.Sum(nil)), Source: "openai_file",
 	}, MimeType: mimeType}, nil
 }

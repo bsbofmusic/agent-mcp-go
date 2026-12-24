@@ -80,16 +80,16 @@ func TestV440ReadContinuation(t *testing.T) {
 	}
 }
 
-func TestV440ReadInvalidUTF8(t *testing.T) {
+func TestV440ReadInvalidUTF8Cursor(t *testing.T) {
 	app, server := coreBoundaryServer(t)
 	client := contractClient(t, server)
 	path := filepath.Join(app.config.Get().WorkRoot, "invalid.txt")
-	if err := os.WriteFile(path, []byte("x"+strings.Repeat("\x80", 1024)), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("x茶end"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	res := coreBoundaryCall(t, client, "read_file", map[string]any{"path": path, "max_bytes": 256})
+	res := coreBoundaryCall(t, client, "read_file", map[string]any{"path": path, "byte_offset": 2, "max_bytes": 256})
 	if !res.IsError || !strings.Contains(toolText(res), "UTF-8") {
-		t.Fatalf("malformed text needs a clear error, got %.150s", toolText(res))
+		t.Fatalf("cursor inside a rune needs a clear error, got %.150s", toolText(res))
 	}
 }
 

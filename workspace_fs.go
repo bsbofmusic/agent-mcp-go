@@ -72,8 +72,8 @@ func openRootRegularFile(root *os.Root, name string, expected os.FileInfo) (*os.
 	return file, opened, nil
 }
 
-func readWorkspaceDirectory(c Config, absPath string) ([]os.DirEntry, error) {
-	file, err := openWorkspaceFile(c, absPath)
+func readRootDirectory(root *os.Root, rel string) ([]os.DirEntry, error) {
+	file, err := root.OpenFile(rel, os.O_RDONLY|nonblockReadFlag, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -82,24 +82,6 @@ func readWorkspaceDirectory(c Config, absPath string) ([]os.DirEntry, error) {
 	// File.ReadDir uses directory order; keep the os.ReadDir name ordering.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	return entries, err
-}
-
-func statWorkspacePath(c Config, absPath string) (os.FileInfo, error) {
-	root, rel, err := openWorkspaceRoot(c, absPath)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return root.Stat(rel)
-}
-
-func lstatWorkspacePath(c Config, absPath string) (os.FileInfo, error) {
-	root, rel, err := openWorkspaceRoot(c, absPath)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return root.Lstat(rel)
 }
 
 // stageRootFile creates an exclusively owned temporary file inside parent,
@@ -128,6 +110,20 @@ func stageRootFile(parent *os.Root, prefix string, mode os.FileMode, write func(
 	return name, nil
 }
 
+func workspaceWriteMode(parent *os.Root, name string) (os.FileMode, error) {
+	info, err := parent.Lstat(name)
+	if os.IsNotExist(err) {
+		return 0600, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, errors.New("write target must be a regular file")
+	}
+	return info.Mode().Perm(), nil
+}
+
 // Keep the opened parent as the authority through staging and rename. A parent
 // symlink changed after validation cannot redirect this write outside WorkRoot.
 func atomicWorkspaceFile(c Config, path string, data []byte) error {
@@ -145,13 +141,8 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 		return err
 	}
 	defer parent.Close()
-	mode := os.FileMode(0600)
-	if info, err := parent.Lstat(name); err == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("write target must be a regular file")
-		}
-		mode = info.Mode().Perm()
-	} else if !os.IsNotExist(err) {
+	mode, err := workspaceWriteMode(parent, name)
+	if err != nil {
 		return err
 	}
 	staged, err := stageRootFile(parent, ".agent-mcp-write-", mode, func(f *os.File) error {
@@ -167,6 +158,9 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 	defer parent.Remove(staged)
 	workspacePublish.Lock()
 	defer workspacePublish.Unlock()
+	if _, err := workspaceWriteMode(parent, name); err != nil {
+		return err
+	}
 	return replaceRootFile(parent, staged, name)
 }
 

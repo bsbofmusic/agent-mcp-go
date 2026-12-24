@@ -135,26 +135,48 @@ func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallTo
 		text := bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte("\n")), []byte("\r"))
 		prefix := fmt.Sprintf("%d\t", line+1)
 		room := budget - footer - b.Len() - len(prefix) - 1
-		if b.Len() > 0 && ((in.Limit > 0 && line-in.Offset >= in.Limit) || len(text) > room) {
+		rawLen := len(text)
+		valid := utf8.Valid(text)
+		if !valid {
+			// A bad byte consumes one source byte but renders as a three-byte
+			// replacement. Stop before the first rune that will not fit.
+			rawLen = 0
+			remaining := room
+			for rawLen < len(text) {
+				r, width := utf8.DecodeRune(text[rawLen:])
+				remaining -= utf8.RuneLen(r)
+				if remaining < 0 {
+					break
+				}
+				rawLen += width
+			}
+			// ReadSlice may have split a rune beyond the returned prefix.
+			valid = utf8.Valid(text[:rawLen])
+		} else if rawLen > room {
+			rawLen = max(0, room)
+			for rawLen > 0 && !utf8.RuneStart(text[rawLen]) {
+				rawLen--
+			}
+		}
+		partial := rawLen < len(text)
+		if b.Len() > 0 && ((in.Limit > 0 && line-in.Offset >= in.Limit) || room < 0 || partial) {
 			fmt.Fprintf(&b, "\n(showing lines %d-%d; size=%d bytes; request offset=%d for more)\n", in.Offset+1, line, info.Size(), line)
 			break
 		}
-		partial := len(text) > room
-		if partial {
-			for room > 0 && !utf8.RuneStart(text[room]) {
-				room--
-			}
-			text = text[:room]
-		}
-		if (partial && len(text) == 0) || !utf8.Valid(text) {
+		text = text[:rawLen]
+		if (partial && len(text) == 0) || (in.ByteOffset > 0 && !valid) {
 			return nil, TextOut{}, errors.New("invalid UTF-8; check byte_offset or use file_transfer for raw bytes")
 		}
 		b.WriteString(prefix)
-		b.Write(text)
+		if valid {
+			b.Write(text)
+		} else {
+			b.WriteString(sanitizeUTF8Bytes(text))
+		}
 		b.WriteByte('\n')
 		if partial {
 			// Resume at the first unreturned source byte, excluding read-ahead.
-			fmt.Fprintf(&b, "\n(partial line %d; size=%d bytes; request offset=%d byte_offset=%d for more)\n", line+1, info.Size(), line, pos+int64(len(text)))
+			fmt.Fprintf(&b, "\n(partial line %d; size=%d bytes; request offset=%d byte_offset=%d for more)\n", line+1, info.Size(), line, pos+int64(rawLen))
 			break
 		}
 		pos += int64(len(raw))
@@ -169,47 +191,60 @@ func (a *App) listWorkspaceDirectory(ctx context.Context, requestPath string) (*
 	if e != nil {
 		return nil, TextOut{}, e
 	}
-	entries, e := readWorkspaceDirectory(c, p)
+	root, relDir, e := openWorkspaceRoot(c, p)
 	if e != nil {
 		return nil, TextOut{}, e
 	}
-	visible := entries
-	if len(visible) == 0 {
-		return nil, TextOut{"Directory is empty."}, nil
+	defer root.Close()
+	entries, e := readRootDirectory(root, relDir)
+	if e != nil {
+		return nil, TextOut{}, e
 	}
+	out, err := directoryListing(root, relDir, entries, c.MaxOutputBytes)
+	return nil, out, err
+}
+
+func directoryListing(root *os.Root, relDir string, entries []os.DirEntry, maxBytes int) (TextOut, error) {
 	var b strings.Builder
-	shown := 0
-	for _, x := range visible {
+	shown, total := 0, len(entries)
+	for _, x := range entries {
 		line := ""
 		if x.IsDir() {
 			line = fmt.Sprintf("dir\t-\t%s/\n", x.Name())
 		} else {
-			entryPath := filepath.Join(p, x.Name())
-			if fi, err := statWorkspacePath(c, entryPath); err == nil {
+			rel := filepath.Join(relDir, x.Name())
+			if fi, err := root.Stat(rel); err == nil {
 				if fi.IsDir() {
 					line = fmt.Sprintf("dir\t-\t%s/\n", x.Name())
 				} else {
 					line = fmt.Sprintf("file\t%s\t%s\n", formatFileSize(fi.Size()), x.Name())
 				}
-			} else if lfi, lerr := lstatWorkspacePath(c, entryPath); lerr == nil && lfi.Mode()&os.ModeSymlink != 0 {
+			} else if lfi, lerr := root.Lstat(rel); lerr == nil && lfi.Mode()&os.ModeSymlink != 0 {
 				// Absolute or dangling symlinks (such as NixOS ~/.nix-profile) are
 				// rejected by os.Root.Stat(RESOLVE_BENEATH); degrade that single entry
 				// to symlink metadata rather than failing the whole directory listing.
 				line = fmt.Sprintf("symlink\t-\t%s\n", x.Name())
+			} else if errors.Is(err, os.ErrNotExist) && errors.Is(lerr, os.ErrNotExist) {
+				// A file removed after ReadDir is neither visible nor truncated.
+				total--
+				continue
 			} else {
-				return nil, TextOut{}, err
+				return TextOut{}, err
 			}
 		}
-		if b.Len()+len(line)+128 > c.MaxOutputBytes {
+		if b.Len()+len(line)+128 > maxBytes {
 			break
 		}
 		b.WriteString(line)
 		shown++
 	}
-	if shown < len(visible) {
-		fmt.Fprintf(&b, "\n(showing %d of %d entries; use find with mode=glob and a pattern to narrow the listing)", shown, len(visible))
+	if total == 0 {
+		return TextOut{"Directory is empty."}, nil
 	}
-	return nil, TextOut{strings.TrimSuffix(b.String(), "\n")}, nil
+	if shown < total {
+		fmt.Fprintf(&b, "\n(showing %d of %d entries; use find with mode=glob and a pattern to narrow the listing)", shown, total)
+	}
+	return TextOut{strings.TrimSuffix(b.String(), "\n")}, nil
 }
 
 func (a *App) viewImage(ctx context.Context, requestPath string) (*mcp.CallToolResult, error) {
@@ -560,6 +595,9 @@ func (a *App) exportFile(ctx context.Context, in ExportInput) (ExportOutput, err
 }
 
 func (a *App) importFile(ctx context.Context, in ImportInput) (ImportOutput, error) {
+	if uploadPathNamesDirectory(in.Path) {
+		return ImportOutput{}, errors.New("attachment destination must be a new workspace file")
+	}
 	if !strings.HasPrefix(in.File, "staged:") {
 		return ImportOutput{}, errors.New("expected a staged:<name> reference already placed by an operator in state_dir/staged; generic clients upload directly to a work_root target with file_transfer(action=prepare)")
 	}
@@ -645,41 +683,41 @@ type HostImportInput struct {
 // schema from the Go type: json.RawMessage is advertised as
 // {type: ["null","array"]}, which rejects both real shapes before the handler
 // ever runs. The union stays documented and is validated here instead.
-func (a *App) importHostFile(ctx context.Context, in HostImportInput, client *http.Client) (ChatGPTImportOutput, error) {
+func (a *App) importHostFile(ctx context.Context, in HostImportInput, client *http.Client) (AttachmentImportOutput, error) {
 	if strings.TrimSpace(in.Path) == "" {
-		return ChatGPTImportOutput{}, errors.New("attachment destination must be a new workspace file")
+		return AttachmentImportOutput{}, errors.New("attachment destination must be a new workspace file")
 	}
 	raw, err := json.Marshal(in.File)
 	if err != nil {
-		return ChatGPTImportOutput{}, errors.New("file must be a native file object or staged:<name> reference")
+		return AttachmentImportOutput{}, errors.New("file must be a native file object or staged:<name> reference")
 	}
 	var staged string
 	if json.Unmarshal(raw, &staged) == nil {
 		out, err := a.importFile(ctx, ImportInput{File: staged, Path: in.Path})
-		return ChatGPTImportOutput{ImportOutput: out}, err
+		return AttachmentImportOutput{ImportOutput: out}, err
 	}
 	var fields map[string]*string
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil || fields["download_url"] == nil || fields["file_id"] == nil {
-		return ChatGPTImportOutput{}, errors.New("file must be a native file object or staged:<name> reference")
+		return AttachmentImportOutput{}, errors.New("file must be a native file object or staged:<name> reference")
 	}
 	for key, value := range fields {
 		switch key {
 		case "download_url", "file_id", "mime_type", "file_name":
 		default:
-			return ChatGPTImportOutput{}, errors.New("native file object contains an unknown field")
+			return AttachmentImportOutput{}, errors.New("native file object contains an unknown field")
 		}
 		if value == nil || strings.TrimSpace(*value) == "" || strings.ContainsFunc(*value, unicode.IsControl) {
-			return ChatGPTImportOutput{}, errors.New("invalid native file metadata")
+			return AttachmentImportOutput{}, errors.New("invalid native file metadata")
 		}
 	}
-	file := ChatGPTFile{DownloadURL: *fields["download_url"], FileID: *fields["file_id"]}
+	file := NativeAttachmentFile{DownloadURL: *fields["download_url"], FileID: *fields["file_id"]}
 	if mimeType := fields["mime_type"]; mimeType != nil {
 		file.MIMEType = *mimeType
 	}
 	if name := fields["file_name"]; name != nil {
 		file.FileName = *name
 	}
-	return a.importChatGPTFile(ctx, ChatGPTImportInput{File: file, Path: in.Path}, client)
+	return a.importAttachmentFile(ctx, AttachmentImportInput{File: file, Path: in.Path}, client)
 }
 
 // Startup skips missing, replaced or unverifiable directories. Only an export may create one.

@@ -8,6 +8,24 @@ import (
 	"testing"
 )
 
+func readWorkspaceDirectory(c Config, absPath string) ([]os.DirEntry, error) {
+	root, rel, err := openWorkspaceRoot(c, absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return readRootDirectory(root, rel)
+}
+
+func statWorkspacePath(c Config, absPath string) (os.FileInfo, error) {
+	root, rel, err := openWorkspaceRoot(c, absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Stat(rel)
+}
+
 func TestWorkspaceRootedReadHelpers(t *testing.T) {
 	root := t.TempDir()
 	c := Config{WorkRoot: root}
