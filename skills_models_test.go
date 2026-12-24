@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -197,13 +198,14 @@ func TestSkillsCatalogCacheHitEmptyAndSameSizeEditInvalidation(t *testing.T) {
 	cached := list()
 	checkDescription(cached, "alpha")
 	checkCounts(2, 2)
-	// A cache hit compares only inode/size/mtime/ctime, so it opens no file.
-	// This assertion used to require one bounded frontmatter read per hit; the
-	// stat fast path replaced that read without weakening invalidation (the
-	// same-size, mtime-restored edits below still reparse).
+	// Windows lacks the POSIX ctime fingerprint and checks bounded frontmatter.
+	var wantOpens uint64
+	if runtime.GOOS == "windows" {
+		wantOpens = 1
+	}
 	_, _, opensOnHit := app.skillsCacheStats()
-	if opensOnHit != opensAfter {
-		t.Errorf("populated cache hit opened SKILL.md %d times, want 0", opensOnHit-opensAfter)
+	if got := opensOnHit - opensAfter; got != wantOpens {
+		t.Errorf("populated cache hit opened SKILL.md %d times, want %d", got, wantOpens)
 	}
 	cached[0].Description = "mutated by caller on hit"
 	checkDescription(list(), "alpha")

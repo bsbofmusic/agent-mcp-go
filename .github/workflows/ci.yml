@@ -123,4 +123,10 @@ jobs:
           test "$(go env GOARCH)" = "$TARGET_ARCH"
           git --version
           rg --version
-          go test -count=1 -timeout=4m -run '^(TestTier2|TestNonblockingRootRegularFile$|TestV401ChunkLedger(RejectsSecondInstance|ClearsOnCommitAndExpiry|QuarantinesCorruptManifest)$|TestV401PUT(StagingIsTrackedAndCleared|FailureFlushesChunkLedger)$)' ./...
+          smoke='^Test(Tier2|NonblockingRootRegularFile$|SkillsCatalogCacheHitEmptyAndSameSizeEditInvalidation$'
+          smoke+='|V401ChunkLedger(RejectsSecondInstance|ClearsOnCommitAndExpiry|QuarantinesCorruptManifest)$'
+          smoke+='|V401PUT(StagingIsTrackedAndCleared|FailureFlushesChunkLedger)$'
+          smoke+='|FinalChunkFailureCanRetry$|ChunkRollbackFailureReleasesTicket$|ChunkFailedRemovalRetainsLedger$'
+          smoke+='|OrphanExportCleanup|ExportOnlyPrunesExpiredRegularSnapshots$|StaticExportResourceCapabilities$'
+          smoke+='|MCPExportResourceSnapshot$|ExportReceiptBoundariesAndDiagnostics$)'
+          go test -count=1 -timeout=4m -run "$smoke" ./...
