@@ -536,17 +536,17 @@ func (a *App) visitRouteToolPages(parent context.Context, source UpstreamSource,
 			}
 			return &moduleDirectoryError{err}
 		}
-		if !visit(result.Tools) {
-			break
+		if !visit(result.Tools) || result.NextCursor == "" {
+			return nil
 		}
 		next := result.NextCursor
-		if next == "" || next == cursor || seen[next] {
-			break
+		if seen[next] {
+			return &moduleDirectoryError{configuredMCPError("tools/list returned a repeated nextCursor")}
 		}
 		seen[next] = true
 		cursor = next
 	}
-	return nil
+	return &moduleDirectoryError{configuredMCPError(fmt.Sprintf("tools/list still has a nextCursor after %d pages", maxRouteToolPages))}
 }
 
 func (a *App) fetchRouteTools(parent context.Context, source UpstreamSource) ([]*mcp.Tool, error) {

@@ -342,13 +342,20 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "staging unavailable", 500)
 		return
 	}
+	rollback := func() {
+		if err := f.Truncate(off); err != nil {
+			t.forgetLocked(id)
+			return
+		}
+		w.Header().Set("Upload-Offset", strconv.FormatInt(off, 10))
+	}
 	body := t.newUploadBodyReader(w, r.Body, chunkLimit)
 	n, err := io.Copy(f, body)
 	if err == nil {
 		body.clear()
 	}
 	if err != nil || n == 0 || n > total-off {
-		_ = f.Truncate(off)
+		rollback()
 		if err != nil {
 			w.Header().Set("Connection", "close")
 		}
@@ -356,32 +363,36 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if err = f.Sync(); err != nil {
-		_ = f.Truncate(off)
+		rollback()
 		http.Error(w, "disk sync failed", 500)
 		return
 	}
-	item.offset += n
-	item.expiry = time.Now().Add(transferTicketTTL)
-	t.mu.Lock()
-	t.tickets[id] = item
-	t.mu.Unlock()
-	w.Header().Set("Upload-Offset", strconv.FormatInt(item.offset, 10))
-	if item.offset < item.total {
+	if off+n < item.total {
+		item.offset = off + n
+		item.expiry = time.Now().Add(transferTicketTTL)
+		t.mu.Lock()
+		t.tickets[id] = item
+		t.mu.Unlock()
+		w.Header().Set("Upload-Offset", strconv.FormatInt(item.offset, 10))
 		w.Header().Set("Content-Type", "text/plain")
 		fmt.Fprintf(w, "accepted=%d next_offset=%d", n, item.offset)
 		return
 	}
+	// Keep the last acknowledged offset until the whole file is published.
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		rollback()
 		http.Error(w, "checksum failed", 500)
 		return
 	}
 	h := sha256.New()
 	hashed, err := io.Copy(h, io.LimitReader(f, item.total+1))
 	if err != nil || hashed != item.total {
+		rollback()
 		http.Error(w, "checksum failed", 500)
 		return
 	}
 	if err = commitTransferFile(resource.parent, resource.staged, resource.target, item.overwrite); err != nil {
+		rollback()
 		if errors.Is(err, os.ErrExist) {
 			http.Error(w, "destination already exists; upload did not overwrite it", 409)
 		} else if errors.Is(err, errReplacementACL) {
@@ -392,6 +403,7 @@ func (t *TransferManager) chunkedUpload(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	t.forgetLocked(id)
+	w.Header().Set("Upload-Offset", strconv.FormatInt(item.total, 10))
 	w.Header().Set("Content-Type", "text/plain")
 	fmt.Fprintf(w, "saved_bytes=%d sha256=%s", item.total, hex.EncodeToString(h.Sum(nil)))
 }

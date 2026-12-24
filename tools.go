@@ -722,7 +722,7 @@ func (a *App) registerFileTransfer(s *mcp.Server) {
 				uri := "agentmcp://artifact/" + filepath.Base(v.URL)
 				size := v.Bytes
 				return &mcp.CallToolResult{Content: []mcp.Content{
-					&mcp.TextContent{Text: fmt.Sprintf("Exported %s (%d bytes, SHA-256 %s).", v.Name, v.Bytes, v.Sha256)},
+					&mcp.TextContent{Text: fmt.Sprintf("Exported %s (%d bytes, SHA-256 %s). Download (%d min) %s", v.Name, v.Bytes, v.Sha256, transferTicketTTL/time.Minute, v.URL)},
 					&mcp.ResourceLink{URI: uri, Name: v.Name, MIMEType: v.MimeType, Size: &size},
 				}}, v, nil
 			}

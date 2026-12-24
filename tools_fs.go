@@ -526,26 +526,9 @@ func (a *App) exportFile(ctx context.Context, in ExportInput) (ExportOutput, err
 			_ = snapshots.Close()
 		}
 	}()
-	dir, e := snapshots.Open(".")
+	total, e := pruneExportSnapshots(snapshots, 30*time.Minute)
 	if e != nil {
 		return ExportOutput{}, e
-	}
-	entries, e := dir.ReadDir(-1)
-	_ = dir.Close()
-	if e != nil {
-		return ExportOutput{}, e
-	}
-	total := int64(0)
-	for _, ent := range entries {
-		f, e := snapshots.Lstat(ent.Name())
-		if e != nil {
-			continue
-		}
-		if time.Since(f.ModTime()) > 30*time.Minute {
-			_ = snapshots.Remove(ent.Name())
-			continue
-		}
-		total += f.Size()
 	}
 	if total+fi.Size() > 1024*1024*1024 {
 		return ExportOutput{}, errors.New("snapshot cache 1 GiB limit exceeded")
@@ -592,7 +575,7 @@ func (a *App) exportFile(ctx context.Context, in ExportInput) (ExportOutput, err
 	if base == "" {
 		base = "http://" + c.Listen
 	}
-	return ExportOutput{Name: item.name, Path: p, Bytes: n, Sha256: hex.EncodeToString(hasher.Sum(nil)), MimeType: item.mimeType, ExpiresInMs: 20 * 60 * 1000, URL: base + "/transfer/" + id}, nil
+	return ExportOutput{Name: item.name, Path: p, Bytes: n, Sha256: hex.EncodeToString(hasher.Sum(nil)), MimeType: item.mimeType, ExpiresInMs: transferTicketTTL.Milliseconds(), URL: base + "/transfer/" + id}, nil
 }
 
 func (a *App) importFile(ctx context.Context, in ImportInput) (ImportOutput, error) {
@@ -719,20 +702,52 @@ func (a *App) importHostFile(ctx context.Context, in HostImportInput, client *ht
 }
 
 func cleanupOrphanExports(stateDir string) error {
-	dir := filepath.Join(stateDir, "exports")
-	entries, err := os.ReadDir(dir)
+	state, err := os.OpenRoot(stateDir)
+	if err != nil {
+		return err
+	}
+	defer state.Close()
+	snapshots, err := state.OpenRoot("exports")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	defer snapshots.Close()
+	_, err = pruneExportSnapshots(snapshots, 0)
+	return err
+}
+
+// At startup all snapshots are orphaned. During export retain recent ones
+// and count any failed removals against the cache budget.
+func pruneExportSnapshots(snapshots *os.Root, maxAge time.Duration) (int64, error) {
+	dir, err := snapshots.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		return 0, err
+	}
+	var total int64
 	for _, ent := range entries {
-		if ent.Type().IsRegular() && strings.HasPrefix(ent.Name(), "snapshot-") {
-			if err := os.Remove(filepath.Join(dir, ent.Name())); err != nil {
-				return err
+		if !strings.HasPrefix(ent.Name(), "snapshot-") {
+			continue
+		}
+		info, err := snapshots.Lstat(ent.Name())
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if maxAge == 0 || time.Since(info.ModTime()) > maxAge {
+			if err := snapshots.Remove(ent.Name()); err == nil {
+				continue
+			} else if maxAge == 0 {
+				return 0, err
 			}
 		}
+		total += info.Size()
 	}
-	return nil
+	return total, nil
 }

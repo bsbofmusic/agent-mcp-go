@@ -63,6 +63,63 @@ func TestTransferBoundaryChunkFailureRetainsOffsetAndDescriptor(t *testing.T) {
 		t.Fatalf("retry bytes: %q %v", b, e)
 	}
 }
+
+func TestFinalChunkFailureCanRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+	}{{"checksum", 500}, {"publish", 409}} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, cs := boundaryApp(t)
+			dest := filepath.Join(a.config.Get().WorkRoot, "file")
+			id, ok := boundaryPrepare(t, cs, "upload", dest)
+			if !ok {
+				t.Fatal("prepare failed")
+			}
+			if w := boundaryRequest(a, id, "PATCH", 0, 6, strings.NewReader("abc")); w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			item, _ := a.transfers.get(id)
+			if tc.name == "checksum" {
+				// Leave one extra byte beyond the advertised length for the whole-file read.
+				if _, err := item.resource.file.WriteAt([]byte("!"), 6); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				boundaryWrite(t, dest, "keep")
+			}
+			w := boundaryRequest(a, id, "PATCH", 3, 6, strings.NewReader("bad"))
+			if w.Code != tc.code || w.Header().Get("Upload-Offset") != "3" {
+				t.Fatalf("failed final chunk: status=%d offset=%q", w.Code, w.Header().Get("Upload-Offset"))
+			}
+			if tc.name == "publish" {
+				if b, err := os.ReadFile(dest); err != nil || string(b) != "keep" {
+					t.Fatal("existing destination changed")
+				}
+				if err := os.Remove(dest); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := os.Stat(dest); !os.IsNotExist(err) {
+				t.Fatal("checksum failure published a file")
+			}
+			if info, err := item.resource.file.Stat(); err != nil || info.Size() != 3 {
+				t.Fatal("failed final chunk was not rolled back")
+			}
+			w = boundaryRequest(a, id, "PATCH", 3, 6, strings.NewReader("def"))
+			sum := sha256.Sum256([]byte("abcdef"))
+			if w.Code != 200 || w.Header().Get("Upload-Offset") != "6" || !strings.Contains(w.Body.String(), hex.EncodeToString(sum[:])) {
+				t.Fatalf("retry: %d %s", w.Code, w.Body.String())
+			}
+			if b, err := os.ReadFile(dest); err != nil || string(b) != "abcdef" {
+				t.Fatalf("retry bytes: %q %v", b, err)
+			}
+			if _, ok := a.transfers.get(id); ok {
+				t.Fatal("completed ticket retained")
+			}
+		})
+	}
+}
+
 func TestTransferBoundaryTicketLimitClosesRejectedAuthority(t *testing.T) {
 	a, _ := boundaryApp(t)
 	cfg := a.config.Get()

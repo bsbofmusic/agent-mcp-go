@@ -7,7 +7,9 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -119,14 +121,25 @@ func TestMCPExportResourceSnapshot(t *testing.T) {
 	if e != nil || res.IsError {
 		t.Fatalf("export failed: %v", e)
 	}
-	var uri string
+	var uri, receipt string
 	for _, v := range res.Content {
 		if link, ok := v.(*mcp.ResourceLink); ok {
 			uri = link.URI
 		}
+		if text, ok := v.(*mcp.TextContent); ok {
+			receipt = text.Text
+		}
 	}
 	if uri == "" {
 		t.Fatal("missing native MCP resource_link")
+	}
+	fields, _ := contractObject(res.StructuredContent)
+	url, _ := fields["url"].(string)
+	if !strings.HasSuffix(url, "/transfer/"+filepath.Base(uri)) || fields["expiresInMs"] != float64(1200000) {
+		t.Fatal("structured export and resource link must share the 20-minute ticket")
+	}
+	if !strings.Contains(receipt, url) || !strings.Contains(receipt, "20 min") || !strings.Contains(receipt, "SHA-256") {
+		t.Fatal("missing ticket URL, expiry or digest in text receipt")
 	}
 	if e = os.WriteFile(p, []byte("changed"), 0600); e != nil {
 		t.Fatal(e)
@@ -137,6 +150,37 @@ func TestMCPExportResourceSnapshot(t *testing.T) {
 	}
 	if len(read.Contents) != 1 || string(read.Contents[0].Blob) != "immutable" {
 		t.Fatal("MCP resource did not preserve immutable snapshot")
+	}
+}
+
+func TestExportOnlyPrunesExpiredRegularSnapshots(t *testing.T) {
+	a, _ := boundaryApp(t)
+	c := a.config.Get()
+	dir := filepath.Join(c.StateDir, "exports")
+	if err := os.MkdirAll(filepath.Join(dir, "snapshot-directory"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	boundaryWrite(t, filepath.Join(dir, "snapshot-expired"), "old")
+	boundaryWrite(t, filepath.Join(dir, "snapshot-fresh"), "new")
+	boundaryWrite(t, filepath.Join(dir, "keep.txt"), "unrelated")
+	old := time.Now().Add(-time.Hour)
+	for _, name := range []string{"snapshot-expired", "snapshot-directory", "keep.txt"} {
+		if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := filepath.Join(c.WorkRoot, "file")
+	boundaryWrite(t, src, "fixture")
+	if _, err := a.exportFile(t.Context(), ExportInput{Path: src}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "snapshot-expired")); !os.IsNotExist(err) {
+		t.Fatal("expired snapshot retained")
+	}
+	for _, name := range []string{"snapshot-fresh", "snapshot-directory", "keep.txt"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("%s was removed: %v", name, err)
+		}
 	}
 }
 
@@ -162,5 +206,18 @@ func TestOrphanExportCleanupIsScoped(t *testing.T) {
 	}
 	if _, e := os.Stat(unrelated); e != nil {
 		t.Fatal("unrelated file was deleted")
+	}
+}
+
+func TestOrphanExportCleanupStaysUnderStateRoot(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	keep := filepath.Join(outside, "snapshot-outside")
+	boundaryWrite(t, keep, "keep")
+	if err := os.Symlink(outside, filepath.Join(root, "exports")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_ = cleanupOrphanExports(root)
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal("startup cleanup escaped the state root")
 	}
 }

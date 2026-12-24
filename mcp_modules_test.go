@@ -557,6 +557,54 @@ func TestMCPModuleSchemaReadsOnlyNeededPages(t *testing.T) {
 	}
 }
 
+func TestRouteToolsRepeatedCursor(t *testing.T) {
+	u := newRouteUpstream(t, routeTool("first", ""))
+	u.server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "tools/list" {
+				return next(ctx, method, req)
+			}
+			cursor := req.(*mcp.ListToolsRequest).Params.Cursor
+			name, nextCursor := "first", "private-a"
+			switch cursor {
+			case "private-a":
+				name, nextCursor = "second", "private-b"
+			case "private-b":
+				name = "third"
+			}
+			return &mcp.ListToolsResult{Tools: []*mcp.Tool{routeTool(name, "")}, NextCursor: nextCursor}, nil
+		}
+	})
+	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"path": "/mcp/fixture", "url": u.url()}}})
+	if _, _, err := f.app.mcpToolSchema(t.Context(), "fixture", "third"); err != nil {
+		t.Fatalf("matching schema should stop before following the cursor: %v", err)
+	}
+	_, err := f.app.searchRouteTools(t.Context(), SearchMCPInput{Source: "fixture"})
+	if err == nil || !strings.Contains(err.Error(), "repeated nextCursor") || strings.Contains(err.Error(), "private-") {
+		t.Fatalf("expected a safe, explicit repeated cursor error, got %v", err)
+	}
+}
+
+func TestRouteToolsPageLimit(t *testing.T) {
+	var tools []*mcp.Tool
+	for i := 1; i <= 51; i++ {
+		tools = append(tools, routeTool(fmt.Sprintf("tool%02d", i), ""))
+	}
+	u := newRouteUpstreamOptions(t, 1, nil, tools...)
+	f := newModuleFixture(t, moduleFixtureState{Routes: []map[string]any{{"path": "/mcp/fixture", "url": u.url()}}})
+	_, err := f.app.searchRouteTools(t.Context(), SearchMCPInput{Source: "fixture"})
+	if err == nil || !strings.Contains(err.Error(), "50 pages") || u.lists.Load() != 50 {
+		t.Fatalf("incomplete listing: pages=%d err=%v", u.lists.Load(), err)
+	}
+	if _, _, err := f.app.mcpToolSchema(t.Context(), "fixture", "tool50"); err != nil {
+		t.Fatalf("schema found on page 50: %v", err)
+	}
+	u.setTools(tools[:50]...)
+	if out, err := f.app.searchRouteTools(t.Context(), SearchMCPInput{Source: "fixture"}); err != nil || out.Total != 50 {
+		t.Fatalf("complete listing: total=%d err=%v", out.Total, err)
+	}
+}
+
 func TestMCPModuleParameterSignatureFormatting(t *testing.T) {
 	properties := func(values map[string]any) map[string]any {
 		return map[string]any{"type": "object", "properties": values}
