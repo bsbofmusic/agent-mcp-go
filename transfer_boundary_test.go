@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"io"
@@ -18,6 +19,48 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// NewTransferManager keeps the historical zero-or-one state-directory
+// signature used by package tests. Production startup uses
+// NewTransferManagerWithState so lock/ledger errors are returned directly.
+func NewTransferManager(stateDirs ...string) *TransferManager {
+	if len(stateDirs) > 1 {
+		t := newTransferManager()
+		t.startupErr = errors.New("NewTransferManager accepts at most one state directory")
+		return t
+	}
+	stateDir := ""
+	if len(stateDirs) == 1 {
+		stateDir = stateDirs[0]
+	}
+	t, err := NewTransferManagerWithState(stateDir)
+	if err != nil {
+		t = newTransferManager()
+		t.startupErr = err
+	}
+	return t
+}
+
+func (t *TransferManager) create(direction, path string, maxBytes int64) (string, error) {
+	return t.createWithOverwrite(direction, path, maxBytes, false)
+}
+
+func (t *TransferManager) createWithOverwrite(direction, path string, maxBytes int64, overwrite bool) (string, error) {
+	parent, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return t.addTicket(ticket{direction: direction, path: path, maxBytes: maxBytes, overwrite: overwrite, resource: &transferResource{parent: parent, target: filepath.Base(path), onStageRemoved: t.removeChunkEntry}})
+}
+
+func (t *TransferManager) forget(id string) {
+	unlock, ok := t.lockUpload(id)
+	if !ok {
+		return
+	}
+	defer unlock()
+	t.forgetLocked(id)
+}
 
 func boundaryApp(t *testing.T) (*App, *mcp.ClientSession) {
 	t.Helper()

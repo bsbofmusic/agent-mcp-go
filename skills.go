@@ -58,13 +58,6 @@ type skillCatalogCache struct {
 	opens       uint64
 }
 
-func (a *App) skillsCacheStats() (hits, parses, opens uint64) {
-	cache := &a.skillsCache
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	return cache.hits, cache.parses, cache.opens
-}
-
 const (
 	// skillFrontmatterBytes bounds how much of a SKILL.md is read, so an
 	// oversized file can never force an unbounded allocation.
@@ -164,20 +157,6 @@ func openRegularFileInRoot(root *os.Root, relPath string) (*os.File, error) {
 		return nil, errSkillResourceNotRegular
 	}
 	return f, nil
-}
-
-// openSkillRegularFile opens relPath inside skillBase using os.Root so symlink
-// swaps cannot escape skillBase.
-func openSkillRegularFile(skillBase, relPath string) (*os.File, error) {
-	if !filepath.IsLocal(relPath) {
-		return nil, errors.New("resource escapes skill directory")
-	}
-	root, err := os.OpenRoot(skillBase)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return openRegularFileInRoot(root, relPath)
 }
 
 type skillSource struct {
@@ -320,16 +299,6 @@ func parseSkillFrontmatterDescription(block string, hasBlock bool) string {
 	return strings.Join(strings.Fields(fm.Description), " ")
 }
 
-func skillDescription(path string) string {
-	f, err := openSkillRegularFile(filepath.Dir(path), filepath.Base(path))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	block, ok := readSkillFrontmatter(f, skillFrontmatterBytes)
-	return parseSkillFrontmatterDescription(block, ok)
-}
-
 type skillSnapshotEntry struct {
 	name     string
 	path     string
@@ -374,11 +343,6 @@ func readSkillFrontmatterSnapshot(sources []skillSource) (string, []skillSnapsho
 	}
 	slices.SortFunc(snapshot, func(a, b skillSnapshotEntry) int { return strings.Compare(a.name, b.name) })
 	return hex.EncodeToString(h.Sum(nil)), snapshot, opens, nil
-}
-
-func (a *App) listCanonicalSkills(filter string) (SkillListOut, error) {
-	c := a.config.Get()
-	return a.listCanonicalSkillsPageWithConfig(c, filter, 0, false)
 }
 
 // truncateSkillListContent caps a rendered skill list at maxBytes on a UTF-8

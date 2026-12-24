@@ -10,6 +10,20 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func (m *SessionManager) start(c Config, in CommandInput) (*Session, error) {
+	return m.startForOwner(c, in, "")
+}
+
+func (s *Session) wait(ms int) CommandOutput {
+	out, _ := s.waitContext(context.Background(), ms)
+	return out
+}
+
+func (s *Session) write(chars string) error {
+	_, err := s.writeContext(context.Background(), chars)
+	return err
+}
+
 func TestSessionIDAndInteractiveStdin(t *testing.T) {
 	app, _, _ := testApp(t)
 	s, e := app.sessions.start(app.config.Get(), CommandInput{

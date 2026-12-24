@@ -166,7 +166,7 @@ func (a *App) importChatGPTFile(ctx context.Context, in ChatGPTImportInput, clie
 	defer parent.Close()
 	hash := sha256.New()
 	var n int64
-	staged, _, err := stageRootFile(parent, ".amg-attachment-", 0600, func(f *os.File) error {
+	staged, err := stageRootFile(parent, ".amg-attachment-", 0600, func(f *os.File) error {
 		var copyErr error
 		n, copyErr = io.Copy(io.MultiWriter(f, hash), io.LimitReader(resp.Body, cfg.MaxFileBytes+1))
 		if copyErr != nil || n > cfg.MaxFileBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {

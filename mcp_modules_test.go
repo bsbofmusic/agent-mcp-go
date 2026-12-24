@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -121,7 +123,7 @@ func (f *moduleFixture) dumpLocked() string {
 		bind.Listeners["default"] = listener
 	}
 	dump := adminDump{Binds: []adminBind{}}
-	for _, host := range sortedKeys(binds) {
+	for _, host := range slices.Sorted(maps.Keys(binds)) {
 		dump.Binds = append(dump.Binds, *binds[host])
 	}
 	body, _ := json.Marshal(dump)

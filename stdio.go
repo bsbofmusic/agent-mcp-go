@@ -85,9 +85,8 @@ func newStdioLogger(dst io.Writer) (*slog.Logger, func()) {
 }
 
 func serveStdio(ctx context.Context, server *mcp.Server) error {
-	// The SDK captures os.Stdin and os.Stdout on Connect and waits for active
-	// writes on disconnect. Give it pipes we can close when the real stdin
-	// hits EOF, even if the client is no longer reading its stdout pipe.
+	// Close the relay pipes on disconnect to unblock SDK writes even when
+	// the client has stopped reading stdout.
 	protocolIn, input, err := os.Pipe()
 	if err != nil {
 		return err
@@ -115,15 +114,21 @@ func serveStdio(ctx context.Context, server *mcp.Server) error {
 			return next(reqCtx, method, req)
 		}
 	})
-	stdin, stdout := os.Stdin, os.Stdout
-	os.Stdin, os.Stdout = protocolIn, protocolOut
-	session, err := server.Connect(ctx, &mcp.StdioTransport{}, nil)
-	os.Stdin, os.Stdout = stdin, stdout
+	session, err := server.Connect(ctx, &mcp.IOTransport{Reader: protocolIn, Writer: protocolOut}, nil)
 	if err != nil {
 		return err
 	}
-	go relayStdio(input, stdin, disconnect)
-	go relayStdio(stdout, output, disconnect)
+	go func() {
+		defer disconnect()
+		_ = relayStdio(input, os.Stdin)
+	}()
+	go func() {
+		// IOTransport closes its writer on protocol errors. A clean EOF here
+		// must not mask the error returned by Wait as a client disconnect.
+		if err := relayStdio(os.Stdout, output); err != nil {
+			disconnect()
+		}
+	}()
 	err = session.Wait()
 	if ctx.Err() != nil {
 		return nil
@@ -131,9 +136,9 @@ func serveStdio(ctx context.Context, server *mcp.Server) error {
 	return err
 }
 
-func relayStdio(dst io.Writer, src io.Reader, disconnect context.CancelFunc) {
-	defer disconnect()
+func relayStdio(dst io.Writer, src io.Reader) error {
 	// Keep reads and writes separate. A blocking write to an inherited pipe
 	// must not hold the SDK pipe's file descriptor open via splice.
-	_, _ = io.Copy(struct{ io.Writer }{dst}, struct{ io.Reader }{src})
+	_, err := io.Copy(struct{ io.Writer }{dst}, struct{ io.Reader }{src})
+	return err
 }

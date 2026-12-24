@@ -372,10 +372,6 @@ type ProjectDocOut struct {
 	Files   []ProjectDocFile `json:"files"`
 }
 
-func (a *App) projectDoc() (ProjectDocOut, error) {
-	return a.projectDocAt("")
-}
-
 func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
 	cfg := a.config.Get()
 	root := filepath.Clean(cfg.WorkRoot)

@@ -58,35 +58,43 @@ var briefSections = []string{"identity", "skills", "project", "bootstrap"}
 // "all" (the four document sections above). config and time are rendered on
 // their own, so each must be requested alone.
 var (
-	briefSectionNames       = []string{"identity", "skills", "project", "bootstrap", "config", "time"}
 	briefStandaloneSections = []string{"config", "time"}
+	briefSectionNames       = slices.Concat(briefSections, briefStandaloneSections)
 )
 
-// validateBriefSections rejects every request parseBriefSections would turn
-// into a silently missing section or an empty response.
-func validateBriefSections(raw string) error {
+func selectBriefSections(raw string) (map[string]bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		raw = "identity,project"
+	}
 	seen := map[string]bool{}
-	for _, part := range strings.Split(strings.ToLower(raw), ",") {
+	for part := range strings.SplitSeq(strings.ToLower(raw), ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
 		if part != "all" && !slices.Contains(briefSectionNames, part) {
-			return fmt.Errorf("brief sections: unknown section %q; legal values are %s, or all", part, strings.Join(briefSectionNames, ", "))
+			return nil, fmt.Errorf("brief sections: unknown section %q; legal values are %s, or all", part, strings.Join(briefSectionNames, ", "))
 		}
 		seen[part] = true
 	}
 	if len(seen) == 0 {
-		return fmt.Errorf("brief sections %q names no section; legal values are %s, or all", raw, strings.Join(briefSectionNames, ", "))
+		return nil, fmt.Errorf("brief sections %q names no section; legal values are %s, or all", raw, strings.Join(briefSectionNames, ", "))
 	}
 	if len(seen) > 1 {
 		for _, name := range briefStandaloneSections {
 			if seen[name] {
-				return fmt.Errorf("brief sections: %s must be requested alone, got %q", name, raw)
+				return nil, fmt.Errorf("brief sections: %s must be requested alone, got %q", name, raw)
 			}
 		}
 	}
-	return nil
+	if seen["all"] {
+		delete(seen, "all")
+		for _, name := range briefSections {
+			seen[name] = true
+		}
+	}
+	return seen, nil
 }
 
 // capBriefBytes enforces max_bytes on the whole rendered brief. A longer
@@ -103,29 +111,6 @@ func capBriefBytes(text string, maxBytes int) string {
 	}
 	clipped, _ := truncateUTF8(text, maxBytes-len(marker))
 	return clipped + marker
-}
-
-func parseBriefSections(raw string) map[string]bool {
-	selected := map[string]bool{}
-	hasAll := false
-	for _, part := range strings.Split(strings.ToLower(raw), ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if part == "all" {
-			hasAll = true
-			continue
-		}
-		selected[part] = true
-	}
-	if len(selected) == 0 || hasAll {
-		selected = map[string]bool{}
-		for _, name := range briefSections {
-			selected[name] = true
-		}
-	}
-	return selected
 }
 
 // loadSkillsCatalog returns either the live Skills list or a status/fallback
@@ -307,10 +292,10 @@ func (a *App) writeSkillsIndex(out *strings.Builder, cfg Config, remaining *int)
 	// consume the remainder and the name-only spine is dropped silently, which
 	// is exactly the blind spot this index exists to remove.
 	names := make([]string, len(skills))
-	totalSpine := 0
+	remainingNameBytes := 0
 	for i, sk := range skills {
 		names[i] = "- " + sk.Name + "\n"
-		totalSpine += len(names[i])
+		remainingNameBytes += len(names[i])
 	}
 	const spineHeaderBudget, spineNoticeBudget = 96, 160
 	// The prose note is only affordable when a name can follow it. Otherwise
@@ -326,16 +311,16 @@ func (a *App) writeSkillsIndex(out *strings.Builder, cfg Config, remaining *int)
 		// Reserve the names that are still to come plus their header and the
 		// omission notice, so the section can never end on a half entry with
 		// no explanation of what is missing.
-		stillNeeded := totalSpine - includedNameBytes(names, included)
 		// Charge against what the staged section has actually spent, not the
 		// running total alone: the two limits (section bytes and the shared
 		// remainder) must both hold for every entry.
 		if used+len(entry) > sectionLimit ||
-			budget-used-len(entry) < stillNeeded+spineHeaderBudget+spineNoticeBudget {
+			budget-used-len(entry) < remainingNameBytes+spineHeaderBudget+spineNoticeBudget {
 			break
 		}
 		section.WriteString(entry)
 		used += len(entry)
+		remainingNameBytes -= len(names[included])
 		included++
 	}
 	appendBounded(stage, section.String(), &budget)
@@ -406,15 +391,6 @@ func publishSkillsNotice(out *strings.Builder, remaining *int) {
 		return
 	}
 	appendBounded(out, skillsOmittedNotice, remaining)
-}
-
-// includedNameBytes sums the name-only cost of the first n Skills.
-func includedNameBytes(names []string, n int) int {
-	total := 0
-	for i := 0; i < n && i < len(names); i++ {
-		total += len(names[i])
-	}
-	return total
 }
 
 // writeInstructionsPreamble writes the live environment section.

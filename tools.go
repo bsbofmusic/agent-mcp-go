@@ -207,16 +207,6 @@ func isImagePath(path string) bool {
 	return false
 }
 
-func countTrue(set map[string]bool) int {
-	n := 0
-	for _, on := range set {
-		if on {
-			n++
-		}
-	}
-	return n
-}
-
 // ---- shell ---------------------------------------------------------------
 
 type ShellInput struct {
@@ -650,25 +640,20 @@ func (a *App) registerBrief(s *mcp.Server) {
 		Name: "brief", Title: "Brief",
 		Description: "Read runtime context, config limits or time.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in BriefInput) (*mcp.CallToolResult, TextOut, error) {
-		requested := strings.TrimSpace(in.Sections)
-		if requested == "" {
-			requested = "identity,project"
-		}
-		if err := validateBriefSections(requested); err != nil {
+		sections, err := selectBriefSections(in.Sections)
+		if err != nil {
 			return nil, TextOut{}, err
 		}
 		if in.MaxBytes < 0 {
 			return nil, TextOut{}, errors.New("brief max_bytes must be 0 (uncapped) or a positive byte count")
 		}
-		sections := parseBriefSections(requested)
-		only := func(name string) bool { return sections[name] && countTrue(sections) == 1 }
 		switch {
-		case only("config"):
+		case sections["config"]:
 			c := a.config.Get()
 			// The running build names itself first, from the one version
 			// constant, so no document has to carry the live version.
 			return nil, TextOut{capBriefBytes("version="+version+"\n"+tuningText(c), in.MaxBytes)}, nil
-		case only("time"):
+		case sections["time"]:
 			return nil, TextOut{capBriefBytes(time.Now().UTC().Format("2006-01-02 15:04:05 UTC"), in.MaxBytes)}, nil
 		}
 		return nil, TextOut{capBriefBytes(a.buildAgentBrief(sections, in.MaxBytes, in.Directory), in.MaxBytes)}, nil
@@ -689,7 +674,6 @@ func (a *App) registerFileTransfer(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "file_transfer", Title: "File transfer",
 		Description: "prepare: resumable upload or download ticket (secret). export: immutable snapshot + SHA-256. action=import: public HTTPS or staged file; never overwrites.",
-		Meta:        mcp.Meta{"openai/toolInvocation/invoking": "Preparing file transfer", "openai/toolInvocation/invoked": "File transfer ready"},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FileTransferInput) (*mcp.CallToolResult, any, error) {
 		switch in.Action {
 		case "prepare":

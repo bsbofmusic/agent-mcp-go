@@ -14,6 +14,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func (a *App) projectDoc() (ProjectDocOut, error) {
+	return a.projectDocAt("")
+}
+
 func TestImportAndSnapshotExport(t *testing.T) {
 	a, _, _ := testApp(t)
 	c := a.config.Get()
@@ -99,6 +103,23 @@ func TestImageToolOverMCP(t *testing.T) {
 		t.Fatal("missing image/png MCP content block")
 	}
 	_ = token
+}
+
+func TestStaticExportResourceCapabilities(t *testing.T) {
+	a, _, _ := testApp(t)
+	httpSession := contractClient(t, a.mcpServer(true))
+	caps := httpSession.InitializeResult().Capabilities
+	if caps.Resources == nil || caps.Resources.ListChanged || caps.Resources.Subscribe {
+		t.Fatalf("expected static HTTP resource capabilities, got %+v", caps.Resources)
+	}
+	list, err := httpSession.ListResourceTemplates(t.Context(), nil)
+	if err != nil || len(list.ResourceTemplates) != 1 || list.ResourceTemplates[0].URITemplate != "agentmcp://artifact/{id}" {
+		t.Fatalf("missing export template: %v %v", list, err)
+	}
+	stdio := contractClient(t, a.mcpServer(false))
+	if stdio.InitializeResult().Capabilities.Resources != nil {
+		t.Fatal("stdio advertised HTTP-only resources")
+	}
 }
 
 func TestMCPExportResourceSnapshot(t *testing.T) {

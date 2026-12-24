@@ -17,6 +17,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func parseBriefSections(raw string) map[string]bool {
+	sections, err := selectBriefSections(raw)
+	if err != nil {
+		panic(err)
+	}
+	return sections
+}
+
 // Regression for the mechanism in CodexFree v1.9.1:
 // server.rs::get_info -> instructions.rs::build_initial_instructions.
 // It must appear in the actual initialize response, not just a callable tool.

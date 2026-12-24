@@ -734,14 +734,7 @@ func (a *App) globFiles(ctx context.Context, in GlobInput) (TextOut, error) {
 		return TextOut{}, err
 	}
 	limitReached := listing.limited || listing.timedOut
-	paths := listing.paths[:0:0]
-	for _, p := range listing.paths {
-		if strings.Count(p, "/") >= c.MaxSearchDepth {
-			limitReached = true // deeper than max_search_depth
-			continue
-		}
-		paths = append(paths, p)
-	}
+	paths := listing.paths
 	sort.Strings(paths)
 	if len(paths) == 0 && !limitReached {
 		return TextOut{Output: "No files found matching pattern."}, nil
@@ -795,7 +788,6 @@ type grepCollector struct {
 	lastMatch   int
 	capped      bool // max_results reached, collecting trailing context
 	overflow    bool // output budget exhausted
-	summary     bool
 }
 
 func (g *grepCollector) full(extra int) bool {
@@ -887,8 +879,6 @@ func (g *grepCollector) handle(m *rgMessage) (stop bool) {
 		if g.capped || g.overflow {
 			return true
 		}
-	case "summary":
-		g.summary = true
 	}
 	return false
 }

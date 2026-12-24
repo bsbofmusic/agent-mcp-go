@@ -103,13 +103,13 @@ func lstatWorkspacePath(c Config, absPath string) (os.FileInfo, error) {
 }
 
 // stageRootFile creates an exclusively owned temporary file inside parent,
-// sets its mode independent of umask, populates it via write, syncs and stats
-// it, and closes it. On any failure the staged entry is removed.
-func stageRootFile(parent *os.Root, prefix string, mode os.FileMode, write func(*os.File) error) (name string, info os.FileInfo, err error) {
-	name = prefix + rand.Text()
+// sets its mode independent of umask, populates it via write, syncs it and
+// closes it. On any failure the staged entry is removed.
+func stageRootFile(parent *os.Root, prefix string, mode os.FileMode, write func(*os.File) error) (string, error) {
+	name := prefix + rand.Text()
 	file, err := parent.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if err = file.Chmod(mode); err == nil {
 		err = write(file)
@@ -117,18 +117,15 @@ func stageRootFile(parent *os.Root, prefix string, mode os.FileMode, write func(
 	if err == nil {
 		err = file.Sync()
 	}
-	if err == nil {
-		info, err = file.Stat()
-	}
 	closeErr := file.Close()
 	if err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		removeErr := parent.Remove(name)
-		return "", nil, errors.Join(err, removeErr)
+		return "", errors.Join(err, removeErr)
 	}
-	return name, info, nil
+	return name, nil
 }
 
 // Keep the opened parent as the authority through staging and rename. A parent
@@ -157,7 +154,7 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	staged, _, err := stageRootFile(parent, ".agent-mcp-write-", mode, func(f *os.File) error {
+	staged, err := stageRootFile(parent, ".agent-mcp-write-", mode, func(f *os.File) error {
 		if err := checkReplacementACL(parent, name, f); err != nil {
 			return err
 		}
@@ -309,7 +306,7 @@ func editWorkspaceText(c Config, path string, edits []TextEdit) error {
 	if err != nil {
 		return err
 	}
-	staged, _, err := stageRootFile(parent, ".agent-mcp-write-", info.Mode().Perm(), func(f *os.File) error {
+	staged, err := stageRootFile(parent, ".agent-mcp-write-", info.Mode().Perm(), func(f *os.File) error {
 		if err := checkReplacementACL(parent, name, f); err != nil {
 			return err
 		}

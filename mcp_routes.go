@@ -263,13 +263,6 @@ func sourcesFromAdminDump(dump adminDump) []UpstreamSource {
 	return sources
 }
 
-// sortedKeys returns the map keys sorted via the standard library. The named
-// wrapper is kept only for the in-package test helper; production call sites use
-// slices.Sorted(maps.Keys(...)) directly.
-func sortedKeys[V any](m map[string]V) []string {
-	return slices.Sorted(maps.Keys(m))
-}
-
 // normalizeRouteHost maps a wildcard or empty bind address to loopback.
 func normalizeRouteHost(host string) string {
 	switch strings.TrimSpace(host) {

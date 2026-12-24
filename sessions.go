@@ -214,10 +214,6 @@ func (s *Session) isFinished() bool {
 	return !s.finished.IsZero()
 }
 
-func (m *SessionManager) start(c Config, in CommandInput) (*Session, error) {
-	return m.startForOwner(c, in, "")
-}
-
 func (m *SessionManager) startForOwner(c Config, in CommandInput, owner string) (*Session, error) {
 	if in.Cmd == "" {
 		return nil, errors.New("cmd is required")
@@ -361,10 +357,6 @@ func (s *Session) snapshot() CommandOutput {
 	out.OriginalTokenCount = (len(out.Output) + 3) / 4
 	return out
 }
-func (s *Session) wait(ms int) CommandOutput {
-	out, _ := s.waitContext(context.Background(), ms)
-	return out
-}
 
 func (s *Session) waitContext(ctx context.Context, ms int) (CommandOutput, error) {
 	if err := ctx.Err(); err != nil {
@@ -393,11 +385,6 @@ func (s *Session) waitContext(ctx context.Context, ms int) (CommandOutput, error
 		return CommandOutput{}, err
 	}
 	return s.snapshot(), nil
-}
-
-func (s *Session) write(chars string) error {
-	_, err := s.writeContext(context.Background(), chars)
-	return err
 }
 
 func (s *Session) writeContext(ctx context.Context, chars string) (n int, err error) {

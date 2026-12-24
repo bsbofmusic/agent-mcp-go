@@ -7,6 +7,11 @@ import (
 	"testing"
 )
 
+func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
+	cfg, _, err := s.UpdateWithChange(in)
+	return cfg, err
+}
+
 // writeAgentGatewayConfig marshals cfg into a temp config.json so readConfig
 // exercises the real load path, including JSON key handling.
 func writeAgentGatewayConfig(t *testing.T, cfg Config) string {

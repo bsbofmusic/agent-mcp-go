@@ -186,27 +186,6 @@ func NewTransferManagerWithState(stateDir string) (*TransferManager, error) {
 	return t, nil
 }
 
-// NewTransferManager keeps the historical zero-or-one state-directory
-// signature used by package tests. Production startup uses
-// NewTransferManagerWithState so lock/ledger errors are returned directly.
-func NewTransferManager(stateDirs ...string) *TransferManager {
-	if len(stateDirs) > 1 {
-		t := newTransferManager()
-		t.startupErr = errors.New("NewTransferManager accepts at most one state directory")
-		return t
-	}
-	stateDir := ""
-	if len(stateDirs) == 1 {
-		stateDir = stateDirs[0]
-	}
-	t, err := NewTransferManagerWithState(stateDir)
-	if err != nil {
-		t = newTransferManager()
-		t.startupErr = err
-	}
-	return t
-}
-
 // close releases the optional StateDir lock. Process exit also releases it.
 func (t *TransferManager) close() {
 	if t != nil && t.chunkLedger != nil {
@@ -274,19 +253,6 @@ func (t *TransferManager) addTicket(item ticket) (string, error) {
 	t.tickets[id] = item
 	t.uploadLocks[id] = &sync.Mutex{}
 	return id, nil
-}
-
-// Internal callers that already own an absolute private path (and old test
-// fixtures) grant authority over its parent. Client paths use prepareWorkspace.
-func (t *TransferManager) create(direction, path string, maxBytes int64) (string, error) {
-	return t.createWithOverwrite(direction, path, maxBytes, false)
-}
-func (t *TransferManager) createWithOverwrite(direction, path string, maxBytes int64, overwrite bool) (string, error) {
-	parent, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-	return t.addTicket(ticket{direction: direction, path: path, maxBytes: maxBytes, overwrite: overwrite, resource: &transferResource{parent: parent, target: filepath.Base(path), onStageRemoved: t.removeChunkEntry}})
 }
 
 // openTransferParent resolves and creates only beneath the workspace root,
@@ -425,7 +391,7 @@ func (t *TransferManager) getLocked(id string) (ticket, bool) {
 }
 
 // forgetLocked is called while holding this ticket's mutex, never a body read
-// under the registry mutex. Public forget waits outside the registry lock.
+// under the registry mutex.
 func (t *TransferManager) forgetLocked(id string) {
 	t.mu.Lock()
 	item, ok := t.tickets[id]
@@ -437,14 +403,7 @@ func (t *TransferManager) forgetLocked(id string) {
 	}
 	t.flushChunkLedger()
 }
-func (t *TransferManager) forget(id string) {
-	unlock, ok := t.lockUpload(id)
-	if !ok {
-		return
-	}
-	defer unlock()
-	t.forgetLocked(id)
-}
+
 func openTransferDownload(item ticket) (*os.File, error) {
 	r := item.resource
 	if r == nil || r.parent == nil {

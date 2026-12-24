@@ -595,14 +595,6 @@ func (s *ConfigStore) Get() Config {
 	return s.cfg.withTuningDefaults()
 }
 
-// Update is a test convenience wrapper around UpdateWithChange; production
-// handlers use UpdateWithChange so they can distinguish a real write from a
-// no-op.
-func (s *ConfigStore) Update(in SettingsInput) (Config, error) {
-	cfg, _, err := s.UpdateWithChange(in)
-	return cfg, err
-}
-
 // UpdateWithChange applies a hot settings change and reports whether the
 // effective configuration actually changed. The persisted file is skipped when
 // the new values are value-equivalent to the old ones, so a no-op such as

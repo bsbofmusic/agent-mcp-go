@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,30 @@ import (
 	"testing"
 	"unicode/utf8"
 )
+
+// openSkillRegularFile opens relPath inside skillBase using os.Root so symlink
+// swaps cannot escape skillBase.
+func openSkillRegularFile(skillBase, relPath string) (*os.File, error) {
+	if !filepath.IsLocal(relPath) {
+		return nil, errors.New("resource escapes skill directory")
+	}
+	root, err := os.OpenRoot(skillBase)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return openRegularFileInRoot(root, relPath)
+}
+
+func skillDescription(path string) string {
+	f, err := openSkillRegularFile(filepath.Dir(path), filepath.Base(path))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	block, ok := readSkillFrontmatter(f, skillFrontmatterBytes)
+	return parseSkillFrontmatterDescription(block, ok)
+}
 
 func writeSkillMarkdown(t *testing.T, body string) string {
 	t.Helper()

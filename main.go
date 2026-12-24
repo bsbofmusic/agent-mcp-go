@@ -205,6 +205,10 @@ func (a *App) mcpServer(httpTools bool) *mcp.Server {
 		Logging: &mcp.LoggingCapabilities{},
 		Tools:   &mcp.ToolCapabilities{ListChanged: false},
 	}
+	if httpTools {
+		// The export template is static. Per-ticket links are never listed.
+		capabilities.Resources = &mcp.ResourceCapabilities{ListChanged: false}
+	}
 	// The SDK logs through the process logger, but only WARN and above; see
 	// sdkLogger. A nil request logger leaves SDK logging off.
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-mcp-go", Version: version},

@@ -14,6 +14,17 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func (a *App) skillsCacheStats() (hits, parses, opens uint64) {
+	cache := &a.skillsCache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.hits, cache.parses, cache.opens
+}
+
+func (a *App) listCanonicalSkills(filter string) (SkillListOut, error) {
+	return a.listCanonicalSkillsPage(filter, 0, false)
+}
+
 func TestCanonicalSkillsStructuredAndPaged(t *testing.T) {
 	app, _, _ := testApp(t)
 	root := app.config.Get().SkillsRoot
