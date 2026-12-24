@@ -79,6 +79,12 @@ For HTTP, add `amg` to the `mcpServers` object in your `.mcp.json`. Claude Code 
 }
 ```
 
+### Claude remote MCP connectors
+
+[Claude remote MCP connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) with an **API key** option can send a static request header. The static owner token grants full command execution as the host OS account. Use it only for a personal connector or where every user is authorized to act as that account. Do not enter the owner token directly into a shared Team or Enterprise connector.
+
+For a personal connector, select **API key**, enter the raw token from `token_file`, and choose **Authorization: Bearer** under **Send as**. Claude adds the `Bearer` prefix automatically.
+
 ### Codex
 
 Add this section to your user Codex `config.toml` and make `AMG_TOKEN` available to Codex. Check the entry with `codex mcp list`. See [Codex MCP configuration](https://developers.openai.com/codex/mcp/).
@@ -112,9 +118,7 @@ Use the [HTTPS and OAuth setup below](#gemini-web-and-oauth-clients) with `/mcp/
 
 ## Gemini Web and OAuth clients
 
-Hosted clients such as Google Gemini Web Connected Apps and Claude Web can sign in through a browser. AMG ships an OAuth 2.1 authorization server as an optional entry point for these hosts: it is disabled by default, and every field is documented in [configuration](configuration.md#oauth-authorization-server). *(Note: active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued.)*
-
-[Claude remote MCP connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) also support static request headers. For AMG, select **API key**, enter the raw token from `token_file`, and choose **Authorization: Bearer** under **Send as**. Claude adds the `Bearer` prefix automatically.
+Hosted clients such as Google Gemini Web Connected Apps and Claude Web sign in through a browser and cannot attach a static `Authorization` header. AMG ships an OAuth 2.1 authorization server as an optional entry point for these hosts: it is disabled by default, and every field is documented in [configuration](configuration.md#oauth-authorization-server). *(Note: active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued.)*
 
 Point `public_url` at a stable HTTPS origin first, then enable OAuth and restart:
 
@@ -222,7 +226,7 @@ Diagnosis order:
 Private custom connections are not bound by the public Connected Apps publication policy; public distribution must also satisfy Google's review requirements. This repository makes no claim about meeting that public policy.
 ## Client presentation and discovery
 
-Use MCP tool introspection for the exact names and schemas on the current connection. `brief(sections=config)` begins with the running version. HTTP `/healthz` also carries `X-AMG-Version`. Initialize instructions present identity, project rules, bootstrap files, and Skills in that order, with a shared `initialize_max_bytes` budget. The Skills index uses `skill_index_entry_bytes` per description and `skill_index_max_bytes` for described entries, followed by a name-only list as space permits. Full descriptions and Skill bodies are available on demand. Clients may apply their own instruction limits.
+Use MCP tool introspection for the exact names and schemas on the current connection. `brief(sections=config)` begins with the running version. HTTP `/healthz` also carries `X-AMG-Version`. Initialize instructions follow the order `Bootstrap context` → `Environment` → `Project instructions` → `Available Skills` within a shared `initialize_max_bytes` budget. The Skills index uses `skill_index_entry_bytes` per description and `skill_index_max_bytes` for described entries, followed by a name-only list as space permits. Full descriptions and Skill bodies are available on demand. Clients may apply their own instruction limits.
 
 The server covers workspace file, Shell, image, transfer, Skills, and shared MCP work through these tools (Git commands run directly through `shell`). Exported file resources are exposed through MCP; their presentation depends on the host. Protocol and SDK tests do not establish support for every host's proprietary attachment parameters, native import/export, or download experience. Test the intended client workflow directly.
 

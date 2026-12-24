@@ -76,7 +76,7 @@ macOS 与 Windows 预编译压缩包同样发布在 [最新发行页](https://gi
 ```sh
 agent-mcp-go init --work-root "/path/to/workspace"   # 一键生成私有配置与 48 位随机令牌（0600）
 agent-mcp-go                                         # 默认监听 127.0.0.1:3100
-curl -fsS http://127.0.0.1:3100/healthz              # 校验服务状态与 X-AMG-Version
+curl -fsSI http://127.0.0.1:3100/healthz             # 查看服务状态与 X-AMG-Version
 ```
 
 **本地 Stdio 模式（零配置，支持多客户端并发不抢锁）：**
@@ -203,7 +203,7 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 | --- | --- | --- |
 | **1 · 优先白嫖** *(纯公版、零新增工具)* | **无状态核心协议**（SEP-2575 / SEP-2567 + `server/discover`）、**列表缓存提示**（SEP-2549 `ttlMs` / `cacheScope`）、**HTTP 标准路由头**（SEP-2243 `Mcp-Method` / `Mcp-Name`）与 **W3C Trace Context**（SEP-414）、**OAuth CIMD + `iss`**（[SEP-2468](https://modelcontextprotocol.io/seps/2468-recommend-issuer-claim-for-auth)）、内联 **`notifications/progress`**（[Progress 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress)） | [`go-sdk v1.7.0+`](https://github.com/modelcontextprotocol/go-sdk) 与 [MCP `2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28/changelog) 已就绪。可统一无状态入口、减少重复拉取 schema 的开销、增强反代观测与限流，并在客户端携带 `progressToken` 时原生推送长命令进度。 |
 | **2 · 用公版做减法** *(官方扩展)* | **Skills 扩展**（`io.modelcontextprotocol/skills`，[SEP-2640](https://github.com/modelcontextprotocol/ext-skills)）、**Tasks 扩展**（`io.modelcontextprotocol/tasks`，[SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)）、**无状态多轮交互 MRTR**（SEP-2322 `input_required`） | `go-sdk/extensions/skills` 已合入主干，AMG 固定使用的 SDK v1.9.1 尚未包含。Tasks 进展见 [Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559)。待 Go SDK 与主流宿主稳定后接入，直接退役本地适配层并获得标准二次确认流。 |
-| **3 · 持续观望** | **Events 扩展**（[SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)） | 2026 年 10 月定稿，用于构建完成或文件变更等异步事件订阅；等 Go SDK 与宿主跟进，不提前自研事件总线。 |
+| **3 · 持续观望** | **Events 扩展**（[SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)） | 2026 年 11 月定稿，用于订阅构建、测试完成或文件变更等异步事件。待 Go SDK 与宿主支持后再接入。 |
 | **4 · 明确不做** | 已废弃的 **Roots / Sampling / Logging**（SEP-2577）、偏前端卡片的 **MCP Apps**（SEP-1865）、**自研批量文件 DSL**、**强绑定 AgentGateway 为必选底座** | 守住小钢炮边界：多文件操作靠客户端并行 `tools/call` 或 `shell`；AgentGateway 保持为可选的多服聚合外挂网关，不破坏单二进制独立运行。 |
 
 **长期不退役的 AMG 内核：** 带鉴权的宿主机工作区执行（`os.OpenRoot` 文件边界、有界 `ripgrep` 检索、跨平台进程生命周期、安全暂存提交与免重启热调参）。
@@ -223,10 +223,10 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 
 ## 从源码构建
 
-构建需要 **Go 1.26+**。运行测试前请安装 `ripgrep`，并确认 `PATH` 中可以找到 `rg`。
+构建需要 **Go 1.26+**。Linux 全量测试需要 `PATH` 中有 `git` 和 `rg`（ripgrep）。macOS 和 Windows 请运行 [CI](.github/workflows/ci.yml) 中的原生冒烟测试。
 
 ```sh
-CGO_ENABLED=0 go test -count=1 ./...
+CGO_ENABLED=0 go test -count=1 ./...  # Linux 全量测试
 CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ```
@@ -234,4 +234,4 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ## 文档导航与许可证
 
 - [配置参考](docs/configuration.md) · [客户端与生态接入](docs/integrations.md) · [安全模型](docs/security.md) · [安全策略](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [变更日志](CHANGELOG.md)
-- [AMG v4.4.0](https://github.com/bsbofmusic/agent-mcp-go/blob/v4.4.0/LICENSE) 按 MIT 许可证发布。`main` 主干使用 [MIT + NO CLAUDE 许可证 (MITNC-1.0)](LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）。补丁语法与工作空间工具语义参考了 [Codex Free](https://github.com/hypnguyen1209/codex-free)（MIT 许可），详见 [NOTICE](NOTICE)。
+- [AMG v4.4.0](https://github.com/bsbofmusic/agent-mcp-go/blob/v4.4.0/LICENSE) 按 MIT 许可证发布。AMG v4.4.1 使用 [MIT + NO CLAUDE 许可证 (MITNC-1.0)](LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）。补丁语法与工作空间工具语义参考了 [Codex Free](https://github.com/hypnguyen1209/codex-free)（MIT 许可），详见 [NOTICE](NOTICE)。

@@ -138,7 +138,10 @@ def scoop_manifest(tag, digests):
         "version": tag.removeprefix("v"),
         "description": "Remote agent workspace over MCP",
         "homepage": HOMEPAGE,
-        "license": "MIT",
+        "license": {
+            "identifier": "MITNC-1.0",
+            "url": f"{HOMEPAGE}/blob/{tag}/LICENSE",
+        },
         "depends": ["main/git", "main/ripgrep"],
         "architecture": architecture,
         "bin": "agent-mcp-go.exe",

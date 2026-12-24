@@ -76,7 +76,7 @@ Prebuilt `darwin-*.tar.gz` and `windows-*.zip` archives are also on the [latest 
 ```sh
 agent-mcp-go init --work-root "/path/to/workspace"   # creates private config + 48-char token (0600)
 agent-mcp-go                                         # starts on 127.0.0.1:3100
-curl -fsS http://127.0.0.1:3100/healthz              # verifies X-AMG-Version
+curl -fsSI http://127.0.0.1:3100/healthz             # shows X-AMG-Version
 ```
 
 **Local stdio (zero config, concurrent clients supported):**
@@ -203,7 +203,7 @@ Prioritized upgrade checklist for keeping AMG a single-binary, zero-bloat core w
 | --- | --- | --- |
 | **1 · Adopt Next** *(pure upstream, zero new tools)* | **Stateless core** (SEP-2575 / SEP-2567 + `server/discover`), **list cache hints** (SEP-2549 `ttlMs` / `cacheScope`), **HTTP routing headers** (SEP-2243 `Mcp-Method` / `Mcp-Name`) & **W3C Trace Context** (SEP-414), **OAuth CIMD + `iss`** ([SEP-2468](https://modelcontextprotocol.io/seps/2468-recommend-issuer-claim-for-auth)), inline **`notifications/progress`** ([Progress spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress)) | Already supported in [`go-sdk v1.7.0+`](https://github.com/modelcontextprotocol/go-sdk) and [MCP `2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28/changelog). Unifies stateless transport, cuts repeated schema traffic, improves proxy observability, and emits progress whenever a client passes `progressToken`. |
 | **2 · Replace Local Code** *(official extensions)* | **Skills** (`io.modelcontextprotocol/skills`, [SEP-2640](https://github.com/modelcontextprotocol/ext-skills)), **Tasks** (`io.modelcontextprotocol/tasks`, [SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)), **Stateless Multi-Round-Trip `input_required`** (SEP-2322) | `go-sdk/extensions/skills` is on `main` and absent from AMG's pinned SDK v1.9.1. Track Tasks in [Go SDK #1559](https://github.com/modelcontextprotocol/go-sdk/issues/1559). Adopt once Go SDK & target clients stabilize to delete AMG's local adapters and support standard confirmation flows. |
-| **3 · Watchlist** | **Events extension** ([SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)) | Finalized Oct 2026 for async build/test/file-change subscriptions; wait for Go SDK and host support instead of building a custom event bus. |
+| **3 · Watchlist** | **Events extension** ([SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)) | Finalized Nov 2026 for async build, test and file-change subscriptions. Adoption awaits Go SDK and host support. |
 | **4 · Explicitly Skipped** | Deprecated **Roots / Sampling / Logging** (SEP-2577); UI-centric **MCP Apps** (SEP-1865); **custom batch file DSLs**; **mandatory AgentGateway dependency** | Keep AMG lean: clients already parallelize `tools/call` (or use `shell` for bulk edits), and AgentGateway remains an optional outer multi-server gateway rather than a required runtime base. |
 
 **Long-term core:** Authenticated host workspace execution (`os.OpenRoot` confinement, bounded `ripgrep`, cross-platform process lifecycles, safe staging & commits, and hot-tunable settings).
@@ -223,10 +223,10 @@ Prioritized upgrade checklist for keeping AMG a single-binary, zero-bloat core w
 
 ## Build from Source
 
-Build with **Go 1.26+**. Install `ripgrep` and make sure `rg` is on `PATH` before running the test suite.
+Build with **Go 1.26+**. The full test suite runs on Linux and needs `git` and `rg` (ripgrep) on `PATH`. On macOS and Windows, use the native smoke tests in [CI](.github/workflows/ci.yml).
 
 ```sh
-CGO_ENABLED=0 go test -count=1 ./...
+CGO_ENABLED=0 go test -count=1 ./...  # Linux full suite
 CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ```
@@ -234,4 +234,4 @@ CGO_ENABLED=0 go build -buildvcs=false -trimpath -o agent-mcp-go .
 ## Documentation & License
 
 - [Configuration reference](docs/configuration.md) · [Client & ecosystem integrations](docs/integrations.md) · [Security model](docs/security.md) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
-- [AMG v4.4.0](https://github.com/bsbofmusic/agent-mcp-go/blob/v4.4.0/LICENSE) was released under MIT. The `main` branch uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`). Patch grammar and workspace tool semantics draw inspiration from [Codex Free](https://github.com/hypnguyen1209/codex-free) (MIT). See [NOTICE](NOTICE).
+- [AMG v4.4.0](https://github.com/bsbofmusic/agent-mcp-go/blob/v4.4.0/LICENSE) was released under MIT. AMG v4.4.1 uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`). Patch grammar and workspace tool semantics draw inspiration from [Codex Free](https://github.com/hypnguyen1209/codex-free) (MIT). See [NOTICE](NOTICE).

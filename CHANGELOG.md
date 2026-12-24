@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.4.1
+
+- Resumable uploads report the last confirmed offset when a final chunk fails verification or publication. A failed rollback retires the ticket. Failed staging-file deletions stay in the recovery ledger for the next startup.
+- Startup skips missing or non-directory export paths, including symlinks and FIFOs. Exports verify directory identity, prune only expired regular snapshots and reserve space against the shared 1 GiB limit before copying.
+- HTTP advertises a static export resource template. Exports up to and including 32 MiB include the same 20-minute download ticket in the text receipt and MCP resource link. Larger exports use the HTTP URL only.
+- `mcp(action=tools)` retains results and reports `incomplete: true` when a cursor repeats or more pages remain after 50 requests. Exact schema lookups stop on a match and report truncation on an inconclusive search.
+- Stdio uses the Go SDK's `IOTransport` without swapping process-wide streams. Simplified `brief` parsing, Skills index budgeting, workspace staging and search, and moved test helpers out of the server build.
+- CI and release builds use Go 1.27.5, and `golang.org/x/sys` is now v0.51.0. Native macOS and Windows smoke tests cover transfer retries, cleanup, export capabilities and Skills cache behavior.
+- The release uses the [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/bsbofmusic/agent-mcp-go/blob/v4.4.1/LICENSE). Homebrew and Scoop metadata reflect the custom license. Updated the connector guide, test prerequisites, benchmark provenance and upstream status notes.
+
 ## 4.4.0
 
 - `edit_file(mode=batch)` validates 1–64 disjoint, unique literal edits against the original file and publishes one atomic replacement. A failed match leaves the file unchanged.
