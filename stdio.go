@@ -35,7 +35,7 @@ func runStdio(ctx context.Context, workRoot string, logOutput io.Writer) (err er
 	app := newWorkspaceApp(&ConfigStore{cfg: Config{WorkRoot: root}})
 	app.requestLogger = logger
 	app.reportSearchAvailability()
-	return errors.Join(serveStdio(ctx, app.mcpServer(false)), app.sessions.shutdown())
+	return errors.Join(serveStdio(ctx, app.mcpServer(false), os.Stdin, os.Stdout), app.sessions.shutdown())
 }
 
 type stdioLogQueue chan []byte
@@ -84,7 +84,7 @@ func newStdioLogger(dst io.Writer) (*slog.Logger, func()) {
 	}
 }
 
-func serveStdio(ctx context.Context, server *mcp.Server) error {
+func serveStdio(ctx context.Context, server *mcp.Server, stdin io.Reader, stdout io.Writer) error {
 	// Close the relay pipes on disconnect to unblock SDK writes even when
 	// the client has stopped reading stdout.
 	protocolIn, input, err := os.Pipe()
@@ -100,8 +100,9 @@ func serveStdio(ctx context.Context, server *mcp.Server) error {
 	defer output.Close()
 	defer protocolOut.Close()
 
-	ctx, disconnect := context.WithCancel(ctx)
-	defer disconnect()
+	parentCtx := ctx
+	ctx, disconnect := context.WithCancelCause(parentCtx)
+	defer disconnect(nil)
 	defer context.AfterFunc(ctx, func() {
 		_ = input.Close()
 		_ = output.Close()
@@ -119,19 +120,26 @@ func serveStdio(ctx context.Context, server *mcp.Server) error {
 		return err
 	}
 	go func() {
-		defer disconnect()
-		_ = relayStdio(input, os.Stdin)
+		err := relayStdio(input, stdin)
+		if err == nil {
+			err = io.EOF // io.Copy reports a clean input EOF as nil.
+		}
+		disconnect(err)
 	}()
 	go func() {
 		// IOTransport closes its writer on protocol errors. A clean EOF here
 		// must not mask the error returned by Wait as a client disconnect.
-		if err := relayStdio(os.Stdout, output); err != nil {
-			disconnect()
+		if err := relayStdio(stdout, output); err != nil {
+			disconnect(err)
 		}
 	}()
 	err = session.Wait()
-	if ctx.Err() != nil {
+	cause := context.Cause(ctx)
+	if parentCtx.Err() != nil || errors.Is(cause, io.EOF) {
 		return nil
+	}
+	if cause != nil {
+		return cause
 	}
 	return err
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"syscall"
 )
@@ -53,12 +54,25 @@ func openInitFile(path string) (*os.File, error) {
 }
 
 func readPrivateTokenFile(path string) ([]byte, error) {
-	fi, err := os.Stat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|nonblockReadFlag, 0)
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("bearer token file must be a regular file")
 	}
 	if fi.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("bearer token file must be owner-only (0600)")
 	}
-	return os.ReadFile(path)
+	const maxBytes = 16 << 10
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if len(data) > maxBytes {
+		return nil, errors.New("bearer token file exceeds 16 KiB")
+	}
+	return data, err
 }

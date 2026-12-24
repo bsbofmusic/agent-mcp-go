@@ -39,7 +39,7 @@ func executionEnvironment(c Config) []string {
 }
 
 func executionBinary(c Config, name string) (string, error) {
-	if strings.ContainsAny(name, `/\\`) {
+	if strings.ContainsAny(name, `/\`) {
 		return exec.LookPath(name)
 	}
 	for _, dir := range filepath.SplitList(executionPath(c)) {

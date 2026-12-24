@@ -146,7 +146,7 @@ type SessionManager struct {
 	yieldBounds func() (int, int)
 }
 type CommandInput struct {
-	Cmd             string `json:"cmd" jsonschema:"POSIX shell command executed as the agent OS account."`
+	Cmd             string `json:"cmd" jsonschema:"Shell command."`
 	Workdir         string `json:"workdir,omitempty" jsonschema:"Working directory; absolute, or relative to the configured default working directory. Defaults to the default working directory."`
 	YieldTimeMS     int    `json:"yield_time_ms,omitempty" jsonschema:"Wait up to configured max_yield_ms (default configured default_yield_ms, minimum 250ms), then return a session ID if still running."`
 	TimeoutSeconds  int    `json:"timeout_seconds,omitempty" jsonschema:"Override timeout in seconds, maximum configured timeout."`

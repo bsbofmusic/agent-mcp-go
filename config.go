@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -750,8 +751,6 @@ func readBearerToken(path string) ([]byte, error) {
 }
 
 func tokenEqual(got string, want []byte) bool {
-	if len(got) != len(want) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(got), want) == 1
+	a, b := sha256.Sum256([]byte(got)), sha256.Sum256(want)
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }

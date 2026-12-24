@@ -13,7 +13,7 @@ import (
 )
 
 const executionShellLanguage = "POSIX shell"
-const executionETXDescription = "Bytes for stdin; a lone ETX interrupts the process group."
+const executionETXDescription = "Bytes for stdin; a lone ETX terminates (SIGKILL) the process group."
 const executionShellOverrideDescription = "Shell binary override for action=exec."
 
 func defaultExecShell() string {

@@ -15,7 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// This file owns the complete v4.0.2 tool surface (10 orthogonal tools) and
+// This file owns the complete tool surface (10 orthogonal tools) and
 // shared core types/helpers. Each tool is registered once and dispatched
 // straight to the domain helper that owns its behaviour.
 //
@@ -378,7 +378,7 @@ type TextEdit struct {
 }
 
 type EditFileInput struct {
-	Mode    string     `json:"mode"`
+	Mode    string     `json:"mode" jsonschema:"write, replace or batch."`
 	Path    string     `json:"path" jsonschema:"Target file inside work_root."`
 	Content string     `json:"content,omitempty" jsonschema:"write: full file, empty clears."`
 	OldText string     `json:"old_text,omitempty" jsonschema:"replace: unique literal."`
@@ -571,7 +571,7 @@ func (a *App) registerSkills(s *mcp.Server) {
 type MCPInput struct {
 	Action    string         `json:"action" jsonschema:"sources, tools, schema or call."`
 	Source    string         `json:"source,omitempty" jsonschema:"ID from sources."`
-	Query     string         `json:"query,omitempty" jsonschema:"Literal tools filter."`
+	Query     string         `json:"query,omitempty" jsonschema:"Literal tools filter. Required when source is omitted."`
 	Limit     int            `json:"limit,omitempty"`
 	Tool      string         `json:"tool,omitempty" jsonschema:"Exact name for schema/call."`
 	Arguments map[string]any `json:"arguments,omitempty"`

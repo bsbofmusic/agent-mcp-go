@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -157,11 +156,8 @@ func knownRPCMethod(method string) string {
 		"resources/subscribe", "resources/unsubscribe",
 		"prompts/list", "prompts/get",
 		"completion/complete", "logging/setLevel", "subscriptions/listen",
-		"notifications/initialized", "notifications/cancelled", "notifications/cancelled/",
+		"notifications/initialized", "notifications/cancelled",
 		"notifications/progress", "notifications/roots/list_changed":
-		return method
-	}
-	if strings.HasPrefix(method, "notifications/") || strings.HasPrefix(method, "sampling/") || strings.HasPrefix(method, "elicitation/") {
 		return method
 	}
 	return "other"
