@@ -201,6 +201,7 @@ func TestSearchSkipsBinaryByNULDetection(t *testing.T) {
 }
 
 func TestSearchMaxResultsCapsTotalMatchLines(t *testing.T) {
+	const notice = "[search hit max_results. Increase max_results or set it to 0 for no count limit.]\n"
 	app, root := searchApp(t, nil)
 	for i := 0; i < 5; i++ {
 		writeTreeFixture(t, root, "f"+strconv.Itoa(i)+".txt", "hit one\nmiss\nhit two\nhit three\n")
@@ -213,7 +214,7 @@ func TestSearchMaxResultsCapsTotalMatchLines(t *testing.T) {
 			matches++
 		}
 	}
-	if matches != 4 || ls[len(ls)-1] != "[search limit reached]" {
+	if matches != 4 || !strings.HasSuffix(out, notice) {
 		t.Fatalf("max_results must cap total match lines across files: %q", out)
 	}
 	if n := ripgrepChildren(t); n != 0 {
@@ -221,31 +222,32 @@ func TestSearchMaxResultsCapsTotalMatchLines(t *testing.T) {
 	}
 	// Trailing context of the last allowed match is still returned.
 	ctxOut := grep(t, app, GrepInput{Path: "f0.txt", Pattern: "hit one", Context: 1, MaxResults: 1})
-	if ctxOut != "f0.txt:1:hit one\nf0.txt-2-miss\n[search limit reached]\n" {
+	if ctxOut != "f0.txt:1:hit one\nf0.txt-2-miss\n"+notice {
 		t.Fatalf("context with cap: %q", ctxOut)
 	}
 	// files_only counts files.
 	fo := grep(t, app, GrepInput{Pattern: "hit", FilesOnly: true, MaxResults: 2})
-	if fo != "f0.txt\nf1.txt\n[search limit reached]\n" {
+	if fo != "f0.txt\nf1.txt\n"+notice {
 		t.Fatalf("files_only cap: %q", fo)
 	}
 	// Without a cap nothing is reported as truncated.
-	if all := grep(t, app, GrepInput{Pattern: "hit"}); strings.Contains(all, "[search limit reached]") || strings.Count(all, "\n") != 15 {
+	if all := grep(t, app, GrepInput{Pattern: "hit"}); strings.Contains(all, notice) || strings.Count(all, "\n") != 15 {
 		t.Fatalf("uncapped search: %q", all)
 	}
 }
 
 func TestSearchStopsAtOutputBudget(t *testing.T) {
+	const notice = "[search hit max_output_bytes. Narrow the path or pattern, or raise max_output_bytes in settings.]\n"
 	app, root := searchApp(t, func(c *Config) { c.MaxOutputBytes = 2048 })
 	writeTreeFixture(t, root, "big.txt", strings.Repeat("needle line with some padding text\n", 500))
 	out := grep(t, app, GrepInput{Pattern: "needle"})
-	if len(out) > 2048 || !strings.HasSuffix(out, "[search limit reached]\n") {
+	if len(out) > 2048 || !strings.HasSuffix(out, notice) {
 		t.Fatalf("output must be capped at max_output_bytes with a marker: len=%d tail=%q", len(out), out[max(0, len(out)-60):])
 	}
 	// One huge matching line cannot exhaust memory or break the call.
 	writeTreeFixture(t, root, "huge/min.js", "needle"+strings.Repeat("y", 3<<20)+"\n")
 	out = grep(t, app, GrepInput{Path: "huge", Pattern: "needle"})
-	if !strings.Contains(out, "[search limit reached]") || len(out) > 2048 {
+	if !strings.HasSuffix(out, notice) || len(out) > 2048 {
 		t.Fatalf("oversized line: len=%d %.80q", len(out), out)
 	}
 }

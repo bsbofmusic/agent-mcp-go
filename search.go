@@ -645,6 +645,7 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 				return false, err
 			}
 			if tooLong {
+				out.limited = true
 				return true, nil
 			}
 			p := rgDisplayPath(string(rec))
@@ -691,6 +692,9 @@ func globToRg(pattern string) string {
 // Only then may it reach hidden files and directories; wildcards never do.
 func globReachesDot(pattern string) bool {
 	for _, segment := range strings.Split(pattern, "/") {
+		if segment == "." || segment == ".." {
+			continue
+		}
 		if strings.HasPrefix(segment, ".") {
 			return true
 		}
@@ -891,7 +895,7 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 		return TextOut{}, errors.New("context must be >=0")
 	}
 	if in.MaxResults < 0 {
-		return TextOut{}, errors.New("maxResults must be nonnegative")
+		return TextOut{}, errors.New("max_results must be nonnegative")
 	}
 	if len(in.Include) > maxGlobPatternBytes {
 		return TextOut{}, fmt.Errorf("invalid include glob: exceeds %d bytes", maxGlobPatternBytes)
@@ -941,9 +945,10 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 		args = append(args, "--", ".")
 	}
 
-	limitNote := "[search limit reached]\n"
+	const countNote = "[search hit max_results. Increase max_results or set it to 0 for no count limit.]\n"
+	const byteNote = "[search hit max_output_bytes. Narrow the path or pattern, or raise max_output_bytes in settings.]\n"
 	tNote := timeoutNote(c)
-	noteReserve := len(limitNote) + len(tNote)
+	noteReserve := max(len(countNote), len(byteNote)) + len(tNote)
 	if noteReserve >= c.MaxOutputBytes {
 		noteReserve = max(0, c.MaxOutputBytes)
 	}
@@ -992,12 +997,17 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 		}
 		return TextOut{}, rgFailure(res)
 	}
-	limit := g.capped || g.overflow
+	var limitNote string
+	if g.overflow { // Trailing context can exhaust the byte budget after the count cap.
+		limitNote = byteNote
+	} else if g.capped {
+		limitNote = countNote
+	}
 	out := g.out.String()
-	if out == "" && !limit && !res.timedOut {
+	if out == "" && limitNote == "" && !res.timedOut {
 		return TextOut{Output: "No matches found."}, nil
 	}
-	if limit && len(out)+len(limitNote) <= c.MaxOutputBytes {
+	if limitNote != "" && len(out)+len(limitNote) <= c.MaxOutputBytes {
 		out += limitNote
 	}
 	if res.timedOut && len(out)+len(tNote) <= c.MaxOutputBytes {

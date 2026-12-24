@@ -34,7 +34,7 @@ func TestV440Search(t *testing.T) {
 	}
 	args := map[string]any{"path": root, "pattern": "needle"}
 	search := func() string { return toolText(callTool(t, cs, "search", args)) }
-	if s := search(); strings.Count(s, ":needle") != 50 || !strings.Contains(s, "[search limit reached]") {
+	if s := search(); strings.Count(s, ":needle") != 50 || !strings.Contains(s, "max_results") || strings.Contains(s, "max_output_bytes") {
 		t.Errorf("default results: %d", strings.Count(s, ":needle"))
 	}
 	args["max_results"] = 0
