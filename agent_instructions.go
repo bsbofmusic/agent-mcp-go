@@ -116,17 +116,18 @@ func capBriefBytes(text string, maxBytes int) string {
 // loadSkillsCatalog returns either the live Skills list or a status/fallback
 // notice ready to write into the Skills section.
 func (a *App) loadSkillsCatalog(cfg Config) ([]SkillInfo, string) {
-	if len(cfg.effectiveSkillsRoots()) == 0 {
+	roots := cfg.effectiveSkillsRoots()
+	if len(roots) == 0 {
 		return nil, skillsNotConfiguredNotice
 	}
-	skills, err := a.listCanonicalSkillsFullWithConfig(cfg, "")
+	skills, err := a.canonicalSkillItems(roots)
 	switch {
 	case err != nil:
 		return nil, "Configured Skills roots could not be read; use skills(action=list) to confirm the current state.\n"
-	case len(skills.Skills) == 0:
+	case len(skills) == 0:
 		return nil, "No Skills found; use skills(action=list) when a matching owner is expected.\n"
 	default:
-		return skills.Skills, ""
+		return skills, ""
 	}
 }
 
@@ -370,14 +371,10 @@ func commitSection(out *strings.Builder, stage *strings.Builder, remaining *int)
 		return
 	}
 	const notice = "\n[Skills index truncated to fit initialize_max_bytes; call skills(action=list) for the complete inventory.]\n"
-	keep := *remaining - len(notice)
-	if keep < 0 {
-		keep = 0
-	}
-	clipped, _ := truncateUTF8(text, keep)
+	clipped, _ := truncateUTF8(text, *remaining-len(notice))
 	out.WriteString(clipped)
-	out.WriteString(notice)
-	*remaining = 0
+	*remaining -= len(clipped)
+	appendBounded(out, notice, remaining)
 }
 
 // skillsNoticeReserve is the byte tail kept for the Skills omission notice.

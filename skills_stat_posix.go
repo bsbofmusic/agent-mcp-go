@@ -20,13 +20,16 @@ func readSkillStatFingerprint(root string, entries []os.DirEntry) (string, bool)
 			continue
 		}
 		name := ent.Name()
-		info, err := os.Stat(filepath.Join(root, name, "SKILL.md"))
+		info, err := os.Lstat(filepath.Join(root, name, "SKILL.md"))
 		if err != nil {
 			fmt.Fprintf(h, "%q\x00missing\n", name)
 			continue
 		}
+		if !info.Mode().IsRegular() {
+			return "", false
+		}
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.Mode().IsRegular() {
+		if !ok {
 			return "", false
 		}
 		mtime, ctime := skillStatTimes(st)

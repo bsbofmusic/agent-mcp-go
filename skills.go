@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
@@ -47,7 +48,9 @@ type SkillReadOut struct {
 // file; only a changed stat falls back to the bounded frontmatter fingerprint,
 // and only a changed fingerprint reparses YAML.
 type skillCatalogCache struct {
+	sequence    atomic.Uint64 // Assigned before filesystem work starts.
 	mu          sync.Mutex
+	published   uint64 // Newest request to install or verify this catalog.
 	valid       bool
 	roots       []string
 	fingerprint string
@@ -369,37 +372,67 @@ func (a *App) listCanonicalSkillsPage(filter string, limit int, compact bool) (S
 }
 
 func (a *App) listCanonicalSkillsPageWithConfig(c Config, filter string, limit int, compact bool) (SkillListOut, error) {
-	listed, err := a.listCanonicalSkillsFullWithConfig(c, filter)
-	if err != nil {
-		return listed, err
+	roots := c.effectiveSkillsRoots()
+	if len(roots) == 0 {
+		return SkillListOut{}, errors.New("skills_root not configured")
 	}
-	if (limit <= 0 && !compact) || len(listed.Skills) == 0 {
-		return listed, nil
+	items, err := a.canonicalSkillItems(roots)
+	if err != nil {
+		return SkillListOut{}, err
+	}
+	filter = strings.ToLower(filter)
+	skills := items[:0] // canonicalSkillItems returns a private copy.
+	for _, item := range items {
+		if filter == "" || strings.Contains(strings.ToLower(item.Name), filter) || strings.Contains(strings.ToLower(item.Description), filter) {
+			skills = append(skills, item)
+		}
 	}
 	maxBytes := c.MaxOutputBytes
-	total := len(listed.Skills)
-	if limit > 0 && limit < total {
-		listed.Skills = listed.Skills[:limit]
+	total := len(skills)
+	if total == 0 {
+		content := "No Skills found in the configured Skills root.\n"
+		if filter != "" {
+			content = "No Skills match the search.\n"
+		}
+		return SkillListOut{Skills: skills, Content: truncateSkillListContent(content, maxBytes)}, nil
 	}
+	var notice string
+	if limit > 0 && limit < total {
+		skills = skills[:limit]
+		notice = fmt.Sprintf("[showing %d of %d Skills; raise limit for more]\n", limit, total)
+	}
+	// Keep a whole-entry cutoff for the byte notice, but use the entire
+	// budget when the requested page fits without that notice.
+	byteNotice := func(shown int) string {
+		return fmt.Sprintf("[showing %d of %d Skills; raise max_output_bytes for more]\n", shown, total)
+	}
+	reserve := len(byteNotice(len(skills)))
+	shown, end := 0, 0
 	var b strings.Builder
-	for _, skill := range listed.Skills {
+	for _, skill := range skills {
 		if compact {
 			fmt.Fprintf(&b, "%s\n", skill.Name)
 		} else {
 			fmt.Fprintf(&b, "%s — %s\n", skill.Name, skill.Description)
 		}
-		if maxBytes > 0 && b.Len() > maxBytes {
-			break
+		if maxBytes > 0 && b.Len()+len(notice) > maxBytes {
+			content := b.String()
+			if compact || limit > 0 {
+				content = content[:end] + byteNotice(shown)
+			}
+			return SkillListOut{Skills: skills, Content: truncateSkillListContent(content, maxBytes)}, nil
+		}
+		if b.Len()+reserve <= maxBytes {
+			shown++
+			end = b.Len()
 		}
 	}
-	if limit > 0 && limit < total {
-		fmt.Fprintf(&b, "[showing %d of %d Skills; raise limit for more]\n", limit, total)
-	}
-	listed.Content = truncateSkillListContent(b.String(), maxBytes)
-	return listed, nil
+	b.WriteString(notice)
+	return SkillListOut{Skills: skills, Content: b.String()}, nil
 }
 
 func (a *App) canonicalSkillItems(roots []string) ([]SkillInfo, error) {
+	generation := a.skillsCache.sequence.Add(1)
 	sources := make([]skillSource, 0, len(roots))
 	var statKeys strings.Builder
 	statsOK := true
@@ -418,95 +451,61 @@ func (a *App) canonicalSkillItems(roots []string) ([]SkillInfo, error) {
 	stats := statKeys.String()
 
 	cache := &a.skillsCache
-	var items []SkillInfo
 	cache.mu.Lock()
-	cached := statsOK && cache.valid && slices.Equal(cache.roots, roots) && cache.stats == stats
-	if cached {
+	if statsOK && cache.valid && slices.Equal(cache.roots, roots) && cache.stats == stats {
 		cache.hits++
-		items = make([]SkillInfo, len(cache.items))
-		copy(items, cache.items)
+		cache.published = max(cache.published, generation)
+		items := cache.items
+		cache.mu.Unlock()
+		return slices.Clone(items), nil
+	}
+	cache.mu.Unlock()
+	return cache.refresh(generation, roots, stats, sources)
+}
+
+func (cache *skillCatalogCache) refresh(generation uint64, roots []string, stats string, sources []skillSource) ([]SkillInfo, error) {
+	fingerprint, snapshot, opens, err := readSkillFrontmatterSnapshot(sources)
+	cache.mu.Lock()
+	cache.opens += opens
+	if err != nil {
+		cache.mu.Unlock()
+		return nil, err
+	}
+	if cache.valid && slices.Equal(cache.roots, roots) && cache.fingerprint == fingerprint {
+		cache.hits++
+		if generation > cache.published {
+			cache.published = generation
+			cache.stats = stats
+		}
+		items := cache.items
+		cache.mu.Unlock()
+		return slices.Clone(items), nil
 	}
 	cache.mu.Unlock()
 
-	if !cached {
-		fingerprint, snapshot, opens, err := readSkillFrontmatterSnapshot(sources)
-		cache.mu.Lock()
-		defer cache.mu.Unlock()
-		cache.opens += opens
-		if err != nil {
-			return nil, err
-		}
-		if cache.valid && slices.Equal(cache.roots, roots) && cache.fingerprint == fingerprint {
-			// Only file metadata moved (a touched mtime, for example), so the
-			// parsed metadata is still current. Refresh the stat snapshot and
-			// count this request as a hit.
-			cache.hits++
-			cache.stats = stats
-			items = make([]SkillInfo, len(cache.items))
-			copy(items, cache.items)
-		} else {
-			items = make([]SkillInfo, 0, len(snapshot))
-			for _, entry := range snapshot {
-				items = append(items, SkillInfo{
-					Name:        entry.name,
-					Description: parseSkillFrontmatterDescription(entry.block, entry.hasBlock),
-					Path:        entry.path,
-					Scope:       "user",
-				})
-			}
-			cache.valid = true
-			cache.roots = slices.Clone(roots)
-			cache.fingerprint = fingerprint
-			cache.stats = stats
-			cache.items = make([]SkillInfo, len(items))
-			copy(cache.items, items)
-			cache.parses++
-		}
+	// Parsing is local to this request. Published slices are immutable, so
+	// readers can clone them after dropping the lock while another refresh runs.
+	items := make([]SkillInfo, 0, len(snapshot))
+	for _, entry := range snapshot {
+		items = append(items, SkillInfo{
+			Name:        entry.name,
+			Description: parseSkillFrontmatterDescription(entry.block, entry.hasBlock),
+			Path:        entry.path,
+			Scope:       "user",
+		})
 	}
-	return items, nil
-}
-
-func (a *App) listCanonicalSkillsFullWithConfig(c Config, filter string) (SkillListOut, error) {
-	roots := c.effectiveSkillsRoots()
-	if len(roots) == 0 {
-		return SkillListOut{}, errors.New("skills_root not configured")
+	cache.mu.Lock()
+	cache.parses++
+	if generation > cache.published {
+		cache.published = generation
+		cache.valid = true
+		cache.roots = slices.Clone(roots)
+		cache.fingerprint = fingerprint
+		cache.stats = stats
+		cache.items = items
 	}
-	items, err := a.canonicalSkillItems(roots)
-	if err != nil {
-		return SkillListOut{}, err
-	}
-	filter = strings.ToLower(filter)
-	skills := []SkillInfo{}
-
-	for _, item := range items {
-		if filter != "" && !strings.Contains(strings.ToLower(item.Name), filter) && !strings.Contains(strings.ToLower(item.Description), filter) {
-			continue
-		}
-		skills = append(skills, item)
-	}
-	var b strings.Builder
-	for _, skill := range skills {
-		fmt.Fprintf(&b, "%s — %s\n", skill.Name, skill.Description)
-		if c.MaxOutputBytes > 0 && b.Len() > c.MaxOutputBytes {
-			break
-		}
-	}
-	content := b.String()
-	if len(skills) == 0 {
-		// A text block is always emitted for this tool, so an empty catalogue
-		// or an unmatched search needs a readable explanation rather than an
-		// empty string that looks like a transport failure.
-		if filter != "" {
-			content = "No Skills match the search.\n"
-		} else {
-			content = "No Skills found in the configured Skills root.\n"
-		}
-	}
-	// Step back to a rune boundary so Chinese skill lists never emit invalid
-	// UTF-8 when the byte cap lands mid-character, while keeping the marker
-	// inside c.MaxOutputBytes.
-	content = truncateSkillListContent(content, c.MaxOutputBytes)
-	return SkillListOut{Skills: skills, Content: content}, nil
+	cache.mu.Unlock()
+	return slices.Clone(items), nil
 }
 
 func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
@@ -573,7 +572,10 @@ func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
 		line := scanner.Text()
 		if b.Len()+len(line)+128 > c.MaxOutputBytes {
 			if last == in.Offset {
-				return SkillReadOut{}, errors.New("line exceeds max_output_bytes; raise the budget or use read_file/transfer")
+				if verifyDirWithinRoot(c.WorkRoot, dir.Name()) != nil {
+					return SkillReadOut{}, errors.New("line exceeds max_output_bytes; raise the budget to read Skills outside work_root")
+				}
+				return SkillReadOut{}, errors.New("line exceeds max_output_bytes; raise the budget or use read_file or file_transfer")
 			}
 			more = true
 			break
@@ -590,12 +592,22 @@ func (a *App) readCanonicalSkill(in SkillReadInput) (SkillReadOut, error) {
 		fmt.Fprintf(&b, "\n(showing lines %d-%d; request offset=%d for more)\n", in.Offset+1, last, last)
 	}
 	if !more && rel == "SKILL.md" {
-		files, omitted := listSkillSupportFiles(dir, max(0, c.MaxOutputBytes-b.Len()-128), c)
+		const heading = "\nOther files in this skill, readable with resource=<path>: "
+		const workspaceHint = "[Support file index incomplete; use find(mode=list) or find(mode=glob).]\n"
+		const externalHint = "[Support file index incomplete; use skills(action=read, name=<skill>, resource=<path>) for known files outside work_root.]\n"
+		reserve := len(heading) + 1 + max(len(workspaceHint), len(externalHint))
+		files, omitted := listSkillSupportFiles(dir, max(0, c.MaxOutputBytes-b.Len()-reserve), c)
 		if len(files) > 0 {
-			fmt.Fprintf(&b, "\nOther files in this skill, readable with resource=<path>: %s\n", strings.Join(files, ", "))
+			b.WriteString(heading)
+			b.WriteString(strings.Join(files, ", "))
+			b.WriteByte('\n')
 		}
 		if omitted {
-			b.WriteString("[Support file index incomplete; use find(mode=list) or find(mode=glob).]\n")
+			if verifyDirWithinRoot(c.WorkRoot, dir.Name()) == nil {
+				b.WriteString(workspaceHint)
+			} else {
+				b.WriteString(externalHint)
+			}
 		}
 	}
 	return SkillReadOut{Content: b.String()}, nil
