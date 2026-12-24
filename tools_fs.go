@@ -682,7 +682,7 @@ func (a *App) importHostFile(ctx context.Context, in HostImportInput, client *ht
 	return a.importChatGPTFile(ctx, ChatGPTImportInput{File: file, Path: in.Path}, client)
 }
 
-// Startup skips a missing or non-directory entry. Only an export may create it.
+// Startup skips missing, replaced or unverifiable directories. Only an export may create one.
 func openExportRoot(stateDir string, create bool) (*os.Root, error) {
 	state, err := os.OpenRoot(stateDir)
 	if err != nil {
@@ -710,11 +710,21 @@ func openExportRoot(stateDir string, create bool) (*os.Root, error) {
 	}
 	snapshots, err := state.OpenRoot("exports")
 	if err != nil {
+		if !create {
+			// OpenRoot can report a non-directory without wrapping ENOTDIR.
+			current, statErr := state.Lstat("exports")
+			if errors.Is(err, os.ErrNotExist) || errors.Is(statErr, os.ErrNotExist) || (statErr == nil && !os.SameFile(info, current)) {
+				return nil, nil
+			}
+		}
 		return nil, err
 	}
 	opened, err := snapshots.Stat(".")
 	if err != nil || !os.SameFile(info, opened) {
 		snapshots.Close()
+		if !create {
+			return nil, nil
+		}
 		return nil, errors.New("exports directory identity changed")
 	}
 	return snapshots, nil

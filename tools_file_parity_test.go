@@ -279,6 +279,40 @@ func TestOrphanExportCleanupStaysUnderStateRoot(t *testing.T) {
 	}
 }
 
+func TestOrphanExportCleanupWithoutSearchPermission(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged POSIX user")
+	}
+	cfg := baseTestConfig(t, t.TempDir(), "")
+	dir := filepath.Join(cfg.StateDir, "exports")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := cleanupOrphanExports(cfg.StateDir); err != nil {
+		t.Errorf("cleanup blocked startup: %v", err)
+	}
+	a := newTestAppWithConfig(t, cfg)
+	t.Cleanup(a.transfers.close)
+	w := httptest.NewRecorder()
+	a.handler().ServeHTTP(w, httptest.NewRequest("HEAD", "/healthz", nil))
+	if w.Code != 200 {
+		t.Fatalf("health status %d", w.Code)
+	}
+	src := writeTreeFixture(t, cfg.WorkRoot, "file", "source")
+	if out, err := a.exportFile(t.Context(), ExportInput{Path: src}); err == nil {
+		a.transfers.forget(filepath.Base(out.URL))
+		t.Error("export accepted an inaccessible directory")
+	}
+}
+
 func TestOrphanExportCleanupFIFO(t *testing.T) {
 	root := t.TempDir()
 	fifo := filepath.Join(root, "exports")
