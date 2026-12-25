@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.4.3
+
+- Enable `modelcontextprotocol/go-sdk`'s native `AllowMissingExpiration` option on bearer-token authentication and return zero `TokenInfo.Expiration` for the static owner token and never-expiring OAuth access tokens instead of synthesizing a rolling 24-hour window.
+- Positive-TTL OAuth access tokens still pass their exact `ExpiresAt` to the SDK middleware and are rejected strictly at expiry by the OAuth store even within the SDK's 30-second `ClockSkew` window. The client-facing `expires_in` compatibility hint (`31536000`) and stored OAuth schema are unchanged.
+- Expanded `oauth_lifetime_test.go` to verify zero expiration for both owner and never-expiring OAuth tokens, HTTP `403 insufficient_scope` when a never-expiring token lacks `mcp`, exact `ExpiresAt` propagation, pre-expiry HTTP `200`, and immediate HTTP `401` after expiring by 5 seconds.
+
 ## 4.4.2
 
 - Shell retains up to 64 finished sessions and 16 MiB of output buffers. Explicit output limits have a 256-byte floor within the global ceiling. Token estimates use raw command output, and `stop` returns the session ID if the process is still exiting after 500 ms.
