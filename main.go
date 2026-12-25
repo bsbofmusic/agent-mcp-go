@@ -96,9 +96,10 @@ func newApp(configPath string) (*App, error) {
 // always receive 401 + WWW-Authenticate rather than Host/Origin disclosures.
 func (a *App) auth(next http.Handler) http.Handler {
 	bearer := auth.RequireBearerToken(a.verifyBearerToken, &auth.RequireBearerTokenOptions{
-		ResourceMetadataURL: a.resourceMetadataURL(),
-		Scopes:              []string{"mcp"},
-		ClockSkew:           30 * time.Second,
+		ResourceMetadataURL:    a.resourceMetadataURL(),
+		Scopes:                 []string{"mcp"},
+		AllowMissingExpiration: true,
+		ClockSkew:              30 * time.Second,
 	})
 	guarded := bearer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.checkHostAndOrigin(w, r) {
@@ -168,26 +169,16 @@ func (a *App) resourceMetadataURL() string {
 func (a *App) verifyBearerToken(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 	if tokenEqual(token, a.token) {
 		return &auth.TokenInfo{
-			UserID:     "owner:bearer",
-			Scopes:     []string{"mcp"},
-			Expiration: time.Now().Add(24 * time.Hour),
+			UserID: "owner:bearer",
+			Scopes: []string{"mcp"},
 		}, nil
 	}
 	if a.oauth != nil {
 		if rec, err := a.oauth.verifyAccessToken(token); err == nil {
-			// A never-expiring OAuth token stores the zero time. The SDK's
-			// RequireBearerToken rejects a zero Expiration, so mirror the
-			// static owner token and report a rolling 24-hour window. The
-			// window is display-only: verifyAccessToken is consulted on every
-			// request and rejects a token the moment it is revoked.
-			expiration := rec.ExpiresAt
-			if expiration.IsZero() {
-				expiration = time.Now().Add(24 * time.Hour)
-			}
 			return &auth.TokenInfo{
 				UserID:     "oauth:" + rec.ClientID,
 				Scopes:     rec.Scopes,
-				Expiration: expiration,
+				Expiration: rec.ExpiresAt,
 			}, nil
 		}
 	}

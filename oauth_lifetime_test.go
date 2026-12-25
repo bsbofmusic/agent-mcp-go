@@ -21,13 +21,13 @@ import (
 //	does not invent a short lifetime of its own.
 //	TTL > 0 -> the optional operator limit is honoured exactly as before.
 //
-// Revocation is the only way a never-expiring grant dies, so the explicit
-// revoke path is tested next to the never-expire path.
+// Never-expiring grants can still be revoked or evicted at capacity.
 
 const (
 	oauthLifetimeClientID     = "gemini-web"
 	oauthLifetimeClientSecret = "gemini-secret-0123456789"
 	oauthLifetimeRedirectURI  = "https://oauth-redirect.googleusercontent.com/r/gemini-web"
+	oauthLifetimeInitialize   = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"gemini-web","version":"1"}}}`
 )
 
 func oauthLifetimeServer(t *testing.T, mutateConfig func(*OAuthConfig)) (*App, *httptest.Server, string) {
@@ -118,25 +118,44 @@ func TestOAuthNeverExpiringTokensByDefault(t *testing.T) {
 		t.Fatalf("state file serialized the zero time instead of omitting it")
 	}
 
-	// The SDK middleware rejects a zero Expiration, so the bearer path reports
-	// a rolling window while the record itself still says "never".
-	info, err := app.verifyBearerToken(context.Background(), accessToken, nil)
-	if err != nil {
-		t.Fatalf("verifyBearerToken: %v", err)
-	}
-	if info.Expiration.IsZero() {
-		t.Fatal("TokenInfo.Expiration is zero; go-sdk auth would reject the token")
-	}
-	if until := time.Until(info.Expiration); until < 23*time.Hour || until > 25*time.Hour {
-		t.Fatalf("TokenInfo.Expiration window = %v, want about 24h", until)
-	}
-	if info.UserID != "oauth:"+oauthLifetimeClientID {
-		t.Fatalf("TokenInfo.UserID = %q", info.UserID)
+	for userID, token := range map[string]string{
+		"owner:bearer":                   ownerToken,
+		"oauth:" + oauthLifetimeClientID: accessToken,
+	} {
+		info, err := app.verifyBearerToken(context.Background(), token, nil)
+		if err != nil {
+			t.Fatalf("verifyBearerToken for %s: %v", userID, err)
+		}
+		if !info.Expiration.IsZero() {
+			t.Errorf("TokenInfo.Expiration for %s = %v, want zero", userID, info.Expiration)
+		}
+		if info.UserID != userID {
+			t.Errorf("TokenInfo.UserID = %q, want %q", info.UserID, userID)
+		}
 	}
 
 	// A live request proves the token is usable on the real MCP path.
 	session := oauthMCPInitialize(t, client, base, accessToken)
 	oauthMCPTool(t, client, base, accessToken, session, "brief")
+}
+
+func TestOAuthNeverExpiringTokenRequiresMCPScope(t *testing.T) {
+	app, server, _ := oauthLifetimeServer(t, nil)
+	const accessToken = "amg_at_no-mcp-scope"
+	app.oauth.mu.Lock()
+	app.oauth.state.AccessTokens = append(app.oauth.state.AccessTokens, oauthAccessToken{
+		TokenSHA256: sha256Hex(accessToken), ClientID: oauthLifetimeClientID, Scopes: []string{"other"},
+	})
+	app.oauth.mu.Unlock()
+
+	resp := oauthMCPSend(t, oauthNoRedirectClient(server), server.URL, accessToken, "", oauthLifetimeInitialize)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("access token without mcp scope status = %d, want 403", resp.StatusCode)
+	}
+	challenge := resp.Header.Get("WWW-Authenticate")
+	if !strings.Contains(challenge, `error="insufficient_scope"`) || !strings.Contains(challenge, `scope="mcp"`) {
+		t.Fatalf("WWW-Authenticate = %q, want insufficient_scope for mcp", challenge)
+	}
 }
 
 func TestOAuthNeverExpiringTokenSurvivesSweep(t *testing.T) {
@@ -183,7 +202,14 @@ func TestOAuthPositiveTTLStillExpires(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fresh access token must verify: %v", err)
 	}
-	if until := time.Until(atRec.ExpiresAt); until <= 0 || until > 2*time.Minute {
+	info, err := app.verifyBearerToken(context.Background(), accessToken, nil)
+	if err != nil {
+		t.Fatalf("verifyBearerToken: %v", err)
+	}
+	if !info.Expiration.Equal(atRec.ExpiresAt) {
+		t.Fatalf("TokenInfo.Expiration = %v, want %v", info.Expiration, atRec.ExpiresAt)
+	}
+	if until := time.Until(info.Expiration); until <= 0 || until > 2*time.Minute {
 		t.Fatalf("access token lifetime = %v, want about 120s", until)
 	}
 	rtRec, ok := app.oauth.refreshRecord(refreshToken)
@@ -194,12 +220,20 @@ func TestOAuthPositiveTTLStillExpires(t *testing.T) {
 		t.Fatalf("refresh token lifetime = %v, want about 24h", until)
 	}
 
-	// Force both records past their deadline and prove the sweep still drops
-	// them and the token stops verifying.
+	if resp := oauthMCPSend(t, client, server.URL, accessToken, "", oauthLifetimeInitialize); resp.StatusCode != http.StatusOK {
+		t.Fatalf("fresh access token status = %d, want 200", resp.StatusCode)
+	}
+	// The store must reject the token even within the SDK's 30s clock skew.
 	app.oauth.mu.Lock()
 	for i := range app.oauth.state.AccessTokens {
-		app.oauth.state.AccessTokens[i].ExpiresAt = time.Now().Add(-time.Minute)
+		app.oauth.state.AccessTokens[i].ExpiresAt = time.Now().Add(-5 * time.Second)
 	}
+	app.oauth.mu.Unlock()
+	if resp := oauthMCPSend(t, client, server.URL, accessToken, "", oauthLifetimeInitialize); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired access token status = %d, want 401", resp.StatusCode)
+	}
+
+	app.oauth.mu.Lock()
 	for i := range app.oauth.state.RefreshTokens {
 		app.oauth.state.RefreshTokens[i].ExpiresAt = time.Now().Add(-time.Minute)
 	}
@@ -317,7 +351,7 @@ func TestOAuthRevokeStillKillsNeverExpiringToken(t *testing.T) {
 		t.Fatalf("refresh after revoke status %d, want 400: %s", refreshAgain.StatusCode, oauthBody(t, refreshAgain))
 	}
 	if _, err := app.verifyBearerToken(context.Background(), accessToken, nil); err == nil {
-		t.Fatal("revoked token passed the bearer middleware")
+		t.Fatal("revoked token passed verifyBearerToken")
 	}
 }
 
