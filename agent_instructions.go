@@ -403,6 +403,10 @@ func writeInstructionsPreamble(out *strings.Builder, cfg Config) {
 // shared ceiling with code-fence protection and tail reservation for later
 // sections.
 func (a *App) writeProjectInstructionsAt(out *strings.Builder, cfg Config, directory string, remaining *int) {
+	local := cfg.MaxOutputBytes
+	if local <= 0 {
+		local = 512 * 1024
+	}
 	doc, err := a.projectDocAt(directory)
 	if err != nil {
 		msg := "\n## Project instructions\n\n(Project rules could not be read. Treat them as unavailable.)\n"
@@ -411,10 +415,6 @@ func (a *App) writeProjectInstructionsAt(out *strings.Builder, cfg Config, direc
 		}
 		targetRem := remaining
 		if targetRem == nil {
-			local := cfg.MaxOutputBytes
-			if local <= 0 {
-				local = 512 * 1024
-			}
 			targetRem = &local
 		}
 		appendBounded(out, msg, targetRem)
@@ -427,8 +427,10 @@ func (a *App) writeProjectInstructionsAt(out *strings.Builder, cfg Config, direc
 		return
 	}
 	const notice = "\n[Project instructions truncated; call brief(sections=project) or read_file.]"
+	truncatedNotice := false
 	var names []string
 	for _, file := range doc.Files {
+		truncatedNotice = truncatedNotice || file.Truncated
 		name := filepath.Base(file.Path)
 		if !slices.Contains(names, name) {
 			names = append(names, name)
@@ -441,35 +443,29 @@ func (a *App) writeProjectInstructionsAt(out *strings.Builder, cfg Config, direc
 	header += "\n\n"
 	body := sanitizeUTF8Bytes([]byte(doc.Content))
 	if n := len(doc.unavailable); n > 0 {
-		// Keep initialization compact. On demand, list individual paths if
-		// they fit without displacing the rules we could actually read.
+		// The body already names each readable file. Reuse the heading for
+		// the count at startup or when listing failed paths would cut rules.
 		var notices strings.Builder
 		if remaining == nil {
+			space := local - len(header) - len(body)
+			if truncatedNotice {
+				space -= len(notice)
+			}
 			for _, path := range doc.unavailable {
 				fmt.Fprintf(&notices, "[Project instructions unavailable at %q]\n", path)
-				if len(header)+notices.Len()+len(body) > cfg.MaxOutputBytes {
+				if notices.Len() > space {
 					notices.Reset()
 					break
 				}
 			}
 		}
 		if notices.Len() == 0 {
-			fmt.Fprintf(&notices, "[Project instructions unavailable in %d location(s)]\n", n)
-		}
-		body = notices.String() + body
-	}
-	truncatedNotice := false
-	for _, file := range doc.Files {
-		if file.Truncated {
-			truncatedNotice = true
-			break
+			header = fmt.Sprintf("\n## Project instructions (%d unavailable)\n\n", n)
+		} else {
+			body = notices.String() + body
 		}
 	}
 	if remaining == nil {
-		local := cfg.MaxOutputBytes
-		if local <= 0 {
-			local = 512 * 1024
-		}
 		if !appendBounded(out, header, &local) {
 			return
 		}

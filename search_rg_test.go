@@ -620,9 +620,10 @@ func TestSearchSandbox(t *testing.T) {
 func TestRipgrepCommandLine(t *testing.T) {
 	fake, record := t.TempDir(), t.TempDir()
 	script := "#!/bin/sh\n" +
-		"n=$(printf '%s' \"$$\")\n" +
-		"printf '%s\\n' \"$@\" > " + record + "/args.$n\n" +
-		"pwd -P > " + record + "/cwd.$n\n" +
+		"n=$$; prefix=\n" +
+		"for arg do case $arg in '--glob=src/*.txt') prefix=names-;; esac; done\n" +
+		"printf '%s\\n' \"$@\" > " + record + "/${prefix}args.$n\n" +
+		"pwd -P > " + record + "/${prefix}cwd.$n\n" +
 		"if [ -r /proc/self/fd/3 ]; then echo yes > " + record + "/fd3.$n; fi\n" +
 		"exit 1\n"
 	if err := os.WriteFile(filepath.Join(fake, "rg"), []byte(script), 0700); err != nil {
@@ -661,7 +662,11 @@ func TestRipgrepCommandLine(t *testing.T) {
 		if tail := args[len(args)-len(wantTail):]; strings.Join(tail, " ") != strings.Join(wantTail, " ") {
 			t.Errorf("%s: command line must end with %v: %v", what, wantTail, args)
 		}
-		if cwd := read("cwd"); len(cwd) != 1 || cwd[0] != realSub {
+		cwdRecord := "cwd"
+		if what == "selector" {
+			cwdRecord = "names-cwd"
+		}
+		if cwd := read(cwdRecord); len(cwd) != 1 || cwd[0] != realSub {
 			t.Errorf("%s: rg must start inside the verified directory %s, got %v", what, realSub, cwd)
 		}
 	}
@@ -675,6 +680,11 @@ func TestRipgrepCommandLine(t *testing.T) {
 	}
 	glob(t, app, GlobInput{Path: "sub", Pattern: "src/*.txt"})
 	check("path glob", read("args"), "--", ".")
+	names := read("names-args")
+	check("selector", names, "--", ".")
+	if !strings.Contains(strings.Join(names, "\n"), "--files\n--null\n--sort=path\n") {
+		t.Errorf("expected a sorted names-only walk: %v", names)
+	}
 	if fd := read("fd3"); len(fd) != 1 {
 		t.Errorf("the glob include filter must arrive as descriptor 3: %v", fd)
 	}

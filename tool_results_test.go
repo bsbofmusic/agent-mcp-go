@@ -66,21 +66,64 @@ func TestFilesOnlyChargesNamesNotMatchingLines(t *testing.T) {
 	}
 }
 
-func TestPathFilterOnlyStartsWhenThereAreCandidates(t *testing.T) {
+func TestSearchOversizedLineKeepsEarlierMatches(t *testing.T) {
+	app, root := searchApp(t, func(c *Config) { c.MaxOutputBytes = 1024 })
+	long := strings.Repeat("x", 600000) + "\n"
+	for _, tc := range []struct {
+		tail           string
+		limit, context int
+		want           string
+	}{
+		{"hit" + long, 1, 0, "max_results"},
+		{"hit" + long, 1, 1, "max_results"},
+		{"hit" + long, 0, 0, "max_output_bytes"},
+		{long, 1, 1, "max_output_bytes"},
+		{"after\n" + long + "hit\n", 1, 1, "max_results"},
+	} {
+		writeTreeFixture(t, root, "f", "hit\n"+tc.tail)
+		got := grep(t, app, GrepInput{Pattern: "hit", MaxResults: tc.limit, Context: tc.context})
+		if !strings.HasPrefix(got, "f:1:hit\n") || !strings.Contains(got, "[search hit "+tc.want+".") || len(got) > 1024 {
+			t.Errorf("limit=%d context=%d want %s, got %.180q", tc.limit, tc.context, tc.want, got)
+		}
+	}
+}
+
+func TestSearchInterruptedOversizedRecord(t *testing.T) {
 	bin := t.TempDir()
-	// Record whether rg was asked for a second, names-only walk. There is
-	// nothing to intersect when the content search produces no candidates.
-	script := "#!/bin/sh\nfor arg do case $arg in --files) echo started > names-walk; exit 2;; esac; done\nexit 1\n"
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nprintf '%600000d' 0\nexec " + sleep + " 20\n"
 	if err := os.WriteFile(filepath.Join(bin, "rg"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	app, root := searchApp(t, nil)
-	if got := grep(t, app, GrepInput{Pattern: "missing", Include: "dir/*.go"}); got != "No matches found." {
-		t.Fatal(got)
+	app, _ := searchApp(t, func(c *Config) { c.MaxOutputBytes, c.CommandTimeoutSec = 1024, 1 })
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if out, err := app.grepFiles(ctx, GrepInput{Pattern: "hit"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("caller deadline: %q %v", out.Output, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "names-walk")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("unnecessary files walk: %v", err)
+	out, err := app.grepFiles(t.Context(), GrepInput{Pattern: "hit"})
+	if err != nil || !strings.Contains(out.Output, "command_timeout_seconds") || strings.Contains(out.Output, "max_output_bytes") || ripgrepChildren(t) != 0 {
+		t.Errorf("command deadline: %q %v", out.Output, err)
+	}
+}
+
+func TestPathFilterFailureWithoutCandidates(t *testing.T) {
+	bin := t.TempDir()
+	// The name walk can fill a pipe before it reports an error. The content
+	// search has no matches, so no candidate triggers a read from that pipe.
+	script := "#!/bin/sh\nfor arg do case $arg in --files) printf '%200000d\\000' 0; echo 'selector failed' >&2; exit 2;; esac; done\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "rg"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	app, _ := searchApp(t, func(c *Config) { c.CommandTimeoutSec = 2 })
+	got, err := app.grepFiles(t.Context(), GrepInput{Pattern: "missing", Include: "dir/*.go"})
+	if err == nil || !strings.Contains(err.Error(), "selector failed") || ripgrepChildren(t) != 0 {
+		t.Errorf("selector error lost: %q %v", got.Output, err)
 	}
 }
 
@@ -252,6 +295,28 @@ func TestProjectWarningsLeaveRoomForRules(t *testing.T) {
 	got := app.buildInitializeInstructions()
 	if len(got) > 8192 || !strings.Contains(got, "KEEP_ROOT_RULE") || !strings.Contains(got, "unavailable") {
 		t.Fatalf("warnings displaced valid rules: %q", tailText(got, 485))
+	}
+}
+
+func TestProjectWarningDoesNotDisplaceDeepRule(t *testing.T) {
+	app, root := searchApp(t, nil)
+	t.Setenv("HOME", root)
+	// Leave room for the path and rule but no separate warning paragraph.
+	dir := filepath.Join(root, strings.Repeat("d", 160))
+	writeTreeFixture(t, dir, "AGENTS.md", "KEEP_CHILD_RULE")
+	if err := os.Symlink("absent.md", filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := app.projectDocAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := (len(doc.Content) + 48) * 4 / 3
+	remaining := budget
+	var out strings.Builder
+	app.writeProjectInstructionsAt(&out, app.config.Get(), dir, &remaining)
+	if !strings.Contains(out.String(), "KEEP_CHILD_RULE") || !strings.Contains(out.String(), "unavailable") || out.Len()+remaining != budget {
+		t.Fatalf("warning displaced a readable child rule: %q", out.String())
 	}
 }
 

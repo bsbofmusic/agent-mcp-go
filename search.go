@@ -335,31 +335,34 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 		if err != nil {
 			return res, err
 		}
-		defer filter.Close()
-		selection = &rgSelection{start: func() (*rgStream, error) {
-			names := []string{"--no-config", "--files", "--null", "--sort=path", "--hidden", "--glob=" + pathGlob}
-			for _, arg := range args {
-				if strings.HasPrefix(arg, "--max-depth=") || arg == "--glob=!.*" {
-					names = append(names, arg)
-				}
+		names := []string{"--no-config", "--files", "--null", "--sort=path", "--hidden", "--glob=" + pathGlob}
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--max-depth=") || arg == "--glob=!.*" {
+				names = append(names, arg)
 			}
-			names = append(names, c.ripgrepIgnoreArgs()...)
-			return startRG(runCtx, c, target, bin, append(names, "--", "."), nil)
-		}}
+		}
+		names = append(names, c.ripgrepIgnoreArgs()...)
+		stream, err := startRG(runCtx, c, target, bin, append(names, "--", "."), nil)
+		if err != nil {
+			filter.Close()
+			return res, err
+		}
+		selection = &rgSelection{stream: stream}
 		defer func() {
-			cancelRun()
-			if selection.stream != nil && !selection.done {
+			// Early stop, failed startup or a diagnostic on the main walk.
+			if selection.stream != nil {
+				cancelRun()
 				selection.stream.wait()
 			}
 		}()
 	}
 	cmd, err := startRG(runCtx, c, target, bin, args, filter)
+	target.Close()
+	if filter != nil {
+		filter.Close()
+	}
 	if err != nil {
 		return res, err
-	}
-	// The caller keeps the verified directory open for a lazy name walk.
-	if filter != nil {
-		_ = filter.Close()
 	}
 
 	stop, consumeErr := consume(cmd.reader, selection)
@@ -368,19 +371,21 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 	}
 	res = cmd.wait()
 	res.stopped = stop
-	if !stop {
-		if ctx.Err() != nil {
-			return res, ctx.Err()
-		}
-		if timeoutCtx.Err() != nil {
-			res.timedOut = true
-			return res, nil
+	if selection != nil && selection.stream != nil && !stop && consumeErr == nil && !rgFatal(res) {
+		// Even with zero matches the concurrent names walk can fail. Drain
+		// unused names before Wait so a full pipe cannot deadlock the child.
+		if _, consumeErr = io.Copy(io.Discard, selection.stream.reader); consumeErr == nil {
+			consumeErr = selection.finish()
 		}
 	}
-	if consumeErr != nil {
-		return res, consumeErr
+	if ctx.Err() != nil {
+		return res, ctx.Err()
 	}
-	return res, nil
+	if timeoutCtx.Err() != nil {
+		res.timedOut = true
+		return res, nil
+	}
+	return res, consumeErr
 }
 
 // rgFatal reports whether the run failed rather than merely meeting unreadable
@@ -475,36 +480,32 @@ func includeFilterArgs(args []string, label, userGlob, includeGlob string) ([]st
 // --sort=path walks sorted directory entries depth first. Comparing components
 // (a/child before a.txt) lets us merge the two streams with one path of lookahead.
 type rgSelection struct {
-	start  func() (*rgStream, error)
-	stream *rgStream
+	stream *rgStream // nil after EOF and Wait
 	buf    bytes.Buffer
 	key    string
-	done   bool
+}
+
+func (s *rgSelection) finish() error {
+	res := s.stream.wait()
+	s.stream = nil
+	if rgFatal(res) {
+		return rgFailure(res)
+	}
+	return nil
 }
 
 func (s *rgSelection) accepts(path string) (bool, error) {
 	if s == nil {
 		return true, nil
 	}
-	if s.done {
-		return false, nil
-	}
 	if s.stream == nil {
-		stream, err := s.start()
-		if err != nil {
-			return false, err
-		}
-		s.stream = stream
+		return false, nil
 	}
 	want := strings.ReplaceAll(path, "/", "\x00")
 	for s.key < want {
 		rec, tooLong, err := readRecord(s.stream.reader, 0, rgPathRecordMax, &s.buf)
 		if err == io.EOF {
-			s.done = true
-			if res := s.stream.wait(); rgFatal(res) {
-				return false, rgFailure(res)
-			}
-			return false, nil
+			return false, s.finish()
 		}
 		if err != nil {
 			return false, err
@@ -562,7 +563,8 @@ func globArgument(pattern string) string {
 }
 
 // readRecord reads one sep-terminated record without its terminator. A record
-// longer than max reports tooLong without buffering the rest of it.
+// longer than max returns its buffered prefix and tooLong. An unterminated
+// fragment is discarded even when the reader is draining an oversized record.
 func readRecord(r *bufio.Reader, sep byte, max int, buf *bytes.Buffer) (rec []byte, tooLong bool, err error) {
 	buf.Reset()
 	for {
@@ -573,10 +575,10 @@ func readRecord(r *bufio.Reader, sep byte, max int, buf *bytes.Buffer) (rec []by
 			for err == bufio.ErrBufferFull {
 				_, err = r.ReadSlice(sep)
 			}
-			if err != nil && err != io.EOF {
+			if err != nil {
 				return nil, false, err
 			}
-			return nil, true, nil
+			return buf.Bytes(), true, nil
 		}
 		buf.Write(chunk)
 		switch {
@@ -867,7 +869,7 @@ type grepCollector struct {
 
 	matches     int // committed + pending match count (files in files_only)
 	fileMatches int
-	lastMatch   int
+	trailing    int  // lines left in the last allowed match's context
 	capped      bool // max_results reached, collecting trailing context
 	overflow    bool // output budget exhausted
 }
@@ -908,6 +910,22 @@ func (g *grepCollector) format(sep string, m *rgMessage) string {
 	return prefix + strconv.Itoa(m.Data.LineNumber) + sep + text + "\n"
 }
 
+// With --context, rg emits each subsequent line in order, including matches.
+// A match after the cap takes a position in that window but is not displayed.
+func (g *grepCollector) keepLine(match bool) bool {
+	if g.filesOnly || g.overflow {
+		return false
+	}
+	if !g.capped {
+		return true
+	}
+	if g.trailing == 0 {
+		return false
+	}
+	g.trailing--
+	return !match
+}
+
 func (g *grepCollector) handle(m *rgMessage) (stop bool) {
 	switch m.Type {
 	case "begin":
@@ -916,32 +934,21 @@ func (g *grepCollector) handle(m *rgMessage) (stop bool) {
 			g.path = rgDisplayPath(m.Data.Path.String())
 		}
 		g.pending.Reset()
-		g.fileMatches, g.lastMatch = 0, 0
+		g.fileMatches, g.trailing = 0, 0
 	case "match":
-		if g.filesOnly || g.capped || g.overflow {
-			return false
-		}
-		if !g.add(g.format(":", m)) {
+		if !g.keepLine(true) || !g.add(g.format(":", m)) {
 			return false
 		}
 		g.matches++
 		g.fileMatches++
-		g.lastMatch = m.Data.LineNumber
 		if g.maxResults > 0 && g.matches >= g.maxResults {
 			g.capped = true
+			g.trailing = g.context
 		}
 	case "context":
-		if g.overflow {
-			return false
+		if g.keepLine(false) {
+			g.add(g.format("-", m))
 		}
-		if g.capped {
-			// Only the trailing context of the last allowed match is kept.
-			n := m.Data.LineNumber
-			if n <= g.lastMatch || n-g.lastMatch > g.context {
-				return false
-			}
-		}
-		g.add(g.format("-", m))
 	case "end":
 		if m.Data.BinaryOffset != nil {
 			// ripgrep found a NUL byte: binary files are not search results.
@@ -1054,12 +1061,12 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 				return false, err
 			}
 			if tooLong {
-				if skip || in.FilesOnly {
-					continue
+				// Only line events can exceed recordMax. rg writes their type
+				// first. Keep earlier lines pending until end checks for binary.
+				if !skip && g.keepLine(bytes.HasPrefix(rec, []byte(`{"type":"match"`))) {
+					g.overflow = true
 				}
-				g.pending.Reset()
-				g.overflow = true
-				return true, nil
+				continue
 			}
 			var m rgMessage
 			if err := json.Unmarshal(rec, &m); err != nil {
