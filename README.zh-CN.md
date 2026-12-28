@@ -26,6 +26,9 @@
   </p>
 </div>
 
+> [!IMPORTANT]
+> **Building with Grok（基于 Grok 构建）。** Grok Bot 已在生产环境中把 AMG 当作远程 MCP 服务器使用，走 Streamable HTTP：它连接公网 HTTPS 端点 `<public_url>/mcp`（或 `/mcp/stateless`），并在自定义连接器上用静态 `Authorization: Bearer <mcp-token>` 请求头鉴权。Grok Build 可以用静态请求头接入同一远程端点，也可以在本地通过 stdio 启动 AMG。详见 [接入 Grok Bot 与 Grok Build](#接入-grok-bot-与-grok-build)。
+
 ## 快速开始
 
 > [!TIP]
@@ -72,20 +75,26 @@ curl -fsSI http://127.0.0.1:3100/healthz             # 查看服务状态与 X-A
 ```
 
 <details>
-<summary><strong>接入客户端（静态 Bearer、Gemini 网页版、Claude、DSH、Codex、Cursor）</strong></summary>
+<summary><strong>接入客户端（静态 Bearer、Grok Bot、Grok Build、Gemini 网页版、Claude、DSH、Codex、Cursor）</strong></summary>
 
 - **静态 Bearer 请求头（CLI / 桌面端 / 本机）：** 端点填 `http://127.0.0.1:3100/mcp`（或 `/mcp/stateless`），请求头带 `Authorization: Bearer <mcp-token 内容>`。
 - **云端 Web 客户端（OAuth 2.1 + PKCE + 免预注册 DCR）：** 通过独立子域名 HTTPS 反代暴露（切勿挂子路径），配置 `public_url`、`allowed_origins` 与 `"oauth": { "enabled": true }`，客户端连 `<public_url>/mcp/stateless`，Client ID/Secret 留空，同意页输入 `mcp-token` 即可。
 - **Gemini 网页版实测要点：** 优先连 `/mcp/stateless` 避免会话漂移；个人主机建议开 `"annotations_mode": "trusted"`；反代关闭响应缓冲并将读超时设为 600-900s。**2,048 字符开局截断上限：** Gemini 网页端会在精确 2,048 字符处截断 MCP `initialize.instructions`；AMG 已移除内置冗长守则并将握手顺序设为 `Bootstrap context`（`bootstrap_files`，如 `AGENTS.md`）→ `Environment` → `Project instructions`（若有）→ `Available Skills`，把精炼工作约定与主机环境稳稳塞进首屏窗口内（`initialize_max_bytes` 按 UTF-8 字节计费，保持默认 64 KiB 即可，勿误调为 2048；完整技能目录按需调用 `skills(action=list)` 或 `brief`）。**如需双向直传二进制或 300 MiB 以内大文件**，请在 Gemini 网页版 **任务设置** 中打开 **「允许远程计算机访问网络」** 开关，开启后沙盒即可直连 AMG 的 `file_transfer` HTTP 通道完成上传与下载。
-- **ChatGPT 网页版（停止维护）：** 本项目已停止对 ChatGPT 网页版的后续适配与维护。标准 MCP 客户端（Gemini 网页版、Claude、Codex、Cursor、DSH 等 OAuth 2.1 / Bearer / stdio 宿主）继续保持积极支持。
+- **ChatGPT 网页版（停止维护）：** 本项目已停止对 ChatGPT 网页版的后续适配与维护。标准 MCP 客户端（Grok Bot、Grok Build、Gemini 网页版、Claude、Codex、Cursor、DSH 等 OAuth 2.1 / Bearer / stdio 宿主）继续保持积极支持。
 - 五大主流客户端首连配置见 [docs/integrations.md](docs/integrations.md#first-http-connection)。
 
 </details>
 
+### 接入 Grok Bot 与 Grok Build
+
+- **Grok Bot（远程 Streamable HTTP，静态 Bearer 请求头）：** Grok Bot 从自身后端访问远程 MCP 服务器，因此需按 [docs/integrations.md](docs/integrations.md#http-clients-and-ingress) 把 AMG 暴露在公网 HTTPS 源上。添加类型为 **Remote HTTPS** 的自定义连接器，服务器 URL 填 `<public_url>/mcp`（或 `<public_url>/mcp/stateless`），并添加 HTTP 请求头 `Authorization: Bearer <mcp-token 内容>`。令牌只填在该请求头字段里，不要发到聊天消息中。然后调用 `brief`（`{"sections":"time"}`）验证连接。
+- **Grok Build（远程 HTTP 或本地 stdio）：** 远程接入可执行 `grok mcp add --transport http amg <public_url>/mcp --header "Authorization: Bearer ${AMG_TOKEN}"`，其中 `AMG_TOKEN` 为 `token_file` 去掉首尾空白后的内容；也可在 `~/.grok/config.toml` 中声明同一服务器。本地工作区可用 `grok mcp add amg -- agent-mcp-go --stdio --work-root /path/to/workspace`。用 `grok mcp list` 或 `grok mcp doctor amg` 检查。
+- **OAuth 2.1 说明：** Grok Bot 与 Grok Build 都支持带 PKCE 的 OAuth 2.1，AMG 也内置可选的 OAuth 2.1 授权服务器。但 AMG 只在动态注册的每个 redirect URI 都是干净的 HTTPS URL 或 HTTP 回环 URL、且匹配 `oauth.allowed_redirect_uris` 时才接受注册。内置默认值覆盖 Google、Claude、ChatGPT 与回环回调，不包含 `https://grok.com/*`，并拒绝非 HTTPS 的自定义协议。静态 Bearer 请求头不依赖这份白名单，所以上面的接入方式采用它。
+
 ## 核心特点
 
 - **官方 SDK 与标准库：** 直接基于官方 [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk)（Streamable HTTP、用于 stdio 的 `IOTransport`、OAuth 2.1 发现）与 Go 标准库 `os.OpenRoot` 沙箱构建。断点续传使用 AMG 定义的 HTTP `PATCH` 分片格式。运行 AMG 无需 Docker。
-- **一台工作主机，任意客户端接入：** Gemini 网页版、Claude、Codex、Cursor、DSH 等任意标准 MCP 客户端共用同一套工作区，握手期按需下发有界上下文（`AGENTS.md` / `CLAUDE.md`、Skills 索引与上游 MCP 发现）。
+- **一台工作主机，任意客户端接入：** Grok Bot、Grok Build、Gemini 网页版、Claude、Codex、Cursor、DSH 等任意标准 MCP 客户端共用同一套工作区，握手期按需下发有界上下文（`AGENTS.md` / `CLAUDE.md`、Skills 索引与上游 MCP 发现）。
 - **生产级稳定性与并发：** 原生适配多 Agent 并行 `git worktree`、独立 Shell yield 窗口、进程树强杀零孤儿、16 MiB 分片续传（SHA-256 + `409` 防覆盖）以及免重启 `settings` 热调参。
 
 ## 实测性能与稳定性
