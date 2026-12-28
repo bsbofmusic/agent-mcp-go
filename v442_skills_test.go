@@ -81,6 +81,32 @@ func TestSkillSupportIndexLeavesRoomForHint(t *testing.T) {
 	}
 }
 
+func TestSkillFingerprintFollowsOpenRoot(t *testing.T) {
+	parent := t.TempDir()
+	root, moved := filepath.Join(parent, "skills"), filepath.Join(parent, "moved")
+	writeSkillFixture(t, root, "guide", "first")
+	source, err := openSkillSource(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.root.Close()
+	before, ok := source.statFingerprint()
+	if !ok {
+		t.Fatal("regular manifest skipped the stat fast path")
+	}
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	writeSkillFixture(t, root, "guide", "replacement directory")
+	if got, ok := source.statFingerprint(); !ok || got != before {
+		t.Fatal("cache key followed the replacement path instead of the open root")
+	}
+	writeSkillFixture(t, moved, "guide", "edited in place")
+	if got, ok := source.statFingerprint(); !ok || got == before {
+		t.Fatal("cache key missed a change under the open root")
+	}
+}
+
 func TestSkillStatFingerprintRejectsLinkedManifest(t *testing.T) {
 	root := t.TempDir()
 	outside := writeSkillMarkdown(t, "---\ndescription: external\n---\n")
@@ -90,11 +116,12 @@ func TestSkillStatFingerprintRejectsLinkedManifest(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "linked", "SKILL.md")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	entries, err := os.ReadDir(root)
+	source, err := openSkillSource(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := readSkillStatFingerprint(root, entries); ok {
+	defer source.root.Close()
+	if _, ok := source.statFingerprint(); ok {
 		t.Fatal("linked manifest should bypass the stat fast path")
 	}
 }
