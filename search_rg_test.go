@@ -174,9 +174,8 @@ func TestIgnoreRulesAreRipgrepNative(t *testing.T) {
 			}
 		}
 	}
-	// A caller glob narrows the walk at a lower precedence than the
-	// repository's ignore rules: it can never re-include a .gitignore'd file
-	// or re-enter an ignored directory.
+	// A caller glob can never re-include a .gitignore'd file or re-enter
+	// an ignored directory in the returned results.
 	if got := glob(t, app, GlobInput{Pattern: "**/*.log"}); got != "No files found matching pattern." {
 		t.Fatalf("a glob must not enter ignored directories: %q", got)
 	}
@@ -254,10 +253,10 @@ func TestIncludeFilterLeavesNoTemporaryFiles(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 	app, root := searchApp(t, nil)
 	writeTreeFixture(t, root, "a.txt", "needle\n")
-	_ = grep(t, app, GrepInput{Pattern: "needle", Include: "*.txt"})
-	_ = glob(t, app, GlobInput{Pattern: "*.txt"})
+	_ = grep(t, app, GrepInput{Pattern: "needle", Include: "src/*.txt"})
+	_ = glob(t, app, GlobInput{Pattern: "src/*.txt"})
 	// A malformed glob still installs the filter before ripgrep rejects it.
-	if _, err := app.globFiles(context.Background(), GlobInput{Pattern: "["}); err == nil {
+	if _, err := app.globFiles(context.Background(), GlobInput{Pattern: "src/["}); err == nil {
 		t.Fatal("invalid glob accepted")
 	}
 	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
@@ -352,8 +351,7 @@ func TestIgnoreConfigKeys(t *testing.T) {
 		}
 	})
 	t.Run("include never overrides gitignore", func(t *testing.T) {
-		// The include glob is a narrowing filter applied below the repository's
-		// ignore rules, so it can never re-include ignored.txt.
+		// An include can only narrow the repository's visible files.
 		app, root := searchApp(t, nil)
 		populate(root)
 		got := grep(t, app, GrepInput{Pattern: "marker", Include: "*.txt", FilesOnly: true})
@@ -623,6 +621,7 @@ func TestRipgrepCommandLine(t *testing.T) {
 	fake, record := t.TempDir(), t.TempDir()
 	script := "#!/bin/sh\n" +
 		"n=$(printf '%s' \"$$\")\n" +
+		"for arg do case $arg in --glob=src/*.txt) exit 1;; esac; done\n" +
 		"printf '%s\\n' \"$@\" > " + record + "/args.$n\n" +
 		"pwd -P > " + record + "/cwd.$n\n" +
 		"if [ -r /proc/self/fd/3 ]; then echo yes > " + record + "/fd3.$n; fi\n" +
@@ -670,7 +669,13 @@ func TestRipgrepCommandLine(t *testing.T) {
 	grep(t, app, GrepInput{Path: "sub", Pattern: "x"})
 	check("search", read("args"), "--", ".")
 	glob(t, app, GlobInput{Path: "sub", Pattern: "*.txt"})
-	check("glob", read("args"), "--", ".")
+	args := read("args")
+	check("basename glob", args, "--", ".")
+	if !strings.Contains(strings.Join(args, "\n"), "--type-add=amg:*.txt\n") {
+		t.Fatalf("missing native basename filter: %v", args)
+	}
+	glob(t, app, GlobInput{Path: "sub", Pattern: "src/*.txt"})
+	check("path glob", read("args"), "--", ".")
 	if fd := read("fd3"); len(fd) != 1 {
 		t.Errorf("the glob include filter must arrive as descriptor 3: %v", fd)
 	}

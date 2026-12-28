@@ -13,6 +13,14 @@ AMG is a standalone workspace MCP server. Skills, shared MCP routes, and the can
 
 The default discovery workflow loads a selected module on demand. Local clients can also launch AMG over stdio.
 
+## Rendering tool results
+
+For AMG text tools, display the text block once. Keep `structuredContent` for code that needs individual fields. Appending its `output` to an identical text block spends the context budget twice. Preserve structured fields on tool results with `isError: true` before converting a failure into a client exception. A failed command can still carry `exit_code`, `wall_time_seconds`, and output. Shell text also includes status information for text-only clients.
+
+`shell(action=stop)` acknowledges the stop request. If `finished` is true, `exit_code` describes the command, including termination by signal. If the process is still exiting after 500 ms, poll the returned `session_id` with `stdin`. A stop request leaves unread output available for a final poll using the original handle.
+
+`read_file` returns an explicit empty-file notice for a zero-byte file. A line offset at or beyond the end of a nonempty file returns the end offset and requested offset. Both results are successful reads.
+
 ## Local stdio clients
 
 Use stdio when the client should start AMG on the Linux host that holds the workspace. Set the command to the absolute binary path and pass the existing workspace as a separate argument. For clients with an `mcpServers` JSON configuration, such as Claude Code and Cursor, use this shape:

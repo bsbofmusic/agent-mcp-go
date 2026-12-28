@@ -420,7 +420,10 @@ func (a *App) writeProjectInstructionsAt(out *strings.Builder, cfg Config, direc
 		appendBounded(out, msg, targetRem)
 		return
 	}
-	if doc.Content == "" {
+	if len(doc.Files) == 0 && len(doc.unavailable) == 0 {
+		if remaining == nil {
+			out.WriteString("\n[No project instructions found.]\n")
+		}
 		return
 	}
 	const notice = "\n[Project instructions truncated; call brief(sections=project) or read_file.]"
@@ -431,8 +434,16 @@ func (a *App) writeProjectInstructionsAt(out *strings.Builder, cfg Config, direc
 			names = append(names, name)
 		}
 	}
-	header := "\n## Project instructions (" + strings.Join(names, ", ") + ")\n\n"
-	body := sanitizeUTF8Bytes([]byte(doc.Content))
+	header := "\n## Project instructions"
+	if len(names) > 0 {
+		header += " (" + strings.Join(names, ", ") + ")"
+	}
+	header += "\n\n"
+	var notices strings.Builder
+	for _, path := range doc.unavailable {
+		fmt.Fprintf(&notices, "[Project instructions unavailable at %q]\n", path)
+	}
+	body := notices.String() + sanitizeUTF8Bytes([]byte(doc.Content))
 	truncatedNotice := false
 	for _, file := range doc.Files {
 		if file.Truncated {

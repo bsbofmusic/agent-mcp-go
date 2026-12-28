@@ -330,19 +330,18 @@ func (a *App) registerShell(s *mcp.Server) {
 				return nil, CommandOutput{}, err
 			}
 			session.stop()
-			finished := CommandOutput{Output: "termination requested", Finished: true}
 			select {
 			case <-session.done:
-				return shellResult(finished, false)
-			default:
-			}
-			select {
-			case <-session.done:
-				return shellResult(finished, false)
 			case <-time.After(500 * time.Millisecond):
 			case <-ctx.Done():
 			}
-			return shellResult(CommandOutput{Output: "termination requested (process still exiting)", SessionID: session.ID}, false)
+			out := session.status()
+			out.Output = "termination requested"
+			if !out.Finished {
+				out.Output += " (process still exiting)"
+			}
+			// The stop request succeeded even if the command was killed.
+			return shellResult(out, false)
 		default:
 			return nil, CommandOutput{}, fmt.Errorf("shell action must be exec, stdin, stop or argv; got %q", action)
 		}
@@ -454,7 +453,7 @@ func (a *App) registerEditFile(s *mcp.Server) {
 type FindInput struct {
 	Mode    string `json:"mode" jsonschema:"list, tree or glob."`
 	Path    string `json:"path,omitempty" jsonschema:"Directory (default cwd)."`
-	Pattern string `json:"pattern,omitempty" jsonschema:"Relative glob, e.g. **/*.go or .github/**."`
+	Pattern string `json:"pattern,omitempty" jsonschema:"Relative glob. *.go here, **/*.go recursively, .github/** for hidden paths."`
 	Depth   int    `json:"depth,omitempty" jsonschema:"Tree depth (default 3)."`
 }
 
@@ -498,7 +497,7 @@ func (a *App) registerFind(s *mcp.Server) {
 type SearchFileInput struct {
 	Pattern    string `json:"pattern" jsonschema:"Rust regex; no lookaround or backreferences."`
 	Path       string `json:"path,omitempty" jsonschema:"Directory or file (default cwd)."`
-	Include    string `json:"include,omitempty" jsonschema:"Directory only: relative gitignore-style glob."`
+	Include    string `json:"include,omitempty" jsonschema:"Directory only. *.go at any depth, src/*.go under src."`
 	Context    int    `json:"context,omitempty" jsonschema:"Surrounding lines."`
 	FilesOnly  bool   `json:"files_only,omitempty"`
 	IgnoreCase bool   `json:"ignore_case,omitempty"`

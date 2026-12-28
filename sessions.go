@@ -380,13 +380,22 @@ func (m *SessionManager) getForOwner(id int64, owner string) (*Session, error) {
 	}
 	return s, nil
 }
-func (s *Session) snapshot() CommandOutput {
+
+// status leaves pending output for stdin, including after a stop request.
+func (s *Session) status() CommandOutput {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	out := CommandOutput{ExitCode: s.exitCode, Finished: !s.finished.IsZero(), Error: s.errorMessage, WallTimeSeconds: time.Since(s.started).Seconds()}
-	if !out.Finished {
+	if out.Finished {
+		out.WallTimeSeconds = s.finished.Sub(s.started).Seconds()
+	} else {
 		out.SessionID = s.ID
 	}
-	s.mu.Unlock()
+	return out
+}
+
+func (s *Session) snapshot() CommandOutput {
+	out := s.status()
 	out.Output, out.Truncated, out.OriginalTokenCount = s.output.Drain()
 	return out
 }

@@ -231,12 +231,12 @@ func openRgTarget(c Config, requested string, allowFile bool) (*rgTarget, error)
 	defer workspace.Close()
 	info, err := workspace.Stat(rel)
 	if err != nil {
-		return nil, err
+		return nil, workspacePathError(abs, err)
 	}
 	if info.IsDir() {
 		dir, err := workspace.OpenFile(rel, os.O_RDONLY|nonblockReadFlag, 0)
 		if err != nil {
-			return nil, err
+			return nil, workspacePathError(abs, err)
 		}
 		opened, err := dir.Stat()
 		if err != nil || !opened.IsDir() || !os.SameFile(info, opened) {
@@ -284,11 +284,37 @@ type rgResult struct {
 	stderrTruncated bool   // stderr exceeded the bounded buffer
 }
 
-// runRipgrep starts rg for target and hands its stdout to consume. The call is
-// bounded by command_timeout_seconds and the caller's context. Whatever the
-// reason it returns, the process tree has been cleaned up, the
-// child has been reaped, and stdout has been closed.
-func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, filterRules string, consume func(*bufio.Reader) (bool, error)) (rgResult, error) {
+type rgStream struct {
+	cmd    *execution
+	stderr *boundedBuffer
+	reader *bufio.Reader
+}
+
+func startRG(ctx context.Context, c Config, target *rgTarget, bin string, args []string, filter *os.File) (*rgStream, error) {
+	cmd := ripgrepCommand(ctx, bin, target, args, filter)
+	cmd.Env = executionEnvironment(c)
+	stderr := &boundedBuffer{limit: 16 << 10}
+	cmd.Stderr = stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &rgStream{cmd, stderr, bufio.NewReaderSize(stdout, 64<<10)}, nil
+}
+
+func (s *rgStream) wait() rgResult {
+	_ = s.cmd.Wait()
+	msg, truncated := s.stderr.Snapshot()
+	return rgResult{exitCode: s.cmd.ProcessState.ExitCode(), stderr: strings.TrimSpace(msg), stderrTruncated: truncated}
+}
+
+// Both walks start in the same open directory and share one deadline. Only the
+// normal, ignore-aware walk may read file contents. The optional second walk
+// supplies matching names, never explicit paths to open.
+func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, pathGlob string, consume func(*bufio.Reader, *rgSelection) (bool, error)) (rgResult, error) {
 	var res rgResult
 	bin, err := ripgrepBinary(c)
 	if err != nil {
@@ -301,22 +327,35 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 	defer cancelRun()
 
 	var filter *os.File
-	if filterRules != "" {
-		filter, err = openRgFilter(filterRules)
+	var selection *rgSelection
+	if pathGlob != "" {
+		// The extra ignore file reduces work, but repository exceptions can
+		// override it. Intersect with rg's own full-path glob before any cap.
+		filter, err = openRgFilter("*\n!*/\n!" + pathGlob + "\n")
 		if err != nil {
 			return res, err
 		}
 		defer filter.Close()
+		names := []string{"--no-config", "--files", "--null", "--sort=path", "--hidden", "--glob=" + pathGlob}
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--max-depth=") || strings.HasPrefix(arg, "--glob=!") || arg == "--no-ignore-global" || arg == "--no-ignore-vcs" {
+				names = append(names, arg)
+			}
+		}
+		stream, err := startRG(runCtx, c, target, bin, append(names, "--", "."), nil)
+		if err != nil {
+			return res, err
+		}
+		selection = &rgSelection{stream: stream}
+		defer func() {
+			cancelRun()
+			if !selection.done {
+				stream.wait()
+			}
+		}()
 	}
-	cmd := ripgrepCommand(runCtx, bin, target, args, filter)
-	cmd.Env = executionEnvironment(c)
-	stderr := &boundedBuffer{limit: 16 << 10}
-	cmd.Stderr = stderr
-	stdout, err := cmd.StdoutPipe()
+	cmd, err := startRG(runCtx, c, target, bin, args, filter)
 	if err != nil {
-		return res, err
-	}
-	if err := cmd.Start(); err != nil {
 		return res, err
 	}
 	// The child owns its own copies of the descriptors now.
@@ -325,19 +364,12 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 		_ = filter.Close()
 	}
 
-	stop, consumeErr := consume(bufio.NewReaderSize(stdout, 64<<10))
+	stop, consumeErr := consume(cmd.reader, selection)
 	if stop || consumeErr != nil {
 		cancelRun()
 	}
-	_ = cmd.Wait()
+	res = cmd.wait()
 	res.stopped = stop
-	res.stderr, res.stderrTruncated = stderr.Snapshot()
-	res.stderr = strings.TrimSpace(res.stderr)
-	if cmd.ProcessState != nil {
-		res.exitCode = cmd.ProcessState.ExitCode()
-	} else {
-		res.exitCode = -1
-	}
 	if !stop {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
@@ -386,6 +418,11 @@ func rgFailure(res rgResult) error {
 	if msg == "" {
 		msg = fmt.Sprintf("ripgrep exited with status %d", res.exitCode)
 	}
+	if strings.HasPrefix(msg, "regex parse error:") {
+		if detail, _, ok := strings.Cut(msg, "\n\nConsider enabling PCRE2"); ok {
+			msg = detail + "\nsearch uses Rust regex. Rewrite without lookaround or backreferences."
+		}
+	}
 	return errors.New(msg)
 }
 
@@ -418,26 +455,60 @@ func rgGlobError(res rgResult, label, userPattern, passed string) (error, bool) 
 // literal ".." segment.
 const includeFilterProbePrefix = "../"
 
-// includeFilterArgs returns ignore file contents and a syntax probe argument.
-//
-// A positive --glob is an override: ripgrep applies it above .gitignore, so
-// `-g '*.txt'` resurrects a .gitignore'd secret.txt and breaks the documented
-// "skip .gitignore'd" contract. An additional ignore file is applied after
-// .gitignore/.ignore and at lower precedence, so a whitelist in it can only
-// narrow what those files already allow and can never re-include what they
-// ignore. The filter therefore ignores every path, keeps directory traversal,
-// and whitelists exactly the caller's glob.
-//
-// ripgrep reports a malformed glob in an ignore file only as a silent exit 1,
-// so the same glob is passed once more as a negated override under a literal
-// ".." segment. That copy is parsed like any other glob (malformed input stays
-// a loud, attributable error) and can never match. includeGlob is already in
-// ripgrep's gitignore dialect.
-func includeFilterArgs(label, userGlob, includeGlob string) (rules, probe string, err error) {
+// A file type narrows even explicitly re-included files. rg checks types
+// against basenames only. A colon is reserved in --type-add definitions.
+func includeFilterArgs(args []string, label, userGlob, includeGlob string) ([]string, string, string, error) {
 	if strings.ContainsAny(includeGlob, "\n\r\x00") {
-		return "", "", fmt.Errorf("invalid %s %q: must be one line without control characters", label, userGlob)
+		return nil, "", "", fmt.Errorf("invalid %s %q: must be one line without control characters", label, userGlob)
 	}
-	return "*\n!*/\n!" + includeGlob + "\n", "--glob=!" + includeFilterProbePrefix + includeGlob, nil
+	if includeGlob == "/" {
+		return nil, "", "", fmt.Errorf("invalid %s %q: expected a file glob", label, userGlob)
+	}
+	base := strings.TrimPrefix(userGlob, "**/")
+	if base != "" && !strings.ContainsAny(base, "/:") {
+		return append(args, "--type-clear=amg", "--type-add=amg:"+base, "--type=amg"), "", base, nil
+	}
+	// Invalid patterns in an ignore file may be silent. Parse a nonmatching
+	// override on the main command as well, even if it produces no records.
+	probe := "!" + includeFilterProbePrefix + includeGlob
+	return append(args, "--glob="+probe), includeGlob, probe, nil
+}
+
+// --sort=path walks sorted directory entries depth first. Comparing components
+// (a/child before a.txt) lets us merge the two streams with one path of lookahead.
+type rgSelection struct {
+	stream *rgStream
+	buf    bytes.Buffer
+	key    string
+	done   bool
+}
+
+func (s *rgSelection) accepts(path string) (bool, error) {
+	if s == nil {
+		return true, nil
+	}
+	if s.done {
+		return false, nil
+	}
+	want := strings.ReplaceAll(path, "/", "\x00")
+	for s.key < want {
+		rec, tooLong, err := readRecord(s.stream.reader, 0, rgPathRecordMax, &s.buf)
+		if err == io.EOF {
+			s.done = true
+			if res := s.stream.wait(); rgFatal(res) {
+				return false, rgFailure(res)
+			}
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if tooLong {
+			return false, errors.New("ripgrep path exceeds the record limit")
+		}
+		s.key = strings.ReplaceAll(rgDisplayPath(string(rec)), "/", "\x00")
+	}
+	return s.key == want, nil
 }
 
 func openRgFilter(rules string) (*os.File, error) {
@@ -491,6 +562,14 @@ func readRecord(r *bufio.Reader, sep byte, max int, buf *bytes.Buffer) (rec []by
 	for {
 		chunk, err := r.ReadSlice(sep)
 		if buf.Len()+len(chunk) > max+1 {
+			// A skipped file may contain an oversized match. Resume at the
+			// next complete record without allocating the rest of the line.
+			for err == bufio.ErrBufferFull {
+				_, err = r.ReadSlice(sep)
+			}
+			if err != nil && err != io.EOF {
+				return nil, false, err
+			}
 			return nil, true, nil
 		}
 		buf.Write(chunk)
@@ -516,6 +595,10 @@ type rgText struct {
 }
 
 func (t rgText) String() string {
+	return strings.ToValidUTF8(t.raw(), "\uFFFD")
+}
+
+func (t rgText) raw() string {
 	switch {
 	case t.Text != nil:
 		return *t.Text
@@ -524,7 +607,7 @@ func (t rgText) String() string {
 		if err != nil {
 			return ""
 		}
-		return strings.ToValidUTF8(string(raw), "\uFFFD")
+		return string(raw)
 	}
 	return ""
 }
@@ -601,14 +684,13 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 	if opt.hidden {
 		args = append(args, "--hidden")
 	}
-	filterRules := ""
+	var pathGlob, parsedGlob string
 	if opt.include != "" {
-		rules, probe, err := includeFilterArgs(opt.globLabel, opt.userGlob, opt.include)
+		var err error
+		args, pathGlob, parsedGlob, err = includeFilterArgs(args, opt.globLabel, opt.userGlob, opt.include)
 		if err != nil {
 			return out, err
 		}
-		filterRules = rules
-		args = append(args, probe)
 	}
 	args = append(args, c.ripgrepIgnoreArgs()...)
 	if !opt.hidden {
@@ -617,7 +699,7 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 	}
 	args = append(args, "--", ".")
 	var buf bytes.Buffer
-	res, err := runRipgrep(ctx, c, target, args, filterRules, func(r *bufio.Reader) (bool, error) {
+	res, err := runRipgrep(ctx, c, target, args, pathGlob, func(r *bufio.Reader, selection *rgSelection) (bool, error) {
 		for {
 			rec, tooLong, err := readRecord(r, 0, rgPathRecordMax, &buf)
 			if err == io.EOF {
@@ -631,6 +713,11 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 				return true, nil
 			}
 			p := rgDisplayPath(string(rec))
+			if match, err := selection.accepts(p); err != nil {
+				return false, err
+			} else if !match {
+				continue
+			}
 			if opt.reportDepth > 0 && strings.Count(p, "/") >= opt.reportDepth {
 				out.limited = true
 				continue
@@ -648,7 +735,7 @@ func rgListFiles(ctx context.Context, c Config, target *rgTarget, opt rgListOpti
 	out.timedOut = res.timedOut
 	if !res.stopped && !res.timedOut && rgFatal(res) {
 		if opt.globLabel != "" {
-			if gerr, ok := rgGlobError(res, opt.globLabel, opt.userGlob, "!"+includeFilterProbePrefix+opt.include); ok {
+			if gerr, ok := rgGlobError(res, opt.globLabel, opt.userGlob, parsedGlob); ok {
 				return out, gerr
 			}
 		}
@@ -687,6 +774,9 @@ func globReachesDot(pattern string) bool {
 // globDepth is the deepest level a pattern can match, or 0 when it is unbounded
 // or cannot be proven cheaply. A bound lets rg stop descending early.
 func globDepth(pattern string) int {
+	if !strings.Contains(pattern, "/") && pattern != "**" {
+		return 1
+	}
 	if strings.ContainsAny(pattern, "{[\\") || strings.Contains(pattern, "**") {
 		return 0
 	}
@@ -910,15 +1000,12 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 		args = append(args, "--context="+strconv.Itoa(in.Context))
 	}
 	args = append(args, "--regexp="+in.Pattern)
-	include, filterRules := "", ""
+	var pathGlob, parsedGlob string
 	if in.Include != "" {
-		include = globArgument(in.Include)
-		rules, probe, err := includeFilterArgs("include glob", in.Include, include)
+		args, pathGlob, parsedGlob, err = includeFilterArgs(args, "include glob", in.Include, globArgument(in.Include))
 		if err != nil {
 			return TextOut{}, err
 		}
-		filterRules = rules
-		args = append(args, probe)
 	}
 	args = append(args, c.ripgrepIgnoreArgs()...)
 	if single {
@@ -945,7 +1032,8 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 	// all escaped text, so reading it any further would only waste memory.
 	recordMax := 6*c.MaxOutputBytes + 64<<10
 	var buf bytes.Buffer
-	res, err := runRipgrep(ctx, c, target, args, filterRules, func(r *bufio.Reader) (bool, error) {
+	res, err := runRipgrep(ctx, c, target, args, pathGlob, func(r *bufio.Reader, selection *rgSelection) (bool, error) {
+		skip := false
 		for {
 			rec, tooLong, err := readRecord(r, '\n', recordMax, &buf)
 			if err == io.EOF {
@@ -955,6 +1043,9 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 				return false, err
 			}
 			if tooLong {
+				if skip {
+					continue
+				}
 				g.pending.Reset()
 				g.overflow = true
 				return true, nil
@@ -962,6 +1053,16 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 			var m rgMessage
 			if err := json.Unmarshal(rec, &m); err != nil {
 				return false, fmt.Errorf("unreadable ripgrep output: %w", err)
+			}
+			if m.Type == "begin" && selection != nil {
+				match, err := selection.accepts(rgDisplayPath(m.Data.Path.raw()))
+				if err != nil {
+					return false, err
+				}
+				skip = !match
+			}
+			if skip {
+				continue
 			}
 			if g.handle(&m) {
 				return true, nil
@@ -973,7 +1074,7 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 	}
 	if !res.stopped && !res.timedOut && rgFatal(res) {
 		if in.Include != "" {
-			if gerr, ok := rgGlobError(res, "include glob", in.Include, "!"+includeFilterProbePrefix+include); ok {
+			if gerr, ok := rgGlobError(res, "include glob", in.Include, parsedGlob); ok {
 				return TextOut{}, gerr
 			}
 		}
