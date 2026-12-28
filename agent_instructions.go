@@ -439,11 +439,25 @@ func (a *App) writeProjectInstructionsAt(out *strings.Builder, cfg Config, direc
 		header += " (" + strings.Join(names, ", ") + ")"
 	}
 	header += "\n\n"
-	var notices strings.Builder
-	for _, path := range doc.unavailable {
-		fmt.Fprintf(&notices, "[Project instructions unavailable at %q]\n", path)
+	body := sanitizeUTF8Bytes([]byte(doc.Content))
+	if n := len(doc.unavailable); n > 0 {
+		// Keep initialization compact. On demand, list individual paths if
+		// they fit without displacing the rules we could actually read.
+		var notices strings.Builder
+		if remaining == nil {
+			for _, path := range doc.unavailable {
+				fmt.Fprintf(&notices, "[Project instructions unavailable at %q]\n", path)
+				if len(header)+notices.Len()+len(body) > cfg.MaxOutputBytes {
+					notices.Reset()
+					break
+				}
+			}
+		}
+		if notices.Len() == 0 {
+			fmt.Fprintf(&notices, "[Project instructions unavailable in %d location(s)]\n", n)
+		}
+		body = notices.String() + body
 	}
-	body := notices.String() + sanitizeUTF8Bytes([]byte(doc.Content))
 	truncatedNotice := false
 	for _, file := range doc.Files {
 		if file.Truncated {

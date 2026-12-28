@@ -27,6 +27,8 @@ func TestIgnoreExceptionsStillRequireCallerMatch(t *testing.T) {
 		{"**/*.go", "docs/keep.go\nmain.go\nsrc/keep.go\n", "docs/keep.go\nmain.go\nsrc/keep.go\n"},
 		{"*.go", "main.go\n", "docs/keep.go\nmain.go\nsrc/keep.go\n"},
 		{"src/**/*.{go,md}", "src/keep.go\n", "src/keep.go\n"},
+		{"src/", "No files found matching pattern.", "No matches found."},
+		{"src/**", "src/extra.txt\nsrc/keep.go\n", "src/extra.txt\nsrc/keep.go\n"},
 		{"docs/ignored.go", "No files found matching pattern.", "No matches found."},
 		{"**/*.py", "No files found matching pattern.", "No matches found."},
 	} {
@@ -39,11 +41,54 @@ func TestIgnoreExceptionsStillRequireCallerMatch(t *testing.T) {
 	}
 }
 
+func TestFilesOnlyChargesNamesNotMatchingLines(t *testing.T) {
+	app, root := searchApp(t, func(c *Config) { c.MaxOutputBytes = 1024 })
+	gitInit(t, root)
+	writeTreeFixture(t, root, ".gitignore", "!other.js\n")
+	long := "marker" + strings.Repeat("x", 600000) + "\n"
+	writeTreeFixture(t, root, "other.js", long)
+	writeTreeFixture(t, root, "src/a.js", long)
+	writeTreeFixture(t, root, "src/b.js", "marker\n")
+	writeTreeFixture(t, root, "src/binary.js", "marker\n\x00\n")
+	for _, tc := range []struct{ path, include, want string }{
+		{"", "src/*.js", "src/a.js\nsrc/b.js\n"},
+		{"src/a.js", "", "a.js\n"},
+		{"src/binary.js", "", "No matches found."},
+	} {
+		got := grep(t, app, GrepInput{Path: tc.path, Include: tc.include, Pattern: "marker", FilesOnly: true})
+		if got != tc.want {
+			t.Errorf("path %q include %q got %.150q", tc.path, tc.include, got)
+		}
+	}
+	got := grep(t, app, GrepInput{Include: "src/*.js", Pattern: "marker", FilesOnly: true, MaxResults: 1})
+	if !strings.HasPrefix(got, "src/a.js\n[search hit max_results") || ripgrepChildren(t) != 0 {
+		t.Errorf("capped names: %.150q", got)
+	}
+}
+
+func TestPathFilterOnlyStartsWhenThereAreCandidates(t *testing.T) {
+	bin := t.TempDir()
+	// Record whether rg was asked for a second, names-only walk. There is
+	// nothing to intersect when the content search produces no candidates.
+	script := "#!/bin/sh\nfor arg do case $arg in --files) echo started > names-walk; exit 2;; esac; done\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "rg"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	app, root := searchApp(t, nil)
+	if got := grep(t, app, GrepInput{Pattern: "missing", Include: "dir/*.go"}); got != "No matches found." {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "names-walk")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("unnecessary files walk: %v", err)
+	}
+}
+
 func TestIgnoreExceptionsDoNotSpendResultBudgets(t *testing.T) {
 	app, root := searchApp(t, func(c *Config) { c.MaxSearchEntries, c.MaxOutputBytes = 1, 1024 })
 	gitInit(t, root)
 	writeTreeFixture(t, root, ".gitignore", "!a.txt\n!aaa/inner.txt\n!z/keep.go\n")
-	writeTreeFixture(t, root, "a.txt", strings.Repeat("needle ", 12000)+"\n")
+	writeTreeFixture(t, root, "a.txt", strings.Repeat("needle ", 35000)+"\n")
 	writeTreeFixture(t, root, "aaa/inner.txt", "needle\n")
 	writeTreeFixture(t, root, "z/keep.go", "before\nneedle\nafter\n")
 	if got := glob(t, app, GlobInput{Pattern: "z/*.go"}); got != "z/keep.go\n" {
@@ -82,16 +127,41 @@ func TestPathGlobCancelReapsBothWalks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "rg"), []byte("#!/bin/sh\n"+sleep+" 20\nexit 1\n"), 0700); err != nil {
+	script := `#!/bin/sh
+for arg do
+  case $arg in
+    --glob=src/*) echo started > names-walk; if [ -f fail ]; then echo 'selection failed' >&2; exit 2; fi; break;;
+    --json) echo '{"type":"begin","data":{"path":{"text":"./src/a.go"}}}'; break;;
+    --ignore-file=*) if [ "$3" = --files ]; then printf './src/a.go\000'; break; fi;;
+  esac
+done
+` + sleep + " 20\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "rg"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	app, _ := searchApp(t, nil)
-	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-	defer cancel()
-	_, err = app.grepFiles(ctx, GrepInput{Pattern: "hit", Include: "src/**/*.go"})
-	if !errors.Is(err, context.DeadlineExceeded) || ripgrepChildren(t) != 0 {
-		t.Fatalf("cancelled search: %v", err)
+	for _, mode := range []string{"search", "glob", "failed selector"} {
+		app, root := searchApp(t, nil)
+		if mode == "failed selector" {
+			writeTreeFixture(t, root, "fail", "")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		if mode == "search" {
+			_, err = app.grepFiles(ctx, GrepInput{Pattern: "hit", Include: "src/**/*.go"})
+		} else {
+			_, err = app.globFiles(ctx, GlobInput{Pattern: "src/**/*.go"})
+		}
+		cancel()
+		if _, e := os.Stat(filepath.Join(root, "names-walk")); e != nil || ripgrepChildren(t) != 0 {
+			t.Fatalf("%s did not start and reap the selector: %v", mode, e)
+		}
+		if mode == "failed selector" {
+			if err == nil || !strings.Contains(err.Error(), "selection failed") {
+				t.Fatalf("selector error: %v", err)
+			}
+		} else if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s cancelled: %v", mode, err)
+		}
 	}
 }
 
@@ -157,6 +227,45 @@ func TestProjectBriefKeepsRootedAliasesAndRejectsBadEntries(t *testing.T) {
 		got := app.buildAgentBrief(map[string]bool{"project": true}, 0, dir)
 		if strings.Contains(got, "KEPT") != tc.ok || strings.Contains(got, "unavailable") == tc.ok || strings.Contains(got, "EXTERNAL") || strings.Contains(got, "SHADOWED") || strings.Contains(got, outside) {
 			t.Errorf("%s: %q", tc.name, got)
+		}
+	}
+}
+
+func TestProjectWarningsLeaveRoomForRules(t *testing.T) {
+	app, root := searchApp(t, nil)
+	t.Setenv("HOME", root)
+	boot := writeTreeFixture(t, root, "boot.md", strings.Repeat("B", 16000))
+	writeTreeFixture(t, root, "AGENTS.md", "KEEP_ROOT_RULE")
+	dir := root
+	for range 6 {
+		dir = filepath.Join(dir, "subpackage")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("absent.md", filepath.Join(dir, "AGENTS.md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.config.cfg.DefaultWorkdir = dir
+	app.config.cfg.InitializeMaxBytes = 8192
+	app.config.cfg.BootstrapFiles = []string{boot}
+	got := app.buildInitializeInstructions()
+	if len(got) > 8192 || !strings.Contains(got, "KEEP_ROOT_RULE") || !strings.Contains(got, "unavailable") {
+		t.Fatalf("warnings displaced valid rules: %q", tailText(got, 485))
+	}
+}
+
+func TestReadFileEndOffsetAtBufferBoundary(t *testing.T) {
+	app, root := searchApp(t, nil)
+	for _, tc := range []struct{ body, end string }{
+		{strings.Repeat("x", 256), "offset=1,"},
+		{"a\n" + strings.Repeat("x", 512), "offset=2,"},
+		{strings.Repeat("x", 255) + "\n", "offset=1,"},
+	} {
+		writeTreeFixture(t, root, "edge.txt", tc.body)
+		_, out, err := app.readFileWindow(t.Context(), ReadFileInput{Path: "edge.txt", Offset: 3, MaxBytes: 256})
+		if err != nil || !strings.Contains(out.Output, tc.end) {
+			t.Errorf("%d bytes: %q, %v", len(tc.body), out.Output, err)
 		}
 	}
 }

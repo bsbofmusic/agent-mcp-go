@@ -336,21 +336,20 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 			return res, err
 		}
 		defer filter.Close()
-		names := []string{"--no-config", "--files", "--null", "--sort=path", "--hidden", "--glob=" + pathGlob}
-		for _, arg := range args {
-			if strings.HasPrefix(arg, "--max-depth=") || strings.HasPrefix(arg, "--glob=!") || arg == "--no-ignore-global" || arg == "--no-ignore-vcs" {
-				names = append(names, arg)
+		selection = &rgSelection{start: func() (*rgStream, error) {
+			names := []string{"--no-config", "--files", "--null", "--sort=path", "--hidden", "--glob=" + pathGlob}
+			for _, arg := range args {
+				if strings.HasPrefix(arg, "--max-depth=") || arg == "--glob=!.*" {
+					names = append(names, arg)
+				}
 			}
-		}
-		stream, err := startRG(runCtx, c, target, bin, append(names, "--", "."), nil)
-		if err != nil {
-			return res, err
-		}
-		selection = &rgSelection{stream: stream}
+			names = append(names, c.ripgrepIgnoreArgs()...)
+			return startRG(runCtx, c, target, bin, append(names, "--", "."), nil)
+		}}
 		defer func() {
 			cancelRun()
-			if !selection.done {
-				stream.wait()
+			if selection.stream != nil && !selection.done {
+				selection.stream.wait()
 			}
 		}()
 	}
@@ -358,8 +357,7 @@ func runRipgrep(ctx context.Context, c Config, target *rgTarget, args []string, 
 	if err != nil {
 		return res, err
 	}
-	// The child owns its own copies of the descriptors now.
-	target.Close()
+	// The caller keeps the verified directory open for a lazy name walk.
 	if filter != nil {
 		_ = filter.Close()
 	}
@@ -477,6 +475,7 @@ func includeFilterArgs(args []string, label, userGlob, includeGlob string) ([]st
 // --sort=path walks sorted directory entries depth first. Comparing components
 // (a/child before a.txt) lets us merge the two streams with one path of lookahead.
 type rgSelection struct {
+	start  func() (*rgStream, error)
 	stream *rgStream
 	buf    bytes.Buffer
 	key    string
@@ -489,6 +488,13 @@ func (s *rgSelection) accepts(path string) (bool, error) {
 	}
 	if s.done {
 		return false, nil
+	}
+	if s.stream == nil {
+		stream, err := s.start()
+		if err != nil {
+			return false, err
+		}
+		s.stream = stream
 	}
 	want := strings.ReplaceAll(path, "/", "\x00")
 	for s.key < want {
@@ -912,14 +918,10 @@ func (g *grepCollector) handle(m *rgMessage) (stop bool) {
 		g.pending.Reset()
 		g.fileMatches, g.lastMatch = 0, 0
 	case "match":
-		if g.capped || g.overflow {
+		if g.filesOnly || g.capped || g.overflow {
 			return false
 		}
-		line := g.path + "\n"
-		if !g.filesOnly {
-			line = g.format(":", m)
-		}
-		if !g.add(line) {
+		if !g.add(g.format(":", m)) {
 			return false
 		}
 		g.matches++
@@ -949,6 +951,15 @@ func (g *grepCollector) handle(m *rgMessage) (stop bool) {
 			g.overflow = false
 			g.fileMatches = 0
 			return false
+		}
+		// rg emits begin/end only for files with matches. Keep the end
+		// event's binary check even for explicitly named files.
+		if g.filesOnly {
+			if !g.add(g.path + "\n") {
+				return true
+			}
+			g.matches++
+			g.capped = g.maxResults > 0 && g.matches >= g.maxResults
 		}
 		g.flush()
 		g.fileMatches = 0
@@ -1028,9 +1039,9 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 	if single {
 		g.display = target.name
 	}
-	// A JSON record of this size cannot fit the output budget even if it is
-	// all escaped text, so reading it any further would only waste memory.
-	recordMax := 6*c.MaxOutputBytes + 64<<10
+	// Leave space for path-only begin/end records even with a small text
+	// budget. A Linux component has at most 255 bytes, plus a separator.
+	recordMax := 6*max(c.MaxOutputBytes, 256*(c.MaxSearchDepth+1)) + 64<<10
 	var buf bytes.Buffer
 	res, err := runRipgrep(ctx, c, target, args, pathGlob, func(r *bufio.Reader, selection *rgSelection) (bool, error) {
 		skip := false
@@ -1043,7 +1054,7 @@ func (a *App) grepFiles(ctx context.Context, in GrepInput) (TextOut, error) {
 				return false, err
 			}
 			if tooLong {
-				if skip {
+				if skip || in.FilesOnly {
 					continue
 				}
 				g.pending.Reset()

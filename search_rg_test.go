@@ -621,7 +621,6 @@ func TestRipgrepCommandLine(t *testing.T) {
 	fake, record := t.TempDir(), t.TempDir()
 	script := "#!/bin/sh\n" +
 		"n=$(printf '%s' \"$$\")\n" +
-		"for arg do case $arg in --glob=src/*.txt) exit 1;; esac; done\n" +
 		"printf '%s\\n' \"$@\" > " + record + "/args.$n\n" +
 		"pwd -P > " + record + "/cwd.$n\n" +
 		"if [ -r /proc/self/fd/3 ]; then echo yes > " + record + "/fd3.$n; fi\n" +

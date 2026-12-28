@@ -127,6 +127,7 @@ func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallTo
 	var b strings.Builder
 	// Leave space for the complete continuation hint, including 64-bit positions.
 	const footer = 160
+	var skippedFragment bool
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, TextOut{}, err
@@ -136,11 +137,17 @@ func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallTo
 			return nil, TextOut{}, err
 		}
 		if len(raw) == 0 {
+			// An unterminated line may end exactly on a full buffer, so its
+			// final ReadSlice reports an empty EOF instead of the last bytes.
+			if skippedFragment {
+				line++
+			}
 			break
 		}
 		if line < in.Offset {
 			pos += int64(len(raw))
-			if err != bufio.ErrBufferFull {
+			skippedFragment = err == bufio.ErrBufferFull
+			if !skippedFragment {
 				line++
 			}
 			continue
