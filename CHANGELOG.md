@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.0.1
+
+- `find` and `search` now apply the requested glob to files restored by ignore exceptions before counting results. For example, `.github/**` no longer returns unrelated files that a repository explicitly includes.
+- `search` preserves earlier matches when a later line exceeds the output budget. With `files_only`, only the file names count toward that budget. Interrupted searches report cancellation or timeout, and regex errors describe the supported syntax.
+- `brief` and initialization can read a project rules file through a direct absolute symlink to a regular file inside the workspace. Unreadable rules are reported separately from missing ones. An unreadable `AGENTS.md` still prevents fallback to `CLAUDE.md` in that directory.
+- `shell(action=stop)` reports the command's actual exit status once it finishes and leaves unread output available for the next poll. `read_file` distinguishes an empty file from an offset at or beyond the end. File and directory errors include the requested workspace path.
+- Existing Linux installations can keep their configuration and state. Finish active commands and transfers before restarting AMG.
+
 ## 5.0.0
 
 - **Server platform change.** AMG now ships for Linux amd64 and arm64 only. Windows and macOS server builds, the Homebrew formula and the Scoop manifest end with [v4.4.3](https://github.com/bsbofmusic/agent-mcp-go/releases/tag/v4.4.3). Remote MCP clients on any OS can keep connecting to a Linux server over HTTP.
