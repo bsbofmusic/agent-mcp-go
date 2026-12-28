@@ -185,11 +185,13 @@ func TestSessionInputPipeDeadlineCleanup(t *testing.T) {
 	}
 	t.Cleanup(func() { reader.Close(); writer.Close() })
 	s := &Session{stdin: writer, inputGate: make(chan struct{}, 1), done: make(chan struct{})}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
+	payload := strings.Repeat("p", 2<<20)
 	done := make(chan sessionInputResult, 1)
 	go func() {
-		n, err := s.writeContext(ctx, strings.Repeat("p", 2<<20))
+		// Measure the blocked write after allocating the payload and starting the writer.
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+		n, err := s.writeContext(ctx, payload)
 		done <- sessionInputResult{n, err}
 	}()
 	var result sessionInputResult
@@ -200,8 +202,8 @@ func TestSessionInputPipeDeadlineCleanup(t *testing.T) {
 		result = <-done
 		t.Fatal("OS pipe deadline did not unblock the writer")
 	}
-	if result.n <= 0 || result.n >= 2<<20 || !errors.Is(result.err, context.DeadlineExceeded) {
-		t.Fatalf("OS pipe lost deadline or partial-byte count: %+v", result)
+	if result.n <= 0 || result.n >= len(payload) || !errors.Is(result.err, context.DeadlineExceeded) {
+		t.Fatalf("OS pipe lost deadline or partial-byte count: n=%d err=%v", result.n, result.err)
 	}
 	prefix := make([]byte, result.n)
 	if _, err := io.ReadFull(reader, prefix); err != nil || strings.Trim(string(prefix), "p") != "" {
