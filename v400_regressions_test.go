@@ -496,10 +496,22 @@ func TestV400EditFileDescriptionStaysCompactAndComplete(t *testing.T) {
 	}
 }
 
-// textReportsExit matches the receipt tools_exec.go writes, and only that. A
-// payload that prints the same words mid-stream — or prints them and then keeps
-// going — must not hide the real non-zero receipt: the host would see a failed
-// command with no code at all.
+// A line of ordinary program output is not evidence of why the process stopped.
+func TestShellReportsActualTimeoutAfterContextLikeOutput(t *testing.T) {
+	app, _, _ := testApp(t)
+	obj, text, result := shellTextOf(t, app, map[string]any{
+		"action": "exec", "cmd": "printf 'data\\n\\nexit code: -1\\ncontext=printed'; sleep 5",
+		"timeout_seconds": 1, "yield_time_ms": 5000,
+	})
+	if !result.IsError || obj["exit_code"] != float64(-1) || obj["output"] != "data\n\nexit code: -1\ncontext=printed" {
+		t.Fatalf("command receipt changed: %+v", obj)
+	}
+	if text != "data\n\nexit code: -1\ncontext=printed\n[exit_code=-1; error=signal: killed]" {
+		t.Fatalf("lost the actual termination reason: %q", text)
+	}
+}
+
+// A partial match in the payload must not suppress the command's exit code.
 func TestV400ExecExitReceiptNotSuppressedByPayload(t *testing.T) {
 	app, _, _ := testApp(t)
 
@@ -680,9 +692,7 @@ func TestV400EditFileReplaceRefusesParentDirSymlinkEscape(t *testing.T) {
 // trailing-receipt check alone would drop the one word distinguishing a signal
 // from a self-inflicted exit. The reason must still ride with the code.
 func TestV400ShellTextNeverSuppressesSignalReason(t *testing.T) {
-	got := shellDisplayText("out\n\nexit code: -1", map[string]any{
-		"finished": true, "exit_code": float64(-1), "error": "signal: killed",
-	})
+	got := CommandOutput{Output: "out\n\nexit code: -1", Finished: true, ExitCode: -1, Error: "signal: killed"}.displayText()
 	const want = "[exit_code=-1; error=signal: killed]"
 	if !strings.HasSuffix(got, want) {
 		t.Fatalf("signal reason was suppressed: %q", got)
@@ -742,17 +752,13 @@ func TestV400AllToolSchemasHaveNoNullableTypeUnions(t *testing.T) {
 // trailing context receipt: only the real trailing receipt may suppress the
 // signal reason, and a genuine trailing context line must not be duplicated.
 func TestV400ShellTextMidPayloadContextCannotSuppressSignalReason(t *testing.T) {
-	got := shellDisplayText("out\ncontext=fake\n\nexit code: -1", map[string]any{
-		"finished": true, "exit_code": float64(-1), "error": "signal: killed",
-	})
+	got := CommandOutput{Output: "out\ncontext=fake\n\nexit code: -1", Finished: true, ExitCode: -1, Error: "signal: killed"}.displayText()
 	const want = "[exit_code=-1; error=signal: killed]"
 	if !strings.HasSuffix(got, want) {
 		t.Fatalf("mid-payload context spoofed the tail: %q, want suffix %q", got, want)
 	}
 
-	legit := shellDisplayText("out\n\nexit code: -1\ncontext=context deadline exceeded", map[string]any{
-		"finished": true, "exit_code": float64(-1), "error": "context deadline exceeded",
-	})
+	legit := CommandOutput{Output: "out\n\nexit code: -1\ncontext=context deadline exceeded", Finished: true, ExitCode: -1, Error: "context deadline exceeded"}.displayText()
 	if strings.Contains(legit, "[exit_code=-1") {
 		t.Fatalf("real trailing context receipt was duplicated: %q", legit)
 	}

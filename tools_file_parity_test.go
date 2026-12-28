@@ -147,7 +147,7 @@ func TestMCPExportResourceSnapshot(t *testing.T) {
 	if uri == "" {
 		t.Fatal("missing native MCP resource_link")
 	}
-	fields, _ := contractObject(res.StructuredContent)
+	fields := contractJSON(t, res.StructuredContent)
 	url, _ := fields["url"].(string)
 	if !strings.HasSuffix(url, "/transfer/"+filepath.Base(uri)) || fields["expiresInMs"] != float64(1200000) {
 		t.Fatal("structured export and resource link must share the 20-minute ticket")
@@ -386,7 +386,7 @@ func TestExportReceiptBoundariesAndDiagnostics(t *testing.T) {
 				t.Fatal(err)
 			}
 			res := mcpCall(t, cs, "file_transfer", map[string]any{"action": "export", "path": p})
-			fields, _ := contractObject(res.StructuredContent)
+			fields := contractJSON(t, res.StructuredContent)
 			url, _ := fields["url"].(string)
 			id := filepath.Base(url)
 			if res.IsError || len(id) != 40 || fields["bytes"] != float64(size) || fields["expiresInMs"] != float64(1200000) {

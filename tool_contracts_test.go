@@ -23,6 +23,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func toolContractsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return (*App)(nil).toolContractsMiddleware(next)
+}
+
 func contractClient(t *testing.T, server *mcp.Server) *mcp.ClientSession {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -81,9 +85,37 @@ func assertContractOutput(t *testing.T, cs *mcp.ClientSession, name string, resu
 	t.Fatalf("tool %s not listed", name)
 }
 
+func TestHandlersReturnNativeTextWithoutListMiddleware(t *testing.T) {
+	app, _, _ := testApp(t)
+	server := mcp.NewServer(&mcp.Implementation{Name: "plain", Version: "1"}, nil)
+	app.registerBrief(server)
+	app.registerShell(server)
+	cs := contractClient(t, server)
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"brief", map[string]any{"sections": "time"}},
+		{"shell", map[string]any{"action": "exec", "cmd": "exit 9", "yield_time_ms": 5000}},
+	} {
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertContractOutput(t, cs, tc.name, res)
+		obj := contractJSON(t, res.StructuredContent)
+		if tc.name == "brief" && (res.IsError || toolText(res) == "" || toolText(res) != obj["output"]) {
+			t.Errorf("unexpected brief text: %q", toolText(res))
+		}
+		if tc.name == "shell" && (!res.IsError || toolText(res) != "[exit_code=9]" || obj["chunk_id"] == nil || obj["exit_code"] != float64(9)) {
+			t.Errorf("lost shell receipt: %q %+v", toolText(res), obj)
+		}
+	}
+}
+
 func TestToolContractsTextAndErrors(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "contract", Version: "1"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "read_file"}, func(_ context.Context, _ *mcp.CallToolRequest, in ReadFileInput) (*mcp.CallToolResult, TextOut, error) {
+	addTextTool(server, &mcp.Tool{Name: "read_file"}, func(_ context.Context, _ *mcp.CallToolRequest, in ReadFileInput) (*mcp.CallToolResult, TextOut, error) {
 		if in.Path == "absent" {
 			return nil, TextOut{}, errors.New("file absent")
 		}
@@ -255,13 +287,8 @@ func TestToolContractsAnnotationsModeTrustedAndDynamic(t *testing.T) {
 
 func TestToolContractsShellChunks(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "shell-contract", Version: "1"}, nil)
-	// The chunk receipt is minted per call for the merged shell tool, so the
-	// fixture must carry that exact name.
 	mcp.AddTool(server, &mcp.Tool{Name: "shell"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, CommandOutput, error) {
-		out := CommandOutput{Output: "failed", Finished: true, ExitCode: 7, WallTimeSeconds: 0.1}
-		// Mirrors registerShell: a completed failure keeps its typed receipt
-		// even though the SDK no longer attaches Out to an IsError result.
-		return restoreErrorOutput(&mcp.CallToolResult{IsError: true}, out), out, nil
+		return shellResult(CommandOutput{Output: "failed", Finished: true, ExitCode: 7, WallTimeSeconds: 0.1}, true)
 	})
 	server.AddReceivingMiddleware(toolContractsMiddleware)
 	cs := contractClient(t, server)
@@ -291,13 +318,7 @@ func TestToolContractsShellChunks(t *testing.T) {
 	}
 }
 
-// TestFailedShellKeepsItsReceiptOverTheWire pins the reason restoreErrorOutput
-// exists. go-sdk v1.9.0 stopped attaching a handler's typed Out value to an
-// IsError result (upstream PR #1397), and no MCPGODEBUG flag reverts it. AMG
-// marks a *completed* non-zero exit as an error, so without the restoration a
-// failing shell call reaches the host as {isError:true, content:[]}: the exit
-// code, the output the operator needs, and the resumable session handle all
-// vanish. This test would fail on a plain SDK upgrade.
+// Completed failures carry explicit structured content even when the SDK skips Out.
 func TestFailedShellKeepsItsReceiptOverTheWire(t *testing.T) {
 	app, _, _ := testApp(t)
 	server := newTestToolsServer(t, app)
@@ -323,9 +344,7 @@ func TestFailedShellKeepsItsReceiptOverTheWire(t *testing.T) {
 		if len(res.Content) == 0 && res.StructuredContent == nil {
 			t.Errorf("%q reached the host completely empty: %+v", cmd, res)
 		}
-		// The shell text contract is the bare command output, so a silent
-		// failure stays silent in content; a failing command that printed
-		// keeps what it printed.
+		// A failed command keeps its output alongside the exit status.
 		if strings.Contains(cmd, "boom") && !strings.Contains(toolText(res), "boom") {
 			t.Errorf("the failing command's output was dropped: %q", toolText(res))
 		}
