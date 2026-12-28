@@ -26,6 +26,9 @@
   </p>
 </div>
 
+> [!IMPORTANT]
+> **Building with Grok.** Grok Bot drives AMG in production as a remote MCP server over Streamable HTTP: it connects to the public HTTPS endpoint `<public_url>/mcp` (or `/mcp/stateless`) and authenticates with the static `Authorization: Bearer <mcp-token>` header on its custom connector. Grok Build can attach the same remote endpoint with a static header, or launch AMG locally over stdio. See [Connect Grok Bot and Grok Build](#connect-grok-bot-and-grok-build).
+
 ## Quick Start
 
 > [!TIP]
@@ -72,20 +75,26 @@ curl -fsSI http://127.0.0.1:3100/healthz             # shows X-AMG-Version
 ```
 
 <details>
-<summary><strong>Connect clients (Bearer header, Gemini Web, Claude Web, DSH, Codex, Cursor)</strong></summary>
+<summary><strong>Connect clients (Bearer header, Grok Bot, Grok Build, Gemini Web, Claude Web, DSH, Codex, Cursor)</strong></summary>
 
 - **Static Bearer header (CLI / desktop / local):** URL `http://127.0.0.1:3100/mcp` (or `/mcp/stateless`) with `Authorization: Bearer <contents of mcp-token>`.
 - **Hosted Web clients (OAuth 2.1 with PKCE + zero-credential DCR):** Expose behind HTTPS on a dedicated subdomain (never a subpath), set `public_url`, `allowed_origins`, and `"oauth": { "enabled": true }`, then connect to `<public_url>/mcp/stateless` leaving Client ID/Secret blank and approve consent with your `mcp-token`.
 - **Gemini Web battle-tested notes:** Prefer `/mcp/stateless` to prevent session drift; set `"annotations_mode": "trusted"` on private single-owner hosts; disable reverse-proxy response buffering and set read timeout to 600-900s. **2,048-character `initialize` ceiling:** Gemini Web truncates MCP `initialize.instructions` at exactly 2,048 characters; AMG omits hardcoded prose boilerplate and orders handshake instructions `Bootstrap context` (`bootstrap_files`, e.g. `AGENTS.md`) → `Environment` → `Project instructions` (when present) → `Available Skills` so concise operator rules and host environment fit cleanly inside Gemini Web's first-turn window (keep `initialize_max_bytes` at its default 64 KiB since it counts UTF-8 bytes rather than characters, and use `brief` or `skills(action=list)` on demand for the full catalogue). **For direct binary / 300 MiB `file_transfer` uploads & downloads**, open Gemini **Task Settings** and turn on **"Allow remote computer to access the network"** so the sandbox can call AMG's HTTP transfer URLs directly (otherwise it cannot reach your host).
-- **ChatGPT Web (discontinued):** Active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued. Standard MCP clients (Gemini Web, Claude, Codex, Cursor, DSH, and other OAuth 2.1 / Bearer / stdio hosts) remain actively supported.
+- **ChatGPT Web (discontinued):** Active maintenance and client-specific compatibility work for ChatGPT Web have been discontinued. Standard MCP clients (Grok Bot, Grok Build, Gemini Web, Claude, Codex, Cursor, DSH, and other OAuth 2.1 / Bearer / stdio hosts) remain actively supported.
 - Full per-client recipes live in [docs/integrations.md](docs/integrations.md#first-http-connection).
 
 </details>
 
+### Connect Grok Bot and Grok Build
+
+- **Grok Bot (remote Streamable HTTP, static Bearer header):** Grok Bot reaches remote MCP servers from its own backend, so expose AMG on a public HTTPS origin as described in [docs/integrations.md](docs/integrations.md#http-clients-and-ingress). Add AMG as a custom connector of type **Remote HTTPS**, set the server URL to `<public_url>/mcp` (or `<public_url>/mcp/stateless`), and add the HTTP header `Authorization: Bearer <contents of mcp-token>`. Keep the token in that header field, not in a chat message. Then call `brief` with `{"sections":"time"}` to verify the connection.
+- **Grok Build (remote HTTP or local stdio):** For the remote endpoint, run `grok mcp add --transport http amg <public_url>/mcp --header "Authorization: Bearer ${AMG_TOKEN}"` with `AMG_TOKEN` set to the trimmed contents of `token_file`, or declare the same server in `~/.grok/config.toml`. For a local workspace, use `grok mcp add amg -- agent-mcp-go --stdio --work-root /path/to/workspace`. Check either entry with `grok mcp list` or `grok mcp doctor amg`.
+- **OAuth 2.1 note:** Grok Bot and Grok Build both support OAuth 2.1 with PKCE, and AMG includes an optional OAuth 2.1 authorization server. AMG accepts a dynamic client registration only when every redirect URI is a clean HTTPS URL or an HTTP loopback URL that matches `oauth.allowed_redirect_uris`. The built-in defaults cover Google, Claude, ChatGPT, and loopback callbacks, but not `https://grok.com/*`, and they reject non-HTTPS custom schemes. The static Bearer header does not depend on that allowlist, which is why the recipes above use it.
+
 ## Highlights
 
 - **Upstream-Standard Core:** Built directly on the official [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) (Streamable HTTP, `IOTransport` for stdio, OAuth 2.1 discovery) and Go stdlib `os.OpenRoot` confinement. AMG defines its own HTTP `PATCH` framing for resumable uploads. Docker is optional.
-- **One Workspace, Any Client:** Connect Gemini Web, Claude, Codex, Cursor, DSH, or any standard MCP client to the same workspace with bounded on-demand context (`AGENTS.md` / `CLAUDE.md`, Skills index, live upstream MCP discovery).
+- **One Workspace, Any Client:** Connect Grok Bot, Grok Build, Gemini Web, Claude, Codex, Cursor, DSH, or any standard MCP client to the same workspace with bounded on-demand context (`AGENTS.md` / `CLAUDE.md`, Skills index, live upstream MCP discovery).
 - **Production Hardened:** Concurrent multi-agent `git worktree` support, independent Shell yield windows, process-tree termination with zero orphans, 16 MiB chunked uploads with SHA-256 & `409` no-clobber, and hot-tunable limits via `settings`.
 
 ## Benchmarks
