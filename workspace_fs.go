@@ -17,8 +17,6 @@ import (
 // replaceWorkspaceText read-modify-write path so the wording stays identical.
 var errFileTooLarge = errors.New("file too large: use file_transfer(action=prepare) for large binary files")
 
-var errReplacementACL = errors.New("Windows requires matching file permissions for replacement")
-
 // Serialize only the final snapshot check and publication across AMG writers.
 // External processes do not participate. Reads, staging and sync stay parallel.
 var workspacePublish sync.Mutex
@@ -146,9 +144,6 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 		return err
 	}
 	staged, err := stageRootFile(parent, ".agent-mcp-write-", mode, func(f *os.File) error {
-		if err := checkReplacementACL(parent, name, f); err != nil {
-			return err
-		}
 		_, err := f.Write(data)
 		return err
 	})
@@ -165,7 +160,7 @@ func atomicWorkspaceFile(c Config, path string, data []byte) error {
 	if newMode != mode {
 		return errors.New("write target permissions changed during write")
 	}
-	return replaceRootFile(parent, staged, name)
+	return parent.Rename(staged, name)
 }
 
 // sameRegularFileSnapshot reports whether a and b describe the same regular
@@ -305,9 +300,6 @@ func editWorkspaceText(c Config, path string, edits []TextEdit) error {
 		return err
 	}
 	staged, err := stageRootFile(parent, ".agent-mcp-write-", info.Mode().Perm(), func(f *os.File) error {
-		if err := checkReplacementACL(parent, name, f); err != nil {
-			return err
-		}
 		_, err := f.Write(updated)
 		return err
 	})
@@ -324,5 +316,5 @@ func editWorkspaceText(c Config, path string, edits []TextEdit) error {
 	if err != nil || !sameRegularFileSnapshot(info, entry) {
 		return fmt.Errorf("edit_file: %s changed during edit", path)
 	}
-	return replaceRootFile(parent, staged, name)
+	return parent.Rename(staged, name)
 }

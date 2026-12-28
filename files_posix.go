@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux
 
 package main
 
@@ -20,12 +20,6 @@ func tryLockLedgerFile(file *os.File) error {
 
 func unlockLedgerFile(file *os.File) {
 	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-}
-
-func checkReplacementACL(*os.Root, string, *os.File) error { return nil }
-
-func replaceRootFile(parent *os.Root, staged, destination string) error {
-	return parent.Rename(staged, destination)
 }
 
 func createInitDir(path string) error {

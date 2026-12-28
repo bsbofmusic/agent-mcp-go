@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux
 
 package main
 
@@ -32,8 +32,7 @@ func readSkillStatFingerprint(root string, entries []os.DirEntry) (string, bool)
 		if !ok {
 			return "", false
 		}
-		mtime, ctime := skillStatTimes(st)
-		fmt.Fprintf(h, "%q\x00%d\x00%d\x00%d\x00%d\n", name, st.Ino, st.Size, mtime, ctime)
+		fmt.Fprintf(h, "%q\x00%d\x00%d\x00%d\x00%d\n", name, st.Ino, st.Size, st.Mtim.Nano(), st.Ctim.Nano())
 	}
 	return hex.EncodeToString(h.Sum(nil)), true
 }

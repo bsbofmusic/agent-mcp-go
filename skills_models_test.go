@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -198,14 +197,9 @@ func TestSkillsCatalogCacheHitEmptyAndSameSizeEditInvalidation(t *testing.T) {
 	cached := list()
 	checkDescription(cached, "alpha")
 	checkCounts(2, 2)
-	// Windows lacks the POSIX ctime fingerprint and checks bounded frontmatter.
-	var wantOpens uint64
-	if runtime.GOOS == "windows" {
-		wantOpens = 1
-	}
 	_, _, opensOnHit := app.skillsCacheStats()
-	if got := opensOnHit - opensAfter; got != wantOpens {
-		t.Errorf("populated cache hit opened SKILL.md %d times, want %d", got, wantOpens)
+	if got := opensOnHit - opensAfter; got != 0 {
+		t.Errorf("populated cache hit opened SKILL.md %d times, want 0", got)
 	}
 	cached[0].Description = "mutated by caller on hit"
 	checkDescription(list(), "alpha")

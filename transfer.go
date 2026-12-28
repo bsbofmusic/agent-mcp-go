@@ -554,11 +554,7 @@ func (t *TransferManager) handler(a *App) http.Handler {
 		}
 		f, staged, stagedPath, err := t.createChunkStage(item)
 		if err != nil {
-			if errors.Is(err, errReplacementACL) {
-				http.Error(w, errReplacementACL.Error(), http.StatusConflict)
-			} else {
-				http.Error(w, "upload staging unavailable", 500)
-			}
+			http.Error(w, "upload staging unavailable", 500)
 			return
 		}
 		resource.file = f
@@ -588,8 +584,6 @@ func (t *TransferManager) handler(a *App) http.Handler {
 		if err = commitTransferFile(resource.parent, staged, resource.target, item.overwrite); err != nil {
 			if errors.Is(err, os.ErrExist) {
 				http.Error(w, "destination already exists; upload did not overwrite it", 409)
-			} else if errors.Is(err, errReplacementACL) {
-				http.Error(w, errReplacementACL.Error(), http.StatusConflict)
 			} else {
 				http.Error(w, "save failed", 500)
 			}
@@ -604,7 +598,7 @@ func commitTransferFile(parent *os.Root, staged, destination string, overwrite b
 	if overwrite {
 		workspacePublish.Lock()
 		defer workspacePublish.Unlock()
-		return replaceRootFile(parent, staged, destination)
+		return parent.Rename(staged, destination)
 	}
 	if err := parent.Link(staged, destination); err != nil {
 		return err

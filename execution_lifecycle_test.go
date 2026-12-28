@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux
 
 package main
 
@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -49,9 +48,6 @@ func lifecycleWait(t *testing.T, limit time.Duration, condition func() bool, mes
 }
 
 func TestExecutionLifecycleInheritedPipes(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Linux process groups")
-	}
 	for _, route := range []string{"shell argv"} {
 		for _, mode := range []string{"deadline", "cancel", "parent-exit"} {
 			t.Run(route+"/"+mode, func(t *testing.T) {
@@ -146,9 +142,6 @@ func TestTier2POSIXExecutionSessionShutdown(t *testing.T) {
 }
 
 func TestExecutionLifecycleBinarySIGTERM(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Linux process groups")
-	}
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "agent-mcp-go")
 	buildCtx, buildCancel := context.WithTimeout(context.Background(), 60*time.Second)

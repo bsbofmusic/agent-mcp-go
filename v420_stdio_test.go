@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -295,9 +294,6 @@ func v420ShellChildCommand(t *testing.T, addressFile string) string {
 		t.Fatal(err)
 	}
 	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'" }
-	if runtime.GOOS == "windows" {
-		quote = func(path string) string { return `"` + path + `"` }
-	}
 	return quote(exe) + " -test.run=^TestV420ShellProcess$ -- " + quote(addressFile)
 }
 

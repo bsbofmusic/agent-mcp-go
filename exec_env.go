@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -55,14 +56,14 @@ const executionShutdownTimeout = 2 * time.Second
 
 type execution struct {
 	*exec.Cmd
-	executionPlatform
 }
 
 func executionCommand(ctx context.Context, name string, args ...string) *execution {
 	cmd := &execution{Cmd: exec.CommandContext(ctx, name, args...)}
 	// Bound os/exec's wait for output pipe holders after cancellation or exit.
 	cmd.WaitDelay = executionWaitDelay
-	cmd.configurePlatform()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = cmd.killGroup
 	return cmd
 }
 

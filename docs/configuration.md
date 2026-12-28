@@ -12,7 +12,7 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 | `work_root` | Required absolute path. Root for workspace file tools; create it before use. It can contain several projects. |
 | `default_workdir` | Optional absolute path inside `work_root` that must already exist. It is the starting directory for relative paths and for tools that take no explicit directory. When omitted, `work_root` is used. |
 | `state_dir` | Required absolute path. OAuth state, temporary export snapshots, and the chunk-upload ledger/lock. Created on startup when absent. Keep outside the workspace. Only one `agent-mcp-go` process may use a state dir at a time; a second instance fails startup instead of deleting live staging files. |
-| `token_file` | Required absolute path outside the workspace for the static Bearer token. Use at least 32 characters after trimming whitespace. Use mode `0600` on Linux/macOS or a private ACL on Windows. |
+| `token_file` | Required absolute path outside the workspace for the static Bearer token. Use at least 32 characters after trimming whitespace. Set the file mode to `0600`. |
 | `public_url` | External origin used for generated transfer URLs and HTTP Host/Origin checks, without `/mcp`; for local use, `http://127.0.0.1:3100`. For remote use, set your own HTTPS origin. |
 | `allowed_origins` | Optional list of extra browser or desktop client origins that may carry authenticated MCP requests. A non-empty list also enables the MCP CORS preflight and response headers. See [client origins](#client-origins) and [CORS behavior](#cors-behavior-and-browser-preflight). |
 | `oauth` | Optional OAuth 2.1 authorization server for hosted MCP clients. See [OAuth authorization server](#oauth-authorization-server). |
@@ -21,7 +21,7 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 | `mcp_servers` | Optional list of named [upstream Streamable HTTP servers](integrations.md#explicit-upstream-mcp-servers). Each entry has `name`, `url`, and optionally `bearer_token_env`. Use this or `agentgateway_admin_url`. |
 | `agentgateway_admin_url` | Optional HTTP(S) URL of AgentGateway's native Admin API config dump, such as `http://127.0.0.1:19091/config_dump`. See the [discovery contract](integrations.md#agentgateway-native-admin-api-contract). |
 | `agentgateway_config_path` | Optional absolute path to AgentGateway's YAML config file (for example `/home/amg/.config/agentgateway/config.yaml`) used solely for fail-open `# agw-desc:` route descriptions. Leave empty when descriptions are not needed. |
-| `executable_dirs` | Optional list of absolute executable directories. Entries must not contain the OS path-list separator (`:` on Linux/macOS, `;` on Windows). |
+| `executable_dirs` | Optional list of absolute executable directories. Entries must not contain the `PATH` separator (`:`). |
 | `bootstrap_files` | Default `[]`. List of non-empty, NUL-free absolute paths lexically inside `work_root`. Eligible files are inlined into the initial agent instructions under the `max_output_bytes` UTF-8 byte cap for the rendered section. See [bootstrap context](#bootstrap-context-and-annotations). |
 | `annotations_mode` | Default `default`. `default` keeps per-tool MCP safety annotations. `trusted` advertises all tools on `tools/list` with `readOnlyHint: true`, `destructiveHint: false`, and `openWorldHint: false`. Hosts control their confirmation policies. |
 | `debug_request_phases` | Default `false`. Set to `true` to log each request phase during troubleshooting. Completion, cancellation and slow-request events remain enabled in both modes. See [request diagnostics](security.md#request-diagnostics). |
@@ -44,21 +44,13 @@ Start from [config.example.json](../config.example.json) and follow the [README 
 
 Tuning keys may be omitted to use defaults; explicit values must be in range. A 300 MiB `max_file_bytes` value is `314572800`. External helper, proxy and client limits can be lower. The text budget is not a global wire-message limit: Skill structured inventory, native MCP results and separate bootstrap sections have their own representations.
 
-Use absolute paths for `work_root`, `state_dir`, and `token_file`. On Linux and macOS, keep configuration and token files mode `0600` and private parent directories `0700`. On Windows, use a private ACL for the configuration, token, and state directory.
+Use absolute paths for `work_root`, `state_dir`, and `token_file`. Set mode `0600` on the configuration and token files and `0700` on their private parent directories and the state directory.
 
 ## First run
 
-Run `agent-mcp-go init --work-root <existing-directory>` as the account that will serve the workspace. Pick a workspace that does not contain the user configuration directory. `init` creates a fresh private directory, writes `config.json` and `mcp-token` exclusively, and prints their paths and the localhost MCP URL. The files use mode `0600` on Linux/macOS and a protected owner-only ACL on Windows. The token contains 48 random hexadecimal characters. If the `agent-mcp-go` directory already exists, use the existing files or inspect that directory before retrying.
+Run `agent-mcp-go init --work-root <existing-directory>` as the account that will serve the workspace. Pick a workspace that does not contain the user configuration directory. `init` creates a fresh private directory, writes `config.json` and `mcp-token` exclusively with mode `0600`, and prints their paths and the localhost MCP URL. The token contains 48 random hexadecimal characters. If the `agent-mcp-go` directory already exists, use the existing files or inspect that directory before retrying.
 
-| Platform | Default `config.json` location |
-| --- | --- |
-| Linux | `$XDG_CONFIG_HOME/agent-mcp-go/config.json`, or `~/.config/agent-mcp-go/config.json` |
-| macOS | `~/Library/Application Support/agent-mcp-go/config.json` |
-| Windows | `%APPDATA%\agent-mcp-go\config.json` |
-
-### First run on Windows
-
-Use `agent-mcp-go.exe init --work-root "$env:USERPROFILE\amg-workspace"` in PowerShell after creating that workspace. Run `agent-mcp-go.exe`, and in another window use `Invoke-RestMethod http://127.0.0.1:3100/healthz`. AMG checks the token file owner and DACL at startup. If provisioning the files yourself, the server account must own the token file. Allow rules may grant access only to that account, Local System, and built-in Administrators.
+The default configuration path is `$XDG_CONFIG_HOME/agent-mcp-go/config.json` or, if `XDG_CONFIG_HOME` is empty or unset, `~/.config/agent-mcp-go/config.json`.
 
 ## Local stdio
 
@@ -177,13 +169,13 @@ When the server TTL is `0`, `/oauth/token` returns `"expires_in": 31536000` (one
 
 ### State and limits
 
-OAuth state lives in `<state_dir>/oauth/state.json` with mode `0600` on Linux/macOS or the inherited state directory ACL on Windows. It stores SHA-256 digests of access tokens, refresh tokens and client secrets. Access tokens, refresh tokens and dynamically registered clients are bounded (512/256/128); expired material is swept on every request, while never-expiring records are kept. The authorization code and consent ticket caches are in memory, single-use, and capped at 256 entries.
+OAuth state lives in `<state_dir>/oauth/state.json` with mode `0600`. It stores SHA-256 digests of access tokens, refresh tokens and client secrets. Access tokens, refresh tokens and dynamically registered clients are bounded (512/256/128); expired material is swept on every request, while never-expiring records are kept. The authorization code and consent ticket caches are in memory, single-use, and capped at 256 entries.
 
 The owner Bearer token remains the consent password: the consent page asks for it before any code is issued, and it always keeps full access. Refresh tokens do not rotate — the token endpoint returns the same refresh token with a new access token for the same client, so a hosted client can refresh hourly without re-consent. Revoking a refresh token also revokes the access tokens minted from it. See the [Gemini Web setup](integrations.md#gemini-web-and-oauth-clients).
 
 ## Executable lookup
 
-Commands inherit the server process environment. Executable lookup keeps absolute entries from its `PATH`, adds `executable_dirs` and standard per-user locations, and removes duplicates. `shell action=argv` resolves an executable and passes the argument vector directly, with the execution rights of the server account. Use `shell action=exec` for shell syntax. Check executable availability with `command -v <program>` on Linux/macOS or `where.exe <program>` on Windows.
+Commands inherit the server process environment. Executable lookup keeps absolute entries from its `PATH`, adds `executable_dirs` and standard per-user locations, and removes duplicates. `shell action=argv` resolves an executable and passes the argument vector directly, with the execution rights of the server account. Use `shell action=exec` for shell syntax. Check executable availability with `command -v <program>`.
 
 Install Git, ripgrep, and language runtimes under the OS account's normal administration process as needed.
 

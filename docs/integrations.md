@@ -15,7 +15,7 @@ The default discovery workflow loads a selected module on demand. Local clients 
 
 ## Local stdio clients
 
-Use stdio when the client should start AMG on the same machine as the workspace. Set the command to the absolute binary path and pass the existing workspace as a separate argument. For clients with an `mcpServers` JSON configuration, such as Claude Code and Cursor, use this shape:
+Use stdio when the client should start AMG on the Linux host that holds the workspace. Set the command to the absolute binary path and pass the existing workspace as a separate argument. For clients with an `mcpServers` JSON configuration, such as Claude Code and Cursor, use this shape:
 
 ```json
 {
@@ -28,7 +28,7 @@ Use stdio when the client should start AMG on the same machine as the workspace.
 }
 ```
 
-Each client has its own process and Shell sessions. stdin/stdout carry MCP, and stderr carries logs. The local tools include `brief`, `shell`, `read_file`, `edit_file`, `find`, and `search`. Use HTTP for configured Skill roots, upstream servers, transfers, and persistent settings. On Windows, give the `.exe` path and escape backslashes in JSON.
+Each client has its own process and Shell sessions. stdin/stdout carry MCP, and stderr carries logs. The local tools include `brief`, `shell`, `read_file`, `edit_file`, `find`, and `search`. Use HTTP for configured Skill roots, upstream servers, transfers, and persistent settings.
 
 ## HTTP clients and ingress
 

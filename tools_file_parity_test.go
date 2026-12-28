@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -280,7 +279,7 @@ func TestOrphanExportCleanupStaysUnderStateRoot(t *testing.T) {
 }
 
 func TestOrphanExportCleanupWithoutSearchPermission(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("requires an unprivileged POSIX user")
 	}
 	cfg := baseTestConfig(t, t.TempDir(), "")
@@ -336,9 +335,6 @@ func TestOrphanExportCleanupFIFO(t *testing.T) {
 }
 
 func TestConcurrentExportCacheLimit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("large sparse fixture requires Unix truncate semantics")
-	}
 	a, _ := boundaryApp(t)
 	c := a.config.Get()
 	const size = 8 << 20

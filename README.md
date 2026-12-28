@@ -5,7 +5,7 @@
     <a href="https://github.com/bsbofmusic/agent-mcp-go/releases/latest"><img src="https://img.shields.io/github/v/release/bsbofmusic/agent-mcp-go?style=flat-square&color=00ADD8&label=release" alt="Latest Release"></a>
     <a href="https://github.com/bsbofmusic/agent-mcp-go/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bsbofmusic/agent-mcp-go/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
     <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/bsbofmusic/agent-mcp-go?style=flat-square&color=0F172A" alt="Go Version"></a>
-    <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-1E293B?style=flat-square" alt="Platforms">
+    <img src="https://img.shields.io/badge/Linux-amd64%20%C2%B7%20arm64-1E293B?style=flat-square" alt="Linux amd64 and arm64">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg?style=flat-square" alt="MIT + NO CLAUDE License (MITNC-1.0)"></a>
   </p>
   <p>
@@ -31,20 +31,7 @@
 > [!TIP]
 > Requires AMG **v4.2.0+** for `init` and `--stdio`. Install `ripgrep` for `search`/`find` tree & glob and `git` for Git commands. AMG starts cleanly without either and logs one startup warning if `rg` is missing.
 
-### 1. Install
-
-**macOS (Homebrew)** or **Windows (Scoop)** (both install `git` and `ripgrep` automatically):
-
-```sh
-brew tap bsbofmusic/agent-mcp-go https://github.com/bsbofmusic/agent-mcp-go && brew install bsbofmusic/agent-mcp-go/agent-mcp-go
-```
-
-```powershell
-scoop install https://github.com/bsbofmusic/agent-mcp-go/releases/latest/download/agent-mcp-go.json
-```
-
-<details>
-<summary><strong>Linux (verified release tarball, amd64 &amp; arm64)</strong></summary>
+### 1. Install on Linux (amd64 or arm64)
 
 ```sh
 set -eu
@@ -64,10 +51,6 @@ awk -v name="$archive" '$2 == name' checksums.txt | sha256sum -c -
 tar -xzf "$archive"
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
-
-Prebuilt `darwin-*.tar.gz` and `windows-*.zip` archives are also on the [latest release page](https://github.com/bsbofmusic/agent-mcp-go/releases/latest).
-
-</details>
 
 ### 2. Run over HTTP or Local Stdio
 
@@ -115,7 +98,7 @@ These historical results were [first published](https://github.com/bsbofmusic/ag
 | 16-worker concurrency storm (320 mixed calls) | **0.19s total · P50 7.8 ms · P99 20.7 ms** | 320/320 succeeded over `/mcp/stateless` |
 | Resident memory & FDs after full stress suite | **13.8 MB → 21.0 MB RSS · 8 → 8 FDs** | Zero descriptor or goroutine leak |
 | 6.4 MB `ripgrep` match flood | **45.1 ms** (bounded to 1 MiB cap) | Prevents context blowup & OOM |
-| 10 MB Shell stdout flood & process-tree stop | **58.6 ms** · **0 orphan processes** | Full process-group / Job Object kill |
+| 10 MB Shell stdout flood & process-tree stop | **58.6 ms** · **0 orphan processes** | Linux process-group termination |
 | Malicious FIFO (`mkfifo`) read guard | **0.6 ms** clean rejection | Non-blocking open prevents server hang |
 | 32 MiB chunked `PATCH` upload (16 MiB chunks) | **100% SHA-256 match** | `409` no-clobber + SSRF import guard |
 
@@ -123,7 +106,7 @@ These historical results were [first published](https://github.com/bsbofmusic/ag
 
 | Capability | **AMG** | SSH / Shell Wrappers | Docker / K8s MCP Stacks | Raw Local Stdio Scripts |
 | --- | :---: | :---: | :---: | :---: |
-| Single static binary (`Linux` / `macOS` / `Windows`) | Yes | Partial | No | No (Node / Python runtime) |
+| Single static Linux binary | Yes | Partial | No | No (Node / Python runtime) |
 | Kernel-enforced `os.OpenRoot` file confinement | Yes | No | Container-only | Usually ad-hoc path checks |
 | Hosted Web OAuth 2.1 (PKCE + DCR, zero-config) | Yes | No | External IdP required | No |
 | 300 MiB+ resumable chunked transfer + SHA-256 | Yes | No | Rare | No |
@@ -168,11 +151,9 @@ AMG runs completely standalone. Add shared Skills, external MCP servers, or pers
 
 ## Platform Support
 
-| Tier | Targets | Platform Behavior |
-| --- | --- | --- |
-| **1 · Linux** | `amd64`, `arm64` | Full regression suite: `os.OpenRoot`, `/proc/self/fd` descriptor-bound `rg`, POSIX process groups, `flock`, `O_NONBLOCK` FIFO guard, example `systemd` unit |
-| **2 · macOS** | `amd64`, `arm64` | Native CI smoke tests: POSIX shell, process groups, `flock`, non-blocking opens, Darwin stat-based Skills cache |
-| **2 · Windows** | `amd64`, `arm64` | Native CI smoke tests on NTFS: `cmd.exe` or direct `argv`, Job Objects process trees, overlapped stdin pipes, `LockFileEx`, token ACL checks |
+The AMG server supports only Linux `amd64` and `arm64`. [CI](.github/workflows/ci.yml) runs the full regression suite natively on both architectures. For persistent operation, see the [example systemd user service](docs/configuration.md#optional-user-service).
+
+AMG uses `os.OpenRoot` for workspace access and `/proc/self/fd` to bind `rg` to open files and directories. It manages shell commands with POSIX process groups, uses `flock` for locking, and opens FIFOs with `O_NONBLOCK` to avoid blocking.
 
 ## AI-Native Bundled Skill
 
@@ -206,7 +187,7 @@ Prioritized upgrade checklist for keeping AMG a single-binary, zero-bloat core w
 | **3 · Watchlist** | **Events extension** ([SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)) | Finalized Nov 2026 for async build, test and file-change subscriptions. Adoption awaits Go SDK and host support. |
 | **4 · Explicitly Skipped** | Deprecated **Roots / Sampling / Logging** (SEP-2577); UI-centric **MCP Apps** (SEP-1865); **custom batch file DSLs**; **mandatory AgentGateway dependency** | Keep AMG lean: clients already parallelize `tools/call` (or use `shell` for bulk edits), and AgentGateway remains an optional outer multi-server gateway rather than a required runtime base. |
 
-**Long-term core:** Authenticated host workspace execution (`os.OpenRoot` confinement, bounded `ripgrep`, cross-platform process lifecycles, safe staging & commits, and hot-tunable settings).
+**Long-term core:** Authenticated host workspace execution (`os.OpenRoot` confinement, bounded `ripgrep`, POSIX process groups, safe staging & commits, and hot-tunable settings).
 
 <details>
 <summary><strong>Public Go Modules &amp; Native Platform Capabilities (go.mod is the version truth)</strong></summary>
@@ -216,14 +197,14 @@ Prioritized upgrade checklist for keeping AMG a single-binary, zero-bloat core w
 | MCP protocol & transports | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server, `IOTransport` for stdio, Streamable HTTP, `auth.RequireBearerToken`, OAuth metadata |
 | Tool JSON Schema | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | Deriving and validating tool schemas from Go structs |
 | YAML frontmatter | [`go.yaml.in/yaml/v3`](https://github.com/yaml/go-yaml) | Parsing `SKILL.md` frontmatter |
-| Rate limiting & Windows APIs | `golang.org/x/time/rate`, `golang.org/x/sys/windows` | OAuth rate limits; Job Objects, `LockFileEx`, stdin pipes, token ACLs |
+| Rate limiting | `golang.org/x/time/rate` | Token bucket rate limits for OAuth |
 | Native host capabilities | Go `os.Root`, `os/exec`, `log/slog`, native `git` & `ripgrep` | Sandboxing, process execution, structured logging, Git, and file search |
 
 </details>
 
 ## Build from Source
 
-Build with **Go 1.26+**. The full test suite runs on Linux and needs `git` and `rg` (ripgrep) on `PATH`. On macOS and Windows, use the native smoke tests in [CI](.github/workflows/ci.yml).
+Build on Linux with **Go 1.26+**. The full test suite needs `git` and `rg` (ripgrep) on `PATH`.
 
 ```sh
 CGO_ENABLED=0 go test -count=1 ./...  # Linux full suite
