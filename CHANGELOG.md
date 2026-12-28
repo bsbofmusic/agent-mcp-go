@@ -4,7 +4,7 @@
 
 - **Server platform change.** AMG now ships for Linux amd64 and arm64 only. Windows and macOS server builds, the Homebrew formula and the Scoop manifest end with [v4.4.3](https://github.com/bsbofmusic/agent-mcp-go/releases/tag/v4.4.3). Remote MCP clients on any OS can keep connecting to a Linux server over HTTP.
 - **Upgrading on Linux.** Keep your existing configuration, token and state directory. Finish active Shell commands and transfers before restarting the service. The 10 HTTP tools and 6 stdio tools keep their names and schemas.
-- Tool handlers return native MCP Go SDK content, removing a JSON round trip. Failed commands retain structured results. Shell receipts now show the actual timeout reason even when the command prints a line beginning with `context=`.
+- Tool handlers return native MCP Go SDK content, removing a JSON round trip. Failed commands retain structured results. When a command times out, its Shell receipt now preserves the termination status even if the command printed a line beginning with `context=`.
 - Skills discovery reuses the open directory for cache checks and catalogue reads. This removes a redundant scan and keeps cache entries tied to the correct directory if a Skills root is renamed or replaced.
 
 ## 4.4.3
