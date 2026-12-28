@@ -132,14 +132,17 @@ func TestCodexFreeCommandErrorsAndCtrlCOverMCP(t *testing.T) {
 	var info struct {
 		SessionID int64 `json:"session_id"`
 	}
-	if err := json.Unmarshal([]byte(toolText(ongoing)), &info); err != nil || info.SessionID == 0 {
-		t.Fatalf("missing session handle in %s: %v", toolText(ongoing), err)
+	if err := json.Unmarshal([]byte(mustContractJSON(t, ongoing.StructuredContent)), &info); err != nil || info.SessionID == 0 {
+		t.Fatalf("missing structured session handle: %v %+v", err, ongoing.StructuredContent)
+	}
+	if !strings.Contains(toolText(ongoing), fmt.Sprintf("[running session_id=%d;", info.SessionID)) {
+		t.Fatalf("text and structured session handles disagree: %s", toolText(ongoing))
 	}
 	stop, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "shell", Arguments: map[string]any{"action": "stdin", "session_id": info.SessionID, "chars": "\u0003", "yield_time_ms": 1000},
 	})
-	if err != nil || !containsAll(toolText(stop), "finished") {
-		t.Fatalf("Ctrl-C failed to stop process group: %v %s", err, toolText(stop))
+	if err != nil || contractJSON(t, stop.StructuredContent)["finished"] != true || strings.Contains(toolText(stop), "[running session_id=") {
+		t.Fatalf("Ctrl-C failed to stop process group: %v %+v", err, stop)
 	}
 }
 

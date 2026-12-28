@@ -5,7 +5,7 @@
     <a href="https://github.com/bsbofmusic/agent-mcp-go/releases/latest"><img src="https://img.shields.io/github/v/release/bsbofmusic/agent-mcp-go?style=flat-square&color=00ADD8&label=release" alt="最新发布"></a>
     <a href="https://github.com/bsbofmusic/agent-mcp-go/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bsbofmusic/agent-mcp-go/ci.yml?branch=main&style=flat-square&label=CI" alt="CI 状态"></a>
     <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/bsbofmusic/agent-mcp-go?style=flat-square&color=0F172A" alt="Go 版本"></a>
-    <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-1E293B?style=flat-square" alt="支持平台">
+    <img src="https://img.shields.io/badge/Linux-amd64%20%C2%B7%20arm64-1E293B?style=flat-square" alt="Linux amd64 和 arm64">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg?style=flat-square" alt="MIT + NO CLAUDE 许可证 (MITNC-1.0)"></a>
   </p>
   <p>
@@ -31,20 +31,7 @@
 > [!TIP]
 > `init` 与 `--stdio` 需 **v4.2.0+**。安装 `ripgrep` 以启用 `search`/`find`（tree/glob），安装 `git` 以执行 Git 命令；缺少时 AMG 仍可正常启动，仅在启动时输出一次告警并在实际检索时按需提示。
 
-### 1. 安装
-
-**macOS（Homebrew）** 或 **Windows（Scoop）**（均会自动安装 `git` 与 `ripgrep`）：
-
-```sh
-brew tap bsbofmusic/agent-mcp-go https://github.com/bsbofmusic/agent-mcp-go && brew install bsbofmusic/agent-mcp-go/agent-mcp-go
-```
-
-```powershell
-scoop install https://github.com/bsbofmusic/agent-mcp-go/releases/latest/download/agent-mcp-go.json
-```
-
-<details>
-<summary><strong>Linux（官方校验压缩包，支持 amd64 与 arm64）</strong></summary>
+### 1. 在 Linux 上安装（amd64 或 arm64）
 
 ```sh
 set -eu
@@ -64,10 +51,6 @@ awk -v name="$archive" '$2 == name' checksums.txt | sha256sum -c -
 tar -xzf "$archive"
 install -Dm755 agent-mcp-go "$HOME/.local/bin/agent-mcp-go"
 ```
-
-macOS 与 Windows 预编译压缩包同样发布在 [最新发行页](https://github.com/bsbofmusic/agent-mcp-go/releases/latest)。
-
-</details>
 
 ### 2. 启动 HTTP 或本地 Stdio
 
@@ -115,7 +98,7 @@ curl -fsSI http://127.0.0.1:3100/healthz             # 查看服务状态与 X-A
 | 16 并发 320 次混合风暴 | **总耗时 0.19s · P50 7.8 ms · P99 20.7 ms** | `/mcp/stateless` 320/320 全过 |
 | 全量压测前后内存与句柄 | **RSS 13.8 MB → 21.0 MB · FD 8 → 8** | 零句柄与协程泄漏 |
 | 6.4 MB `ripgrep` 命中洪水 | **45.1 ms**（自动截断在 1 MiB 上限内） | 防止上下文撑爆与 OOM |
-| 10 MB Shell 输出洪水与强杀 | **58.6 ms** · **0 孤儿进程** | 进程组 / Job Object 整树回收 |
+| 10 MB Shell 输出洪水与强杀 | **58.6 ms** · **0 孤儿进程** | 终止 Linux 进程组 |
 | 恶意 `mkfifo` 管道读取拦截 | **0.6 ms** 拒绝返回 | 非阻塞打开，彻底杜绝服务端挂死 |
 | 32 MiB 分片 `PATCH` 续传 | **SHA-256 100% 一致** | 含 `409` 防覆盖与 SSRF 拦截 |
 
@@ -123,7 +106,7 @@ curl -fsSI http://127.0.0.1:3100/healthz             # 查看服务状态与 X-A
 
 | 能力维度 | **AMG** | 手写 SSH / Shell 包装 | 重型 Docker / K8s MCP 平台 | 本地 Stdio 脚本 |
 | --- | :---: | :---: | :---: | :---: |
-| 单静态二进制（`Linux` / `macOS` / `Windows`） | 支持 | 部分 | 不支持 | 不支持（需 Node / Python） |
+| 单个静态链接的 Linux 可执行文件 | 支持 | 部分 | 不支持 | 不支持（需 Node / Python） |
 | 内核级 `os.OpenRoot` 文件沙箱防逃逸 | 支持 | 不支持 | 仅靠容器隔离 | 多为手写路径拼接 |
 | 云端 Web 免配置 OAuth 2.1（PKCE + DCR） | 支持 | 不支持 | 需额外部署 IdP | 不支持 |
 | 300 MiB+ 分片断点续传 + SHA-256 校验 | 支持 | 不支持 | 少见 | 不支持 |
@@ -166,13 +149,11 @@ AMG 可完全独立运行；需要共享 Skills、外部 MCP 服务或长期记�
 | **外部 MCP 工具** | [`mcp_servers`](docs/integrations.md#explicit-upstream-mcp-servers) 或 [`agentgateway_admin_url`](docs/integrations.md#agentgateway-native-admin-api-contract) | 直连 Streamable HTTP 服务或 [AgentGateway](https://github.com/agentgateway/agentgateway) |
 | **长期记忆** | `work_root` 内的 [磁盘归档](docs/integrations.md#task-continuity-and-memory) | [IWE](https://github.com/iwe-org/iwe)（Markdown 知识图谱） · [Obsidian](https://obsidian.md/) |
 
-## 平台支持分级
+## 平台支持
 
-| 分级 | 架构目标 | 平台机制 |
-| --- | --- | --- |
-| **1 · Linux** | `amd64`、`arm64` | 全量回归测试：`os.OpenRoot`、`/proc/self/fd` 描述符绑定 `rg`、POSIX 进程组、`flock`、`O_NONBLOCK` 管道防护与 `systemd` 示例 |
-| **2 · macOS** | `amd64`、`arm64` | 原生 CI 冒烟测试：POSIX Shell、进程组、`flock`、非阻塞打开、Darwin 时间戳 Skills 缓存 |
-| **2 · Windows** | `amd64`、`arm64` | NTFS 原生 CI 冒烟测试：`cmd.exe` 或 `argv` 直调、Job Objects 进程树、重叠 I/O stdin 管道、`LockFileEx`、令牌 ACL 校验 |
+AMG 服务端仅支持 Linux `amd64` 和 `arm64`。[CI](.github/workflows/ci.yml) 在两种架构的原生环境中运行全套回归测试。需要常驻运行时，可参考 [systemd 用户服务示例](docs/configuration.md#optional-user-service)。
+
+AMG 用 `os.OpenRoot` 限定工作区访问范围，通过 `/proc/self/fd` 让 `rg` 搜索已打开的文件和目录。Shell 命令由 POSIX 进程组管理，文件加锁使用 `flock`，打开命名管道时使用 `O_NONBLOCK` 避免阻塞。
 
 ## 内置 AI Agent Skill
 
@@ -206,7 +187,7 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 | **3 · 持续观望** | **Events 扩展**（[SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)） | 2026 年 11 月定稿，用于订阅构建、测试完成或文件变更等异步事件。待 Go SDK 与宿主支持后再接入。 |
 | **4 · 明确不做** | 已废弃的 **Roots / Sampling / Logging**（SEP-2577）、偏前端卡片的 **MCP Apps**（SEP-1865）、**自研批量文件 DSL**、**强绑定 AgentGateway 为必选底座** | 守住小钢炮边界：多文件操作靠客户端并行 `tools/call` 或 `shell`；AgentGateway 保持为可选的多服聚合外挂网关，不破坏单二进制独立运行。 |
 
-**长期不退役的 AMG 内核：** 带鉴权的宿主机工作区执行（`os.OpenRoot` 文件边界、有界 `ripgrep` 检索、跨平台进程生命周期、安全暂存提交与免重启热调参）。
+**长期不退役的 AMG 内核：** 带鉴权的宿主机工作区执行（`os.OpenRoot` 文件边界、有界 `ripgrep` 检索、POSIX 进程组管理、安全暂存提交与免重启热调参）。
 
 <details>
 <summary><strong>公版 Go 模块与原生平台能力清单（版本号以 go.mod 为唯一真值）</strong></summary>
@@ -216,14 +197,14 @@ AMG 坚持能用上游公版就不留自研代码。下表 6 项适配层在对�
 | MCP 协议与传输 | [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) | Server、用于 stdio 的 `IOTransport`、Streamable HTTP、`auth.RequireBearerToken`、OAuth 元数据 |
 | 工具契约 Schema | [`google/jsonschema-go`](https://github.com/google/jsonschema-go) | 从 Go 结构体派生并校验工具输入输出 Schema |
 | YAML 解析 | [`go.yaml.in/yaml/v3`](https://github.com/yaml/go-yaml) | 解析 `SKILL.md` frontmatter |
-| 限流与 Windows 系统调用 | `golang.org/x/time/rate`、`golang.org/x/sys/windows` | OAuth 令牌桶限流；Job Objects、`LockFileEx`、stdin 管道与 ACL 校验 |
+| 限流 | `golang.org/x/time/rate` | OAuth 令牌桶限流 |
 | 宿主机原生能力 | Go `os.Root`、`os/exec`、`log/slog`、原生 `git` 与 `ripgrep` | 文件沙箱、进程执行、结构化日志、Git 协作与代码检索 |
 
 </details>
 
 ## 从源码构建
 
-构建需要 **Go 1.26+**。Linux 全量测试需要 `PATH` 中有 `git` 和 `rg`（ripgrep）。macOS 和 Windows 请运行 [CI](.github/workflows/ci.yml) 中的原生冒烟测试。
+在 Linux 上使用 **Go 1.26+** 构建。运行全套测试需要 `PATH` 中有 `git` 和 `rg`（ripgrep）。
 
 ```sh
 CGO_ENABLED=0 go test -count=1 ./...  # Linux 全量测试

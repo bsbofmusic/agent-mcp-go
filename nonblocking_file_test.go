@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -51,9 +50,6 @@ func TestNonblockingRootRegularFile(t *testing.T) {
 }
 
 func TestNonblockingRootRegularFileRejectsFIFOReplacement(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows local filesystems do not have POSIX FIFOs")
-	}
 	for _, writer := range []string{"absent", "connected"} {
 		t.Run(writer, func(t *testing.T) {
 			// Bound a regression to the blocking open in a child. On timeout,

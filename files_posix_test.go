@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux
 
 package main
 
@@ -11,5 +11,3 @@ func makeTestFIFO(t *testing.T, path string) error {
 	t.Helper()
 	return syscall.Mkfifo(path, 0600)
 }
-
-func setPrivateTestTokenACL(*testing.T, string) {}

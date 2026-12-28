@@ -35,7 +35,7 @@
     <text x="710" y="141" font-size="13" fill="#526278">Standard MCP · Streamable HTTP &amp; Stdio · OAuth 2.1</text>
     <rect x="40" y="156" width="920" height="112" rx="15" fill="#142a43"/>
     <text x="500" y="187" font-size="28" font-weight="700" fill="#ffffff">AMG · Agent MCP Go</text>
-    <text x="500" y="211" font-size="15" fill="#c7d9ec">Standalone Linux · macOS · Windows workspace · Official Go MCP SDK</text>
+    <text x="500" y="211" font-size="15" fill="#c7d9ec">Standalone Linux workspace (amd64 / arm64) · Official Go MCP SDK</text>
     <text x="500" y="235" font-size="17" font-weight="600" fill="#ffffff">Files · Shell · Git · Transfers · Task handover</text>
     <text x="500" y="255" font-size="12" fill="#c7d9ec">Ready to use · Dynamic discovery · No required shared modules</text>
     <path d="M500 268V286 M184 286H816 M184 286V315 M500 286V315 M816 286V315" fill="none" stroke="#9aa9bb" stroke-width="1.6" stroke-dasharray="4 4"/>

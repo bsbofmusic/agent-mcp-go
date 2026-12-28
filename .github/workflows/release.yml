@@ -30,7 +30,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: go vet ./...
       - run: go test -count=1 -timeout=4m ./...
-      - name: Build and package all six release targets
+      - name: Build and package Linux release archives
         run: python3 scripts/package-release.py "$GITHUB_REF_NAME" --output-dir "$RUNNER_TEMP/amg-release"
       - name: Publish release
         env:

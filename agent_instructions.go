@@ -392,13 +392,9 @@ func publishSkillsNotice(out *strings.Builder, remaining *int) {
 
 // writeInstructionsPreamble writes the live environment section.
 func writeInstructionsPreamble(out *strings.Builder, cfg Config) {
-	lookup := "command -v <name>"
-	if runtime.GOOS == "windows" {
-		lookup = "where.exe <name>"
-	}
 	fmt.Fprintf(out, "## Environment\n\n- Platform: %s/%s\n- Work root: %s\n- Default working directory: %s\n- Shell: %s (%s)\n- Commands run with the OS permissions of the account running this server.\n",
 		runtime.GOOS, runtime.GOARCH, cfg.WorkRoot, cfg.defaultWorkdir(), defaultExecShell(), executionShellLanguage)
-	fmt.Fprintf(out, "- Executable search path: %s\n- Use %s in the server's Shell to check executable availability.\n", executionPath(cfg), lookup)
+	fmt.Fprintf(out, "- Executable search path: %s\n- Use command -v <name> in the server's Shell to check executable availability.\n", executionPath(cfg))
 }
 
 // writeProjectInstructionsAt appends the selected project rules for directory. When

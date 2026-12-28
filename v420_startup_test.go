@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -40,10 +39,7 @@ func v420Command(t *testing.T, ctx context.Context, args ...string) *exec.Cmd {
 
 func v420CleanHome(t *testing.T, cmd *exec.Cmd, home string) string {
 	t.Helper()
-	cmd.Env = append(cmd.Env, "HOME="+home, "USERPROFILE="+home, "XDG_CONFIG_HOME="+home, "APPDATA="+home)
-	if runtime.GOOS == "darwin" {
-		home = filepath.Join(home, "Library", "Application Support")
-	}
+	cmd.Env = append(cmd.Env, "HOME="+home, "XDG_CONFIG_HOME="+home)
 	return filepath.Join(home, "agent-mcp-go", "config.json")
 }
 
@@ -55,14 +51,11 @@ func TestTier2V420InitCreatesPrivateConfigOnce(t *testing.T) {
 	initCommand := func() (*exec.Cmd, string) {
 		cmd := v420Command(t, ctx, "init", "--work-root", workspace)
 		path := v420CleanHome(t, cmd, home)
-		if runtime.GOOS != "windows" {
-			// Even an inherited umask that masks owner reads must leave a usable config.
-			child := exec.CommandContext(ctx, "/bin/sh", "-c", `umask 0400; exec "$@"`, "init-fixture")
-			child.Args = append(child.Args, cmd.Args...)
-			child.Env = cmd.Env
-			cmd = child
-		}
-		return cmd, path
+		// Even an inherited umask that masks owner reads must leave a usable config.
+		child := exec.CommandContext(ctx, "/bin/sh", "-c", `umask 0400; exec "$@"`, "init-fixture")
+		child.Args = append(child.Args, cmd.Args...)
+		child.Env = cmd.Env
+		return child, path
 	}
 	cmd, path := initCommand()
 	out, err := cmd.CombinedOutput()
@@ -90,18 +83,16 @@ func TestTier2V420InitCreatesPrivateConfigOnce(t *testing.T) {
 	if _, err := readPrivateTokenFile(path); err != nil {
 		t.Fatalf("config did not have owner-only protection: %v", err)
 	}
-	if runtime.GOOS != "windows" {
-		for p := filepath.Dir(path); p != parent; p = filepath.Dir(p) {
-			st, err := os.Stat(p)
-			if err != nil || st.Mode().Perm() != 0700 {
-				t.Fatalf("init directory %s must have mode 0700: %v, %v", p, st, err)
-			}
+	for p := filepath.Dir(path); p != parent; p = filepath.Dir(p) {
+		st, err := os.Stat(p)
+		if err != nil || st.Mode().Perm() != 0700 {
+			t.Fatalf("init directory %s must have mode 0700: %v, %v", p, st, err)
 		}
-		for _, p := range []string{path, cfg.TokenFile} {
-			st, err := os.Stat(p)
-			if err != nil || st.Mode().Perm() != 0600 {
-				t.Fatalf("init file mode must be 0600: %v, %v", st, err)
-			}
+	}
+	for _, p := range []string{path, cfg.TokenFile} {
+		st, err := os.Stat(p)
+		if err != nil || st.Mode().Perm() != 0600 {
+			t.Fatalf("init file mode must be 0600: %v, %v", st, err)
 		}
 	}
 	raw, err := os.ReadFile(path)
@@ -254,11 +245,7 @@ func TestTier2V420HTTPStartsWithoutRg(t *testing.T) {
 func TestTier2V420InstructionsUsePlatformShell(t *testing.T) {
 	app := &App{config: &ConfigStore{cfg: Config{WorkRoot: t.TempDir()}}}
 	text := app.buildInitializeInstructions()
-	if runtime.GOOS == "windows" {
-		if !strings.Contains(text, "cmd.exe") || strings.Contains(text, "POSIX") || strings.Contains(text, "command -v") {
-			t.Fatalf("Windows instructions advertise the wrong shell: %s", text)
-		}
-	} else if !strings.Contains(text, "POSIX shell") || !strings.Contains(text, "command -v") {
+	if !strings.Contains(text, "POSIX shell") || !strings.Contains(text, "command -v") {
 		t.Fatalf("POSIX instructions omit the platform shell or lookup: %s", text)
 	}
 }

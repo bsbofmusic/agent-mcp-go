@@ -269,7 +269,7 @@ func (a *App) registerShell(s *mcp.Server) {
 			if err != nil {
 				return nil, CommandOutput{}, fmt.Errorf("session_id=%d; command started, output retained; do not replay automatically: %w", session.ID, err)
 			}
-			return restoreErrorOutput(&mcp.CallToolResult{IsError: out.Finished && out.ExitCode != 0}, out), out, nil
+			return shellResult(out, out.Finished && out.ExitCode != 0)
 		case "argv":
 			if strings.TrimSpace(in.Command) == "" {
 				return nil, CommandOutput{}, errors.New("shell action=argv requires command")
@@ -292,7 +292,7 @@ func (a *App) registerShell(s *mcp.Server) {
 			if err != nil {
 				return nil, CommandOutput{}, err
 			}
-			return restoreErrorOutput(&mcp.CallToolResult{IsError: failed}, out), out, nil
+			return shellResult(out, failed)
 		case "stdin":
 			if in.SessionID == 0 {
 				return nil, CommandOutput{}, fmt.Errorf("shell action=%s requires session_id", action)
@@ -320,7 +320,7 @@ func (a *App) registerShell(s *mcp.Server) {
 			if err != nil {
 				return nil, CommandOutput{}, fmt.Errorf("session_id=%d; output retained, prior input may have been consumed; do not replay automatically: %w", session.ID, err)
 			}
-			return restoreErrorOutput(&mcp.CallToolResult{IsError: out.Finished && out.ExitCode != 0}, out), out, nil
+			return shellResult(out, out.Finished && out.ExitCode != 0)
 		case "stop":
 			if in.SessionID == 0 {
 				return nil, CommandOutput{}, fmt.Errorf("shell action=%s requires session_id", action)
@@ -333,16 +333,16 @@ func (a *App) registerShell(s *mcp.Server) {
 			finished := CommandOutput{Output: "termination requested", Finished: true}
 			select {
 			case <-session.done:
-				return nil, finished, nil
+				return shellResult(finished, false)
 			default:
 			}
 			select {
 			case <-session.done:
-				return nil, finished, nil
+				return shellResult(finished, false)
 			case <-time.After(500 * time.Millisecond):
 			case <-ctx.Done():
 			}
-			return nil, CommandOutput{Output: "termination requested (process still exiting)", SessionID: session.ID}, nil
+			return shellResult(CommandOutput{Output: "termination requested (process still exiting)", SessionID: session.ID}, false)
 		default:
 			return nil, CommandOutput{}, fmt.Errorf("shell action must be exec, stdin, stop or argv; got %q", action)
 		}
@@ -360,7 +360,7 @@ type ReadFileInput struct {
 }
 
 func (a *App) registerReadFile(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
+	addTextTool(s, &mcp.Tool{
 		Name: "read_file", Title: "Read",
 		Description: "Read numbered text or a native image by extension.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ReadFileInput) (*mcp.CallToolResult, TextOut, error) {
@@ -393,7 +393,7 @@ type EditFileInput struct {
 }
 
 func (a *App) registerEditFile(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
+	addTextTool(s, &mcp.Tool{
 		Name: "edit_file", Title: "Edit",
 		InputSchema: strictSchemaFor[EditFileInput](),
 		Description: "Atomic write, replace or batch on one file. Each old_text must match the original exactly once.",
@@ -459,7 +459,7 @@ type FindInput struct {
 }
 
 func (a *App) registerFind(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
+	addTextTool(s, &mcp.Tool{
 		Name: "find", Title: "Find",
 		Description: "List entries or show ignore-aware trees and globs. Glob must name dot segments.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FindInput) (*mcp.CallToolResult, TextOut, error) {
@@ -507,7 +507,7 @@ type SearchFileInput struct {
 }
 
 func (a *App) registerSearch(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
+	addTextTool(s, &mcp.Tool{
 		Name: "search", Title: "Search",
 		Description: "Regex over non-ignored text, including hidden paths. path:line:text or path-line-context.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in SearchFileInput) (*mcp.CallToolResult, TextOut, error) {
@@ -540,7 +540,7 @@ type SkillsInput struct {
 }
 
 func (a *App) registerSkills(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
+	addTextTool(s, &mcp.Tool{
 		Name: "skills", Title: "Skills",
 		Description: "List Skills or read a Skill or support file.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SkillsInput) (*mcp.CallToolResult, TextOut, error) {
@@ -550,14 +550,7 @@ func (a *App) registerSkills(s *mcp.Server) {
 				return nil, TextOut{}, errors.New("limit must be nonnegative")
 			}
 			v, err := a.listCanonicalSkillsPage(in.Search, in.Limit, in.Compact)
-			if err != nil {
-				return nil, TextOut{}, err
-			}
-			// The explicit text block is required: on a bare SDK server a nil
-			// result makes go-sdk serialize the whole TextOut into the text
-			// ("{"output":...}"), which the skills_models_test wire contract
-			// rejects. Keep it mirroring TextOut.output exactly.
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: v.Content}}}, TextOut{v.Content}, nil
+			return nil, TextOut{v.Content}, err
 		case "read":
 			if strings.TrimSpace(in.Name) == "" {
 				return nil, TextOut{}, errors.New("skills action=read requires name")
@@ -648,7 +641,7 @@ type BriefInput struct {
 }
 
 func (a *App) registerBrief(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
+	addTextTool(s, &mcp.Tool{
 		Name: "brief", Title: "Brief",
 		Description: "Read runtime context, config limits or time.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in BriefInput) (*mcp.CallToolResult, TextOut, error) {
@@ -742,7 +735,7 @@ func (a *App) registerFileTransfer(s *mcp.Server) {
 // ---- settings ------------------------------------------------------------
 
 func (a *App) registerSettings(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
+	addTextTool(s, &mcp.Tool{
 		Name: "settings", Title: "Settings",
 		Description: "Update supplied limits and preferences. Live ranges: sections=config.",
 		InputSchema: strictSchemaFor[SettingsInput](),

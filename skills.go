@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
@@ -188,16 +189,10 @@ func isSkillCandidate(ent os.DirEntry) bool {
 	return validSkillName(ent.Name()) && (ent.IsDir() || ent.Type()&os.ModeSymlink != 0)
 }
 
+// Use the same open root for the cache key and the catalog, even after a
+// directory rename. Links and uncertain metadata require a full refresh.
 func (s skillSource) statFingerprint() (string, bool) {
-	key, ok := readSkillStatFingerprint(s.root.Name(), s.entries)
-	if !ok {
-		return "", false
-	}
-	// The platform fingerprint collapses failed stats into "missing".
-	// Verify absence with the rooted lookup before trusting a cache hit,
-	// and bypass the fast path for links that must be resolved in the package.
-	var modes strings.Builder
-	modes.WriteString(key)
+	h := sha256.New()
 	for _, ent := range s.entries {
 		if !isSkillCandidate(ent) {
 			continue
@@ -206,13 +201,23 @@ func (s skillSource) statFingerprint() (string, bool) {
 		if err != nil || !info.IsDir() {
 			return "", false
 		}
-		fmt.Fprintf(&modes, ":%o", info.Mode())
+		fmt.Fprintf(h, "%q\x00%o\x00", ent.Name(), info.Mode())
 		manifest, err := s.root.Lstat(filepath.Join(ent.Name(), "SKILL.md"))
-		if !errors.Is(err, os.ErrNotExist) && (err != nil || !manifest.Mode().IsRegular()) {
+		if errors.Is(err, os.ErrNotExist) {
+			io.WriteString(h, "missing\n")
+			continue
+		}
+		if err != nil || !manifest.Mode().IsRegular() {
 			return "", false
 		}
+		st, ok := manifest.Sys().(*syscall.Stat_t)
+		if !ok {
+			return "", false
+		}
+		// ctime catches same-size edits even when a writer restores mtime.
+		fmt.Fprintf(h, "%d\x00%d\x00%d\x00%d\x00%d\n", st.Dev, st.Ino, st.Size, st.Mtim.Nano(), st.Ctim.Nano())
 	}
-	return modes.String(), true
+	return hex.EncodeToString(h.Sum(nil)), true
 }
 
 // A package is a directory with a readable, regular SKILL.md. An alias can

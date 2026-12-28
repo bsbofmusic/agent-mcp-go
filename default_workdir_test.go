@@ -35,7 +35,6 @@ func baseTestConfig(t *testing.T, workRoot, defaultWorkdir string) Config {
 	if err := os.WriteFile(tokenFile, []byte(strings.Repeat("w", 48)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	setPrivateTestTokenACL(t, tokenFile)
 	return Config{
 		Listen:            "127.0.0.1:3100",
 		WorkRoot:          workRoot,

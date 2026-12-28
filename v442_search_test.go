@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -37,9 +36,6 @@ func TestV442GlobDotSegments(t *testing.T) {
 }
 
 func TestV442GlobOversizedPathMarksPartialListing(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a POSIX shell as a stand-in for rg")
-	}
 	bin := t.TempDir()
 	// Emit a valid path, then a record too large to create on a real filesystem.
 	script := fmt.Sprintf("#!/bin/sh\nprintf 'first.go\\000%%%dd\\000' 0\n", rgPathRecordMax+1)

@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux
 
 package main
 
@@ -7,13 +7,6 @@ import (
 	"os"
 	"syscall"
 )
-
-type executionPlatform struct{}
-
-func (cmd *execution) configurePlatform() {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = cmd.killGroup
-}
 
 func (cmd *execution) killGroup() error {
 	if cmd.Process == nil {

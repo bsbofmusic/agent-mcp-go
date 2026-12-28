@@ -6,10 +6,9 @@ import (
 	"strconv"
 )
 
-const rgAnonymousFilter = true
 const rgSingleFileArg = "/proc/self/fd/3"
 
-func ripgrepCommand(ctx context.Context, bin string, t *rgTarget, args []string, filter *os.File) (*execution, error) {
+func ripgrepCommand(ctx context.Context, bin string, t *rgTarget, args []string, filter *os.File) *execution {
 	var extra []*os.File
 	if t.file != nil {
 		extra = append(extra, t.file)
@@ -21,5 +20,5 @@ func ripgrepCommand(ctx context.Context, bin string, t *rgTarget, args []string,
 	cmd := executionCommand(ctx, bin, args...)
 	cmd.Dir = "/proc/self/fd/" + strconv.FormatUint(uint64(t.dir.Fd()), 10)
 	cmd.ExtraFiles = extra
-	return cmd, nil
+	return cmd
 }
