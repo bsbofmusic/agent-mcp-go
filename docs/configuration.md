@@ -195,7 +195,15 @@ The `ignore` object accepts `use_gitignore`, `use_default_patterns`, and `custom
 
 `.gitignore` handling is ripgrep's native behavior. Ignore files are read only inside a git repository (a directory with `.git`), including those of parent directories up to the repository root, and nested `.gitignore` files apply to their subtree. A working tree that is not a git repository gets only the default names and `custom_patterns`.
 
-`find mode=glob` and `search include` narrow the files that pass the active ignore rules. Even an exact match cannot bring back a file excluded by `.gitignore`. Hidden files and directories are searched and shown in a tree, but `find mode=glob` reaches them only through a pattern that names the dot segment (for example `.github/**`). ripgrep never follows symlinks, so a symlink inside the tree is neither listed nor entered.
+`find mode=glob` and `search include` narrow the files that pass the active ignore rules. A `!` exception only makes a file eligible. It must still match the requested pattern before it counts toward result limits. An exact match cannot bring back an ignored file. The recursive walk does not follow symlinks.
+
+| Pattern | `find mode=glob` | `search include` |
+| --- | --- | --- |
+| `*.go` | Direct children of `path` | Any depth under `path` |
+| `**/*.go` | Any depth, excluding hidden paths | Any depth, including hidden paths |
+| `.github/workflows/*.yml` | YAML files directly in the named directory | Same directory and pattern |
+
+`find mode=glob` needs an explicit dot segment to reach hidden paths. `**/workflows/*.yml` therefore skips `.github` in `find`. `search` and the tree view include hidden entries subject to ignore rules.
 
 Ignore rules control discovery and output; they are not access-control rules. Every search root is first resolved with `os.OpenRoot(work_root)`, so a path outside `work_root`, or a symlink that leaves it, is refused before ripgrep starts. Explicit tools and Shell remain governed by their own path and OS permissions.
 
@@ -210,6 +218,8 @@ The next `brief` / initialize response uses the live `bootstrap_files` list and 
 For `shell action=exec` and `action=stdin`, AMG rejects negative `yield_time_ms` values and uses `default_yield_ms` when the field is omitted or zero. It raises a positive value below 250 ms to 250 ms and clamps the resulting wait window at `max_yield_ms`. Each call reads the live bounds, including calls involving an already running Shell session. A command may complete before its wait window expires.
 
 ## Bootstrap context and annotations
+
+`brief(sections=project)` and the project block in `all` distinguish missing instructions from unavailable files. Only an absent `AGENTS.md` permits fallback to `CLAUDE.md` in that directory. Other readable rules remain visible. A project document may be a direct absolute symlink to a regular file inside `work_root` if the target is already a clean path. AMG opens that file through the workspace root. This exception is specific to project discovery, including initialization. Use the real path or a contained relative link for `read_file` and `bootstrap_files`.
 
 `bootstrap_files` inlines a few small, always-needed files into the initial instructions so a new agent starts oriented without extra round trips:
 

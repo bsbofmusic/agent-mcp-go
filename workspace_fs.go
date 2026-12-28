@@ -50,7 +50,17 @@ func openWorkspaceFile(c Config, absPath string) (*os.File, error) {
 	}
 	defer root.Close()
 	// The returned file owns an independent descriptor and survives root.Close.
-	return root.OpenFile(rel, os.O_RDONLY|nonblockReadFlag, 0)
+	f, err := root.OpenFile(rel, os.O_RDONLY|nonblockReadFlag, 0)
+	return f, workspacePathError(absPath, err)
+}
+
+// Rooted syscalls name paths relative to work_root. Report the caller's
+// absolute workspace path without substituting a symlink's destination.
+func workspacePathError(absPath string, err error) error {
+	if e, ok := err.(*os.PathError); ok {
+		return &os.PathError{Op: e.Op, Path: absPath, Err: e.Err}
+	}
+	return err
 }
 
 // openRootRegularFile uses a nonblocking open on POSIX so a FIFO replacement

@@ -45,21 +45,23 @@ func TestV400ShellTextHasNoTailOnCleanExit(t *testing.T) {
 	if obj["output"] != "hello" || text != "hello" {
 		t.Fatalf("clean text = %q output = %v, want the bare output", text, obj["output"])
 	}
-	// action=stop reports Finished=true with exit code 0 and no output of its
-	// own, so its text is the handler's sentence and nothing else.
-	obj, text, _ = shellTextOf(t, app, map[string]any{"action": "exec", "cmd": "sleep 2", "yield_time_ms": 50})
-	id, _ := obj["session_id"].(float64)
-	if id == 0 {
-		t.Fatalf("no session to stop: %v", obj)
-	}
-	obj, text, _ = shellTextOf(t, app, map[string]any{"action": "stop", "session_id": int64(id)})
-	if obj["output"] != "termination requested" || text != "termination requested" {
-		t.Fatalf("stop text = %q output = %v, want the bare receipt", text, obj["output"])
-	}
 	for _, marker := range []string{"[exit_code=", "session_id=", "[truncated]"} {
 		if strings.Contains(text, marker) {
 			t.Fatalf("clean exit grew a status tail (%s): %q", marker, text)
 		}
+	}
+}
+
+func TestStopReportsKilledProcessImmediately(t *testing.T) {
+	app, _, _ := testApp(t)
+	obj, _, _ := shellTextOf(t, app, map[string]any{"action": "exec", "cmd": "exec sleep 20", "yield_time_ms": 250})
+	id, _ := obj["session_id"].(float64)
+	if id == 0 {
+		t.Fatalf("no session to stop: %v", obj)
+	}
+	obj, text, res := shellTextOf(t, app, map[string]any{"action": "stop", "session_id": int64(id)})
+	if res.IsError || obj["output"] != "termination requested" || obj["finished"] != true || obj["exit_code"] != float64(-1) || !strings.Contains(text, "[exit_code=-1; error=signal: killed]") {
+		t.Fatalf("stop lost process status: %v, %q", obj, text)
 	}
 }
 

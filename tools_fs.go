@@ -127,6 +127,7 @@ func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallTo
 	var b strings.Builder
 	// Leave space for the complete continuation hint, including 64-bit positions.
 	const footer = 160
+	var skippedFragment bool
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, TextOut{}, err
@@ -136,11 +137,17 @@ func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallTo
 			return nil, TextOut{}, err
 		}
 		if len(raw) == 0 {
+			// An unterminated line may end exactly on a full buffer, so its
+			// final ReadSlice reports an empty EOF instead of the last bytes.
+			if skippedFragment {
+				line++
+			}
 			break
 		}
 		if line < in.Offset {
 			pos += int64(len(raw))
-			if err != bufio.ErrBufferFull {
+			skippedFragment = err == bufio.ErrBufferFull
+			if !skippedFragment {
 				line++
 			}
 			continue
@@ -195,6 +202,12 @@ func (a *App) readFileWindow(ctx context.Context, in ReadFileInput) (*mcp.CallTo
 		pos += int64(len(raw))
 		line++
 	}
+	if b.Len() == 0 {
+		if n == 0 {
+			return nil, TextOut{"[empty file]"}, nil
+		}
+		return nil, TextOut{fmt.Sprintf("[end of file at offset=%d, requested offset=%d]", line, in.Offset)}, nil
+	}
 	return nil, TextOut{b.String()}, nil
 }
 
@@ -211,7 +224,7 @@ func (a *App) listWorkspaceDirectory(ctx context.Context, requestPath string) (*
 	defer root.Close()
 	entries, e := readRootDirectory(root, relDir)
 	if e != nil {
-		return nil, TextOut{}, e
+		return nil, TextOut{}, workspacePathError(p, e)
 	}
 	out, err := directoryListing(root, relDir, entries, c.MaxOutputBytes)
 	return nil, out, err
@@ -416,8 +429,41 @@ type ProjectDocFile struct {
 }
 
 type ProjectDocOut struct {
-	Content string           `json:"content"`
-	Files   []ProjectDocFile `json:"files"`
+	Content     string           `json:"content"`
+	Files       []ProjectDocFile `json:"files"`
+	unavailable []string
+}
+
+// Only a project rules file may be a direct absolute alias. Translate the
+// link text to a workspace-relative name and still open through the same Root.
+// Reject paths that cleaning could reinterpret, and do not chase absolute chains.
+func openProjectRule(root *os.Root, cfg Config, rel string, entry os.FileInfo) (*os.File, error) {
+	if entry.Mode()&os.ModeSymlink != 0 {
+		target, err := root.Readlink(rel)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.IsAbs(target) {
+			if filepath.Clean(target) != target {
+				return nil, os.ErrInvalid
+			}
+			rel, err = workspaceRelativePath(cfg, target)
+			if err != nil {
+				return nil, err
+			}
+			entry, err = root.Lstat(rel)
+		} else {
+			entry, err = root.Stat(rel)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !entry.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	f, _, err := openRootRegularFile(root, rel, entry)
+	return f, err
 }
 
 func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
@@ -470,24 +516,26 @@ func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
 		}
 		name := "AGENTS.md"
 		rel := filepath.Join(relDir, name)
-		f, e := rootFD.OpenFile(rel, os.O_RDONLY|nonblockReadFlag, 0)
+		// Only an absent entry permits fallback. Lstat keeps a broken or
+		// unreadable link distinct from a missing file.
+		entry, e := rootFD.Lstat(rel)
 		if errors.Is(e, os.ErrNotExist) {
-			// Open also reports not-exist for a dangling symlink. Require
-			// an absent directory entry inside an existing candidate directory.
 			if info, err := rootFD.Stat(relDir); err != nil || !info.IsDir() {
 				continue
 			}
-			if _, err := rootFD.Lstat(rel); !errors.Is(err, os.ErrNotExist) {
+			name = "CLAUDE.md"
+			rel = filepath.Join(relDir, name)
+			entry, e = rootFD.Lstat(rel)
+			if errors.Is(e, os.ErrNotExist) {
 				continue
 			}
-			name = "CLAUDE.md"
-			f, e = rootFD.OpenFile(filepath.Join(relDir, name), os.O_RDONLY|nonblockReadFlag, 0)
+		}
+		var f *os.File
+		if e == nil {
+			f, e = openProjectRule(rootFD, cfg, rel, entry)
 		}
 		if e != nil {
-			continue
-		}
-		if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
-			f.Close()
+			out.unavailable = append(out.unavailable, rel)
 			continue
 		}
 		p := filepath.Join(dir, name)
@@ -496,7 +544,8 @@ func (a *App) projectDocAt(directory string) (ProjectDocOut, error) {
 		raw, e := io.ReadAll(io.LimitReader(f, int64(rem)+1))
 		f.Close()
 		if e != nil {
-			return ProjectDocOut{}, e
+			out.unavailable = append(out.unavailable, rel)
+			continue
 		}
 		text, truncated := truncateUTF8(string(raw), rem)
 		raw = []byte(text)
