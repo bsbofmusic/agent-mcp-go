@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: ['1.26.x', '1.27.5']
+        # The default branch still requires the exact test (1.27.3) check.
+        go: ['1.26.x', '1.27.3', '1.27.5']
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
